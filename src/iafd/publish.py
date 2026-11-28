@@ -193,16 +193,42 @@ def promote(graph: Graph, store: RolloutStore, app_id: str) -> dict:
     Without configured production groups, the assignments of the previous
     version are used.
     """
-    config = store.get(app_id)
-    production = appmodel.stage_assignments(config["prod"], config["notifications"])
-    if not production:
-        for item in appmodel.older_versions(graph.relationships(app_id)):
-            production += graph.assignments(item["targetId"])
+    production = production_assignments(graph, store.get(app_id), app_id)
     if not production:
         raise appmodel.FormError("error.no_production_groups")
     merged = appmodel.merge_assignments(graph.assignments(app_id), production)
     graph.assign(app_id, merged)
     return {"assignments": len(merged)}
+
+
+def production_assignments(graph: Graph, config: dict, app_id: str) -> list[dict]:
+    """The production groups, or when none are saved whoever had the previous version."""
+    production = appmodel.stage_assignments(config["prod"], config["notifications"])
+    if not production:
+        for item in appmodel.older_versions(graph.relationships(app_id)):
+            production += graph.assignments(item["targetId"])
+    return production
+
+
+def apply_groups(graph: Graph, store: RolloutStore, app_id: str) -> dict:
+    """Make the assignments of an app in Intune match its saved groups, now.
+
+    Adds what is missing, changes the intent where it differs and removes the
+    install assignments that are no longer saved. Removals (uninstall) and
+    exclusions are kept. While production is not live, only the pilot is applied.
+    An app whose groups were never saved in the tool is left alone.
+    """
+    if not store.has(app_id):
+        raise appmodel.FormError("error.nothing_to_apply")
+    config = store.get(app_id)
+    current = graph.assignments(app_id)
+    pilot = appmodel.stage_assignments(config["pilot"], config["notifications"])
+    production = production_assignments(graph, config, app_id)
+    plan = appmodel.sync_assignments(current, appmodel.wanted_for_sync(pilot, production, current))
+    if not (plan["added"] or plan["removed"] or plan["changed"]):
+        raise appmodel.FormError("error.nothing_to_apply")
+    graph.assign(app_id, plan["result"])
+    return {"assignments": len(plan["result"])}
 
 
 # --------------------------------------------------------------------------- removals

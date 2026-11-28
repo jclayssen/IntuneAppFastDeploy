@@ -18,7 +18,7 @@ def test_render_embeds_settings_as_data_and_sets_the_mode():
     assert "@@" not in script
     config = embedded(script)
     assert config["names"] == ["7-Zip 19.00 (x64 edition)"]
-    assert config["kind"] == "machine" and config["versions"] == {"mode": "any"}
+    assert config["kind"] == "auto" and config["versions"] == {"mode": "any"}
     assert config["slug"] == "7-zip-19-00-x64-edition"
 
 

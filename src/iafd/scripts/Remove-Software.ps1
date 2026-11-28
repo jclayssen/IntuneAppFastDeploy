@@ -139,6 +139,8 @@ function Get-RegistrySoftware {
                         QuietUninstallString = [string]$entry.GetValue('QuietUninstallString')
                         InstallLocation      = [string]$entry.GetValue('InstallLocation')
                         WindowsInstaller     = [string]$entry.GetValue('WindowsInstaller')
+                        InnoSetupVersion     = [string]$entry.GetValue('Inno Setup: Setup Version')
+                        BundleCachePath      = [string]$entry.GetValue('BundleCachePath')
                     }
                 }
                 finally { $entry.Close() }
@@ -166,6 +168,19 @@ function Get-StoreSoftware {
 
 function Get-TargetSoftware {
     if ($Config.kind -eq 'store') { return , (Get-StoreSoftware) }
+    if ($Config.kind -eq 'auto') {
+        # Not told how it was installed: look in Programs and features, then in the Store.
+        # Each function hands back its list as one object: assign it to unwrap it.
+        $registry = Get-RegistrySoftware
+        $store = @()
+        try { $store = Get-StoreSoftware }
+        catch {
+            # The Store lookup must not hide what Programs and features found.
+            Write-Log ('Store packages could not be listed: ' + $_.Exception.Message)
+        }
+        $found = @($registry) + @($store)
+        return , $found
+    }
     return , (Get-RegistrySoftware)
 }
 
@@ -179,6 +194,61 @@ function Test-EntryPresent {
         return $true
     }
     finally { $base.Close() }
+}
+
+function Get-UninstallerPath {
+    # The program an uninstall string starts: "C:\a b\x.exe" /S -> C:\a b\x.exe
+    param([string]$UninstallString)
+    if ($UninstallString -match '^\s*"([^"]+)"') { return $Matches[1] }
+    if ($UninstallString -match '^\s*(.+?\.exe)(\s|$)') { return $Matches[1] }
+    return $null
+}
+
+function Test-NsisUninstaller {
+    # NSIS writes the marker "NullsoftInst" in every program it builds.
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $length = [int][Math]::Min($stream.Length, 8MB)
+            $buffer = New-Object byte[] $length
+            $read = $stream.Read($buffer, 0, $length)
+            $text = [System.Text.Encoding]::ASCII.GetString($buffer, 0, $read)
+            return $text.Contains('NullsoftInst')
+        }
+        finally { $stream.Close() }
+    }
+    catch { return $false }
+}
+
+# Switches that already make an uninstall string silent, as the vendor wrote it.
+$SilentSwitch = '(?i)(^|\s)(/S|/silent|/verysilent|/quiet|/qn|/q|-s|-silent|--silent|-q|--quiet)(?=\s|$)'
+
+function Get-InstallerPlan {
+    # How the program was installed, read from what it left on the device, and the
+    # silent uninstall command that installer documents. $null when not recognised.
+    param($Entry)
+    $line = [string]$Entry.UninstallString
+    if ([string]::IsNullOrWhiteSpace($line)) { return $null }
+    $exe = Get-UninstallerPath -UninstallString $line
+    if ($line -match $SilentSwitch) {
+        return [pscustomobject]@{ Method = 'declared-silent'; File = $null; Line = $line }
+    }
+    if ($line -match '(?i)\\Update\.exe"?\s+--uninstall') {
+        return [pscustomobject]@{ Method = 'squirrel'; File = $null; Line = $line + ' -s' }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Entry.BundleCachePath)) {
+        return [pscustomobject]@{ Method = 'burn'; File = $null; Line = '"' + $Entry.BundleCachePath + '" /uninstall /quiet /norestart' }
+    }
+    $inno = -not [string]::IsNullOrWhiteSpace($Entry.InnoSetupVersion)
+    if ($exe -and ($inno -or [System.IO.Path]::GetFileName($exe) -match '(?i)^unins\d{3}\.exe$')) {
+        return [pscustomobject]@{ Method = 'inno'; File = $null; Line = '"' + $exe + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
+    }
+    if ($exe -and (Test-NsisUninstaller -Path $exe)) {
+        return [pscustomobject]@{ Method = 'nsis'; File = $null; Line = '"' + $exe + '" /S' }
+    }
+    return $null
 }
 
 function Get-UninstallPlan {
@@ -207,7 +277,7 @@ function Get-UninstallPlan {
     if (-not [string]::IsNullOrWhiteSpace($Entry.QuietUninstallString)) {
         return [pscustomobject]@{ Method = 'quiet'; File = $null; Line = $Entry.QuietUninstallString }
     }
-    return $null
+    return (Get-InstallerPlan -Entry $Entry)
 }
 
 function Invoke-Plan {
@@ -336,7 +406,23 @@ function Invoke-Main {
             }
             Write-Log ('To remove: ' + $summary)
             if ($Config.kind -eq 'store') { return (Remove-StoreSoftware -Entries $entries) }
-            return (Remove-RegistrySoftware -Entries $entries)
+            # Store packages carry a full package name; Programs and features entries do not.
+            $packages = @($entries | Where-Object { $_.PSObject.Properties['PackageFullName'] })
+            $programs = @($entries | Where-Object { -not $_.PSObject.Properties['PackageFullName'] })
+            $codes = @()
+            # Each part writes its lines, then its exit code last: keep the lines, collect the codes.
+            foreach ($part in @(
+                    @{ Entries = $programs; Store = $false },
+                    @{ Entries = $packages; Store = $true })) {
+                if ($part.Entries.Count -eq 0) { continue }
+                if ($part.Store) { $out = @(Remove-StoreSoftware -Entries $part.Entries) }
+                else { $out = @(Remove-RegistrySoftware -Entries $part.Entries) }
+                if ($out.Count -gt 1) { $out[0..($out.Count - 2)] | ForEach-Object { Write-Output $_ } }
+                $codes += [int]$out[-1]
+            }
+            if ($codes -contains 1) { return 1 }
+            if ($codes -contains 3010) { return 3010 }
+            return 0
         }
     }
     return 0

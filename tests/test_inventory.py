@@ -120,3 +120,52 @@ def test_the_inventory_is_cached_between_requests(client, monkeypatch):
     assert len(calls) == 1
     client.get("/api/inventory/apps", params={"refresh": "true"})
     assert len(calls) == 2
+
+
+def test_software_is_grouped_from_the_devices_own_inventories():
+    pc1 = {
+        "id": "d1",
+        "deviceName": "PC-1",
+        "detectedApps": [
+            {"id": "a1", "displayName": "Razer Synapse", "version": "3.9", "publisher": "Razer"},
+            {"id": "b1", "displayName": "7-Zip", "version": "24.0", "publisher": "Igor"},
+        ],
+    }
+    pc2 = {
+        "id": "d2",
+        "deviceName": "PC-2",
+        "detectedApps": [
+            {"id": "a1", "displayName": "Razer Synapse", "version": "3.9", "publisher": "Razer"},
+            {"id": "", "displayName": ""},
+        ],
+    }
+
+    groups, owners = inventory.group_from_devices([pc1, pc2])
+
+    assert [g["name"] for g in groups] == ["7-Zip", "Razer Synapse"]
+    razer = groups[1]
+    assert razer["installs"] == 2 and razer["publisher"] == "Razer"
+    assert [d["deviceName"] for d in owners["a1"]] == ["PC-1", "PC-2"]
+    assert "detectedApps" not in owners["a1"][0]
+
+
+def test_by_software_falls_back_on_the_devices_while_intune_has_no_tenant_list(client, monkeypatch):
+    from iafd.graph import Graph
+
+    monkeypatch.setattr(Graph, "detected_apps", lambda self: [])
+    listing = client.get("/api/inventory/apps", params={"refresh": "true"}).json()
+    assert listing["source"] == "devices"
+    notepad = next(item for item in listing["items"] if item["name"].startswith("Notepad++"))
+    assert notepad["installs"] == 3
+
+    old = next(v for v in notepad["versions"] if v["version"] == "7.9.5")
+    devices = client.get(f"/api/inventory/apps/{old['id']}/devices").json()["devices"]
+    assert [device["name"] for device in devices] == ["PC-ATELIER-04"]
+
+    # Searching a name seen on a device finds it, as the link from a device page does.
+    found = client.get("/api/inventory/apps", params={"q": "Notepad++"}).json()
+    assert found["total"] == 1
+
+
+def test_by_software_says_when_the_list_comes_from_intune(client):
+    assert client.get("/api/inventory/apps").json()["source"] == "intune"

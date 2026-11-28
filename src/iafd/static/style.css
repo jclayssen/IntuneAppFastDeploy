@@ -264,6 +264,7 @@ h1 .badge { vertical-align: middle; }
 .notice.error { background: var(--danger-soft); border: 1px solid var(--danger); color: var(--danger); }
 .notice.ok { background: transparent; border: 1px solid var(--ok); color: var(--ok); }
 .notice ul { margin: 4px 0 0; padding-left: 20px; }
+.notice.confirm p { margin: 0 0 10px; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
 dl.facts dt { color: var(--muted); font-size: 13px; padding-top: 2px; }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }

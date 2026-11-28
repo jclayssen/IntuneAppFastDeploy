@@ -797,3 +797,46 @@ def test_device_groups_need_their_own_permissions(client):
     graph = Graph(lambda: "t", "https://graph.test/beta")
     assert graph.entra_device_object_id("x' or deviceId ne '") is None
     graph.close()
+
+
+def test_devices_can_be_picked_when_the_removal_is_created(client):
+    intune = client.app.state.intune
+    name = "Google Chrome"
+    config = {"names": [name]}
+    candidates = client.post("/api/removals/devices", json={"config": config}).json()["devices"]
+    assert len(candidates) == 7 and not any(device["chosen"] for device in candidates)
+    by_name = {device["name"]: device["id"] for device in candidates}
+
+    body = {"config": config, "confirm": name, "device_ids": [by_name["PC-IT-01"]]}
+    job = wait(client, client.post("/api/removals", json=body).json())
+    assert job["state"] == "done", job
+    assert job["result"]["missing"] == []
+    rule_id = job["result"]["removal"]["id"]
+    group_id = client.get(f"/api/removals/{rule_id}").json()["rule"]["device_group"]["id"]
+    assert intune.groups[group_id]["name"] == "IntuneAppFastDeploy removal - Google Chrome"
+    assert [a["target"]["groupId"] for a in intune.assignments[rule_id]] == [group_id]
+
+    client.post(f"/api/removals/{rule_id}/finish")
+    assert intune.groups == {}
+
+
+def test_a_device_without_the_software_cannot_be_picked_at_creation(client):
+    intune = client.app.state.intune
+    name = "Google Chrome"
+    outsider = device_id(client, "PC-ATELIER-04")
+    body = {"config": {"names": [name]}, "confirm": name, "device_ids": [outsider]}
+    job = wait(client, client.post("/api/removals", json=body).json())
+    assert job["state"] == "error"
+    assert job["error"]["code"] == "error.removal_unknown_device"
+    assert intune.groups == {}
+
+
+def test_picking_devices_at_creation_needs_the_group_permissions():
+    with TestClient(build(permissions=[BASE_PERMISSION, INVENTORY_PERMISSION])) as locked:
+        locked.headers["X-IAFD"] = "1"
+        body = {
+            "config": {"names": ["Google Chrome"]},
+            "confirm": "Google Chrome",
+            "device_ids": ["d1"],
+        }
+        assert locked.post("/api/removals", json=body).status_code == 403

@@ -221,6 +221,26 @@ class FakeIntune:
                 request.url.params.get("$filter", "startswith(displayName,'')"),
             )
             assert wanted, "groups are only searched by the start of their name"
+            # Like Entra ID: $filter with $orderby is an "advanced query", refused without
+            # ConsistencyLevel: eventual and $count=true.
+            advanced = (
+                request.headers.get("consistencylevel") == "eventual"
+                and request.url.params.get("$count") == "true"
+            )
+            if (
+                "$filter" in request.url.params
+                and "$orderby" in request.url.params
+                and not advanced
+            ):
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "Request_UnsupportedQuery",
+                            "message": "Sorting not supported for current query.",
+                        }
+                    },
+                )
             start = wanted.group(1).replace("''", "'").casefold()
             found = sorted(
                 (

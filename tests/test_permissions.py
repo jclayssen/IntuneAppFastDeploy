@@ -175,7 +175,7 @@ def test_every_route_of_a_locked_section_is_refused_including_the_ones_added_lat
 def test_the_routes_of_the_devices_picked_one_by_one_need_their_own_permissions():
     app = build(permissions=[BASE, INVENTORY])
     routes = [route for route in routes_of(app, "/api/removals") if route[1].endswith("/devices")]
-    assert len(routes) == 2
+    assert len(routes) == 3  # pick on a rule (list, choose) and before a rule exists
     with TestClient(app) as client:
         client.headers["X-IAFD"] = "1"
         for method, path in routes:

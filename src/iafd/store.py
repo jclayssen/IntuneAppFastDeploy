@@ -166,6 +166,11 @@ class RolloutStore:
         except OSError as exc:
             raise StoreError("error.config_not_writable") from exc
 
+    def has(self, app_id: str) -> bool:
+        """Were groups ever saved for this app (is it managed by the tool)?"""
+        with self._lock:
+            return app_id in self._read()["apps"]
+
     def get(self, app_id: str) -> dict:
         with self._lock:
             record = self._read()["apps"].get(app_id) or {}

@@ -728,3 +728,35 @@ def test_advanced_patch_keeps_a_windows_release_the_tool_does_not_know():
 def test_advanced_patch_refuses_an_uninstall_choice_that_is_not_yes_or_no():
     with pytest.raises(appmodel.FormError, match="error.bad_advanced"):
         appmodel.advanced_patch(tuned_app(), {"advanced": {"allow_uninstall": "yes"}})
+
+
+def _a(target: dict, intent: str = "required") -> dict:
+    return appmodel.assignment_for(target, intent, "showAll")
+
+
+def test_sync_assignments_adds_removes_changes_and_keeps_removals():
+    group = {"type": "group", "id": "11111111-1111-1111-1111-111111111111"}
+    current = [
+        _a({"type": "allDevices"}),
+        _a({"type": "allUsers"}, "available"),
+        *appmodel.uninstall_assignments(
+            [{"type": "group", "id": "99999999-9999-9999-9999-999999999999"}]
+        ),
+    ]
+    wanted = [_a({"type": "allUsers"}), _a(group)]
+
+    plan = appmodel.sync_assignments(current, wanted)
+
+    keys = lambda items: [appmodel.target_key(i["target"]) for i in items]  # noqa: E731
+    assert keys(plan["added"]) == [group["id"]]
+    assert [i["target"]["@odata.type"] for i in plan["removed"]] == [
+        "#microsoft.graph.allDevicesAssignmentTarget"
+    ]
+    assert [i["intent"] for i in plan["changed"]] == ["required"]
+    assert sorted(i["intent"] for i in plan["result"]) == ["required", "required", "uninstall"]
+
+
+def test_sync_assignments_with_nothing_different_changes_nothing():
+    current = [_a({"type": "allDevices"})]
+    plan = appmodel.sync_assignments(current, [_a({"type": "allDevices"})])
+    assert plan["added"] == plan["removed"] == plan["changed"] == []

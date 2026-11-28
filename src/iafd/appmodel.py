@@ -720,6 +720,60 @@ def merge_assignments(current: list[dict], extra: list[dict]) -> list[dict]:
     return merged
 
 
+EXCLUSION_TARGET = "#microsoft.graph.exclusionGroupAssignmentTarget"
+
+
+def _left_alone_by_sync(assignment: dict) -> bool:
+    """Removals and exclusions are managed elsewhere: a sync never touches them."""
+    target = assignment.get("target") or {}
+    return assignment.get("intent") == "uninstall" or target.get("@odata.type") == EXCLUSION_TARGET
+
+
+def wanted_for_sync(pilot: list[dict], production: list[dict], current: list[dict]) -> list[dict]:
+    """What a sync asks Intune to install, and for whom.
+
+    While production is not live yet (pilot phase), only the pilot is wanted:
+    production waits for Go to production. Afterwards, both.
+    """
+    current_keys = {target_key(item.get("target") or {}) for item in current}
+    production_keys = {target_key(item["target"]) for item in production}
+    production_live = bool(production_keys) and production_keys <= current_keys
+    if pilot and not production_live:
+        return merge_assignments([], pilot)
+    return merge_assignments(pilot, production)
+
+
+def sync_assignments(current: list[dict], wanted: list[dict]) -> dict:
+    """Make the install assignments of an app match ``wanted``.
+
+    Returns the full list to send (``result``) and what it ``added``, ``removed``
+    and ``changed`` (same target, other intent). An assignment that already has the
+    wanted intent is kept as it is, with its settings. Removals (uninstall) and
+    exclusions are kept and never replaced.
+    """
+    kept = [clean_assignment(item) for item in current if _left_alone_by_sync(item)]
+    installs = {
+        target_key(item.get("target") or {}): item
+        for item in current
+        if not _left_alone_by_sync(item)
+    }
+    seen = {target_key(item["target"]) for item in kept}
+    result, added, changed = list(kept), [], []
+    for item in wanted:
+        key = target_key(item["target"])
+        if key in seen:
+            continue
+        seen.add(key)
+        existing = installs.get(key)
+        if existing is not None and existing.get("intent") == item.get("intent"):
+            result.append(clean_assignment(existing))
+            continue
+        (added if existing is None else changed).append(clean_assignment(item))
+        result.append(clean_assignment(item))
+    removed = [clean_assignment(item) for key, item in installs.items() if key not in seen]
+    return {"result": result, "added": added, "removed": removed, "changed": changed}
+
+
 def uninstall_assignments(targets: list[dict]) -> list[dict]:
     """Assignments that remove the app from these targets, without a toast on the device."""
     return [assignment_for(target, "uninstall", notifications="hideAll") for target in targets]
@@ -761,7 +815,7 @@ def describe_assignment(assignment: dict) -> dict:
     target = assignment.get("target") or {}
     kind = target.get("@odata.type", "")
     simple = next((key for key, value in _TARGETS.items() if value == kind), "other")
-    if kind == "#microsoft.graph.exclusionGroupAssignmentTarget":
+    if kind == EXCLUSION_TARGET:
         simple = "exclusion"
     return {
         "intent": assignment.get("intent", ""),
