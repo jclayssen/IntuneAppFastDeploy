@@ -170,7 +170,15 @@ function Get-TargetSoftware {
     if ($Config.kind -eq 'store') { return , (Get-StoreSoftware) }
     if ($Config.kind -eq 'auto') {
         # Not told how it was installed: look in Programs and features, then in the Store.
-        $found = @(Get-RegistrySoftware) + @(Get-StoreSoftware)
+        # Each function hands back its list as one object: assign it to unwrap it.
+        $registry = Get-RegistrySoftware
+        $store = @()
+        try { $store = Get-StoreSoftware }
+        catch {
+            # The Store lookup must not hide what Programs and features found.
+            Write-Log ('Store packages could not be listed: ' + $_.Exception.Message)
+        }
+        $found = @($registry) + @($store)
         return , $found
     }
     return , (Get-RegistrySoftware)
