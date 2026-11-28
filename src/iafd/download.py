@@ -1,14 +1,24 @@
-"""Download an installer from a link, with a size limit and a safe file name."""
+"""Download an installer from a link, with a size limit and a safe file name.
+
+The link is typed by a person, and the request leaves from the server: it must not
+become a way to reach what only the server can reach (the cloud metadata service,
+the Docker host, the local network). Every connection, redirects included, goes to
+an address checked at the moment of connecting, so a name that changes its answer
+between a check and the request (DNS rebinding) gains nothing.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
-from collections.abc import Callable
+import socket
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import httpcore
 import httpx
 
 USER_AGENT = "Mozilla/5.0 (compatible; IntuneAppFastDeploy)"
@@ -24,6 +34,82 @@ class DownloadError(Exception):
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail
+
+
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+Resolver = Callable[..., list]
+
+
+def parse_networks(text: str) -> list[Network]:
+    """``DOWNLOAD_ALLOWED_NETWORKS``: comma-separated networks, such as ``10.0.5.0/24``."""
+    networks = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(part, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"DOWNLOAD_ALLOWED_NETWORKS: not a network: {part}") from exc
+    return networks
+
+
+class AddressGuard:
+    """Resolve a host name and refuse it unless every address it gives is public.
+
+    ``allowed`` lists networks that may be reached anyway, for a software share.
+    """
+
+    def __init__(
+        self, allowed: Iterable[Network | str] = (), resolve: Resolver | None = None
+    ) -> None:
+        self.allowed = tuple(ipaddress.ip_network(item, strict=False) for item in allowed)
+        self._resolve = resolve or socket.getaddrinfo
+
+    def refused(self, address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        if any(address in network for network in self.allowed):
+            return False
+        return not address.is_global or address.is_multicast
+
+    def pick(self, host: str, port: int) -> str:
+        """The address to connect to, or :class:`DownloadError` if it is not allowed."""
+        try:
+            answers = self._resolve(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise DownloadError("error.download_failed", "ConnectError") from exc
+        addresses = []
+        for answer in answers:
+            text = str(answer[4][0]).split("%", 1)[0]  # drop an IPv6 zone such as %eth0
+            try:
+                addresses.append(ipaddress.ip_address(text))
+            except ValueError:
+                continue
+        if not addresses or any(self.refused(address) for address in addresses):
+            raise DownloadError("error.download_blocked", host)
+        return str(addresses[0])
+
+
+class _GuardedBackend(httpcore.SyncBackend):
+    """Connects only to an address the guard accepted; TLS still checks the host name."""
+
+    def __init__(self, guard: AddressGuard) -> None:
+        self._guard = guard
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        address = self._guard.pick(host, port)
+        return super().connect_tcp(address, port, timeout, local_address, socket_options)
+
+
+def guarded_transport(
+    allowed: Iterable[Network | str] = (), resolve: Resolver | None = None
+) -> httpx.HTTPTransport:
+    """An HTTP transport whose every connection goes through :class:`AddressGuard`."""
+    transport = httpx.HTTPTransport()
+    # httpx has no public hook for this; tests/test_download.py proves it is in effect.
+    transport._pool._network_backend = _GuardedBackend(AddressGuard(allowed, resolve))
+    return transport
 
 
 @dataclass
@@ -76,10 +162,18 @@ def download(
     max_bytes: int,
     progress: Callable[[int, int | None], None] | None = None,
     transport: httpx.BaseTransport | None = None,
+    allowed_networks: Iterable[Network | str] = (),
 ) -> DownloadResult:
-    """Stream ``url`` into ``dest_dir``. Only MSI and EXE files are accepted."""
-    if urlsplit(url).scheme not in ("http", "https"):
+    """Stream ``url`` into ``dest_dir``. Only MSI and EXE files are accepted.
+
+    Only public addresses are reached, plus ``allowed_networks``; ``transport``
+    replaces that guard and is meant for tests.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
         raise DownloadError("error.url_scheme")
+    if parts.username is not None or parts.password is not None:
+        raise DownloadError("error.url_credentials")
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp = dest_dir / "download.part"
     digest = hashlib.sha256()
@@ -91,13 +185,18 @@ def download(
                 follow_redirects=True,
                 timeout=httpx.Timeout(30, read=120),
                 headers={"User-Agent": USER_AGENT},
-                transport=transport,
+                transport=transport or guarded_transport(allowed_networks),
+                # A proxy from the environment would make the request, unchecked.
+                trust_env=False,
             ) as client,
             client.stream("GET", url) as response,
         ):
             if response.status_code >= 400:
                 raise DownloadError("error.download_http", str(response.status_code))
-            total = int(response.headers.get("content-length") or 0) or None
+            try:
+                total = int(response.headers.get("content-length") or 0) or None
+            except ValueError:
+                total = None
             if total and total > max_bytes:
                 raise DownloadError("error.too_large")
             name = _name_from_headers(response)

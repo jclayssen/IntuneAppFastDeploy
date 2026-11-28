@@ -542,6 +542,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | *(sections facultatives)* | — | Aucun réglage : chaque section suit les autorisations accordées sur l'inscription d'application. Voir l'[étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id). Les réglages `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` et `ENABLE_DEVICE_GROUPS` des versions précédentes sont ignorés : supprimez-les. |
 | `ALLOWED_USERS` | vide | Identifiants de connexion autorisés, séparés par des virgules. Vide : tout le tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Taille maximale d'un installeur. |
+| `DOWNLOAD_ALLOWED_NETWORKS` | *(vide)* | Réseaux privés qu'un lien de téléchargement peut atteindre, en notation CIDR séparée par des virgules (par exemple `10.0.5.0/24`). Par défaut, le serveur ne télécharge que depuis des adresses publiques : un lien, ou une redirection, vers une adresse privée, locale ou le service de métadonnées cloud (`169.254.169.254`) est refusé, pour que l'outil ne permette pas d'atteindre ce que seul le serveur peut atteindre. N'indiquez un réseau ici que pour un partage de logiciels. Les proxys définis dans l'environnement ne sont pas utilisés pour les téléchargements. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
 | `CLIENT_SECRET` | vide | Uniquement pour une inscription de type *Web* avec secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. Non testé. |

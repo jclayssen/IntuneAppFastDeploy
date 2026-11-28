@@ -280,6 +280,7 @@ def create_app(
 
     @app.get("/api/apps/{app_id}")
     def get_app(request: Request, app_id: str) -> dict:
+        app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
             return app_detail(graph, app_id)
@@ -288,7 +289,16 @@ def create_app(
 
     @app.put("/api/apps/{app_id}/rollout")
     def save_rollout(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
-        current(request)
+        app_id = identifier(app_id)
+        graph = make_graph(current(request))
+        try:
+            # These groups are assigned later, maybe with another admin's token: the
+            # caller must first reach this Win32 app in Intune with their own rights.
+            existing = graph.get_app(app_id)
+        finally:
+            graph.close()
+        if existing.get("@odata.type") not in (appmodel.WIN32, None):
+            raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
         return store.set(
             app_id,
             str(body.get("name", "")),
@@ -300,9 +310,10 @@ def create_app(
     @app.put("/api/apps/{app_id}/advanced")
     def save_advanced(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         """Change the advanced settings of an app in Intune; its installer is not touched."""
+        app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
-            existing = graph.get_app(identifier(app_id))
+            existing = graph.get_app(app_id)
             if existing.get("@odata.type") not in (appmodel.WIN32, None):
                 raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
             patch = appmodel.advanced_patch(existing, body)
@@ -314,6 +325,7 @@ def create_app(
 
     @app.post("/api/apps/{app_id}/promote")
     def promote(request: Request, app_id: str) -> dict:
+        app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
             publish.promote(graph, store, app_id)
@@ -781,9 +793,16 @@ def create_app(
         limit = settings.max_download_mb * 1024 * 1024
 
         def fetch(job: Job):
-            return download(url, job.work_dir, limit, job.set_progress)
+            return download(
+                url,
+                job.work_dir,
+                limit,
+                job.set_progress,
+                allowed_networks=settings.download_allowed_networks,
+            )
 
-        return start_analysis(session, str(body.get("app_id") or ""), fetch).public()
+        app_id = str(body.get("app_id") or "")
+        return start_analysis(session, identifier(app_id) if app_id else "", fetch).public()
 
     @app.post("/api/analyze/upload")
     def analyze_upload(
@@ -805,7 +824,7 @@ def create_app(
         def fetch(job: Job):
             return adopt_upload(job.work_dir / "upload.part", name, job.work_dir)
 
-        return start_analysis(session, app_id, fetch, save).public()
+        return start_analysis(session, identifier(app_id) if app_id else "", fetch, save).public()
 
     @app.get("/api/jobs/{job_id}")
     def job_status(request: Request, job_id: str) -> dict:
