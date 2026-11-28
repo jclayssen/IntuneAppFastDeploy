@@ -544,28 +544,6 @@ def create_app(
         jobs.run(job, work, final_state="done", busy_state="running")
         return job.public()
 
-    @app.post("/api/removals/ondemand")
-    def removals_on_demand(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Remove software from one device now (Intune remediation, run on demand)."""
-        session = allowed(inventory_session(request), "remediations")
-        raw = body.get("config") or {}
-        config = publish.check_removal(raw, settings.config_dir)
-        if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
-            raise RemovalError("error.removal_confirm")
-        graph = make_graph(session)
-        try:
-            rule = publish.remove_on_device(
-                graph,
-                removals,
-                raw,
-                identifier(str(body.get("device_id", ""))),
-                session.login,
-                settings.config_dir,
-            )
-        finally:
-            graph.close()
-        return {"rule": rule}
-
     @app.get("/api/removals/{rule_id}")
     def removals_detail(request: Request, rule_id: str) -> dict:
         session = inventory_session(request)
@@ -574,8 +552,8 @@ def create_app(
         graph = make_graph(session)
         try:
             if on_demand:
-                states = graph.health_script_states(rule["script_id"])
-                results = {"available": True, **removal.run_rows(states, rule.get("devices", []))}
+                # Left by an older version: its results are no longer read.
+                results = {"available": False, "detail": ""}
             else:
                 statuses = graph.device_statuses(rule["app_id"])
                 results = {"available": True, **removal.status_rows(statuses)}
