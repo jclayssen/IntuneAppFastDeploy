@@ -259,7 +259,11 @@ At the bottom of the review screen, **Show the advanced settings** opens a secti
 - Emptying a requirement removes it. Emptying the installation time goes back to 60 minutes.
 - The Windows versions offered go from Windows 10 1607 to Windows 11 23H2. A more recent one set in the Intune portal is kept as it is, and can only be chosen there.
 - The values are checked on the server: whole numbers greater than zero, an installation time of at most 1440 minutes, known choices only.
-- The application page lists these settings under **Advanced settings**.
+- The application page lists these settings under **Advanced settings**, and **Edit** changes them there, without a new installer: see below.
+
+**Changing them on an application that exists.** On the page of an application, open **Advanced settings**, click **Edit**, change what you need and click **Save to Intune**. The tool sends Intune only the settings that differ from what the application has; its installer, its detection rule, its assignments and its version are not touched, and no new application is created. Saving without changing anything sends nothing. The change applies in Intune at once: a device that has not installed the application yet is checked against the new requirements.
+
+<img src="docs/screenshots/en/15-advanced-edit.png" alt="Advanced settings of an application page in edit mode: the requirement fields, the restart choice, the installation time, and the Cancel and Save to Intune buttons" width="780">
 
 Left to the Intune portal, because each needs a screen of its own: requirement rules based on a script, a file or the registry (the existing ones are copied at each update), dependencies (kept by an update), return codes, the architecture of an existing application, the restart grace period, the installation deadline and the delivery optimization priority of an assignment, the logo, the category, and the other fields of the application information.
 

@@ -236,3 +236,84 @@ def test_advanced_settings_of_the_current_app_reach_the_review_screen(client):
     assert app["minimumNumberOfProcessors"] == 2 and app["minimumFreeDiskSpaceInMB"] == 750
     assert app["minimumMemoryInMB"] == 4096 and app["minimumSupportedWindowsRelease"] == "21H1"
     assert app["installExperience"] == {"runAsAccount": "system", "maxRunTimeInMinutes": 90}
+
+
+def test_advanced_settings_are_changed_from_the_application_page(client):
+    intune = client.app.state.intune
+    intune.apps["app-3"].update(
+        minimumMemoryInMB=4096,
+        minimumSupportedWindowsRelease="21H1",
+        installExperience={"runAsAccount": "user", "maxRunTimeInMinutes": 90},
+    )
+    before = dict(intune.apps["app-3"])
+    advanced = client.get("/api/apps/app-3").json()["app"]["advanced"]
+    advanced.update(memory_mb="8192", disk_space_mb="750", restart_behavior="suppress")
+
+    response = client.put("/api/apps/app-3/advanced", json={"advanced": advanced})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["app"]["advanced"] == {
+        **advanced,
+        "memory_mb": 8192,
+        "disk_space_mb": 750,
+    }
+    # One request, with the changes only: no installer, no detection rule.
+    assert intune.patches == [
+        {
+            "@odata.type": "#microsoft.graph.win32LobApp",
+            "minimumFreeDiskSpaceInMB": 750,
+            "minimumMemoryInMB": 8192,
+            "installExperience": {
+                "runAsAccount": "user",
+                "maxRunTimeInMinutes": 90,
+                "deviceRestartBehavior": "suppress",
+            },
+        }
+    ]
+    after = intune.apps["app-3"]
+    untouched = set(before) - {"minimumMemoryInMB", "installExperience"}
+    assert {key: after[key] for key in untouched} == {key: before[key] for key in untouched}
+
+
+def test_saving_unchanged_advanced_settings_sends_nothing_to_intune(client):
+    intune = client.app.state.intune
+    advanced = client.get("/api/apps/app-3").json()["app"]["advanced"]
+    response = client.put("/api/apps/app-3/advanced", json={"advanced": advanced})
+    assert response.status_code == 200, response.text
+    assert response.json()["app"]["advanced"] == advanced
+    assert intune.patches == []
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "detail"),
+    [
+        ({"advanced": {"processors": "two"}}, "error.advanced_number", "minimumNumberOfProcessors"),
+        ({"advanced": {"max_run_time": 5000}}, "error.advanced_number", "maxRunTimeInMinutes"),
+        ({"advanced": {"windows_release": "Windows12"}}, "error.bad_windows_release", ""),
+        ({"advanced": "everything"}, "error.bad_advanced", ""),
+        ({}, "error.bad_advanced", ""),
+    ],
+)
+def test_invalid_advanced_settings_change_nothing_in_intune(client, body, code, detail):
+    intune = client.app.state.intune
+    refused = client.put("/api/apps/app-3/advanced", json=body)
+    assert refused.status_code == 400
+    assert refused.json()["error"] == {"code": code, "detail": detail}
+    assert intune.patches == []
+
+
+def test_advanced_settings_of_an_unknown_or_badly_named_app_are_refused(client):
+    intune = client.app.state.intune
+    # Reported like everywhere else: what Intune answered, behind the tool's own error.
+    unknown = client.put("/api/apps/nope/advanced", json={"advanced": {}})
+    assert unknown.status_code == 502
+    assert unknown.json()["error"]["code"] == "error.graph"
+    bad = client.put("/api/apps/a%27b/advanced", json={"advanced": {}})
+    assert bad.status_code == 400
+    assert intune.patches == []
+
+
+def test_advanced_settings_need_a_session_and_the_anti_csrf_header(client):
+    del client.headers["X-IAFD"]
+    assert client.put("/api/apps/app-3/advanced", json={"advanced": {}}).status_code == 403
+    assert client.app.state.intune.patches == []

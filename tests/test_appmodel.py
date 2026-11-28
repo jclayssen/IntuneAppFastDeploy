@@ -621,3 +621,72 @@ def test_a_windows_release_the_tool_does_not_know_is_kept_but_cannot_be_chosen()
     form["advanced"]["windows_release"] = "Windows11_98H8"
     with pytest.raises(appmodel.FormError, match="error.bad_windows_release"):
         appmodel.clone_app_body(existing, form, exe_analysis())
+
+
+# ----------------------------------------------------- advanced settings changed on their own
+
+
+def test_advanced_patch_only_carries_what_changed():
+    existing = tuned_app()
+    advanced = appmodel.advanced_model(existing)
+    advanced.update(memory_mb="8192", restart_behavior="force")
+    assert appmodel.advanced_patch(existing, {"advanced": advanced}) == {
+        "@odata.type": appmodel.WIN32,
+        "minimumMemoryInMB": 8192,
+        # Graph replaces the whole object: the account and the run time are copied.
+        "installExperience": {
+            "runAsAccount": "user",
+            "deviceRestartBehavior": "force",
+            "maxRunTimeInMinutes": 90,
+        },
+    }
+
+
+def test_advanced_patch_is_empty_when_nothing_changed():
+    existing = tuned_app()
+    assert (
+        appmodel.advanced_patch(existing, {"advanced": appmodel.advanced_model(existing)}) is None
+    )
+    # The form sends its numbers as text.
+    as_typed = {
+        key: "" if value is None else str(value) if type(value) is int else value
+        for key, value in appmodel.advanced_model(existing).items()
+    }
+    assert appmodel.advanced_patch(existing, {"advanced": as_typed}) is None
+
+
+def test_advanced_patch_removes_a_requirement_that_was_emptied():
+    existing = tuned_app()
+    advanced = {**appmodel.advanced_model(existing), "disk_space_mb": "", "max_run_time": ""}
+    assert appmodel.advanced_patch(existing, {"advanced": advanced}) == {
+        "@odata.type": appmodel.WIN32,
+        "minimumFreeDiskSpaceInMB": None,
+        "installExperience": {
+            "runAsAccount": "user",
+            "deviceRestartBehavior": "suppress",
+            "maxRunTimeInMinutes": 60,
+        },
+    }
+
+
+def test_advanced_patch_never_touches_the_installer_or_the_rules():
+    existing = tuned_app()
+    advanced = {**appmodel.advanced_model(existing), "processors": 8, "allow_uninstall": False}
+    patch = appmodel.advanced_patch(existing, {"advanced": advanced, "run_as": "system"})
+    assert set(patch) == {"@odata.type", "minimumNumberOfProcessors", "allowAvailableUninstall"}
+
+
+@pytest.mark.parametrize(
+    "form", [{}, {"advanced": None}, {"advanced": "everything"}, {"advanced": []}]
+)
+def test_advanced_patch_needs_the_settings(form):
+    with pytest.raises(appmodel.FormError, match="error.bad_advanced"):
+        appmodel.advanced_patch(tuned_app(), form)
+
+
+def test_advanced_patch_refuses_what_the_review_screen_refuses():
+    with pytest.raises(appmodel.FormError, match="error.advanced_number") as caught:
+        appmodel.advanced_patch(tuned_app(), {"advanced": {"memory_mb": "many"}})
+    assert caught.value.detail == "minimumMemoryInMB"
+    with pytest.raises(appmodel.FormError, match="error.bad_windows_release"):
+        appmodel.advanced_patch(tuned_app(), {"advanced": {"windows_release": "Windows12"}})

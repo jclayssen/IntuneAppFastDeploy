@@ -527,6 +527,22 @@ def inplace_patch(existing: dict, form: dict, analysis: dict, content_version: s
     return patch
 
 
+def advanced_patch(existing: dict, form: dict) -> dict | None:
+    """The advanced settings alone, changed on an app whose installer stays as it is.
+
+    Only what differs from ``existing`` is sent; None when nothing does.
+    """
+    if not isinstance(form.get("advanced"), dict):
+        raise FormError("error.bad_advanced")
+    # The account the app installs under is not an advanced setting: it is left alone.
+    settings = {"advanced": form["advanced"]}
+    patch = _advanced_fields(settings, existing)
+    experience = _install_experience(settings, existing)
+    if experience is not None:
+        patch["installExperience"] = experience
+    return {"@odata.type": WIN32, **patch} if patch else None
+
+
 # --------------------------------------------------------------------------- form
 
 
