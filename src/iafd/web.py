@@ -23,7 +23,7 @@ from .graph import Graph, GraphError
 from .jobs import Job, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
-from .store import RemovalStore, RolloutStore, StoreError
+from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -53,6 +53,7 @@ def create_app(
     auth = auth or Auth(settings)
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
+    preferences = PreferencesStore(settings.config_dir)
     jobs = JobManager(settings.work_dir)
     app = FastAPI(title="IntuneAppFastDeploy", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -195,7 +196,14 @@ def create_app(
             "login": session.login,
             # The optional sections this person can use, and what the others lack.
             "features": features(session.permissions),
+            # Kept on the account, so the choice follows the person to another browser.
+            "preferences": preferences.get(session.user_id),
         }
+
+    @app.put("/api/me/preferences")
+    def save_preferences(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
+        session = current(request)
+        return preferences.set_theme(session.user_id, body.get("theme"))
 
     @app.get("/api/apps")
     def list_apps(request: Request) -> dict:

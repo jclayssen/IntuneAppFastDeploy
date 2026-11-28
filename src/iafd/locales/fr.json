@@ -1,5 +1,8 @@
 {
   "_name": "Français",
+  "theme.to_dark": "Mode sombre",
+  "theme.to_light": "Mode clair",
+  "error.bad_theme": "Thème inconnu : choisissez clair ou sombre",
   "footer.privacy": "IntuneAppFastDeploy {version} — aucune télémétrie : cet outil ne contacte que Microsoft et les liens que vous lui donnez.",
   "action.sign_in": "Se connecter avec Microsoft",
   "action.sign_out": "Se déconnecter",
@@ -286,8 +289,6 @@
   "error.no_production_groups": "Aucun groupe de production n'est configuré et il n'y a pas de version précédente à reprendre",
   "error.no_pilot_groups": "Ajoutez au moins un groupe pilote, ou choisissez une autre affectation",
   "error.login_unreachable": "La connexion Microsoft est injoignable : vérifiez TENANT_ID, CLIENT_ID et l'accès Internet du serveur",
-  "footer.test_version": "Version de test",
-  "footer.test_version_hint": "Pas encore validé sur un vrai tenant Intune : essayez d'abord sur une application sans importance.",
   "error.config_not_writable": "Le dossier config n'est pas accessible en écriture, les groupes pilote/production ne peuvent donc pas être enregistrés. Sous Linux, donnez-le à l'utilisateur indiqué dans docker-compose.yml : sudo chown -R 1000:1000 config",
   "nav.skip": "Aller au contenu",
   "nav.apps": "Applications Intune",
