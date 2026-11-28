@@ -855,7 +855,7 @@ function uninstallPanel(detail, appId) {
     { class: "panel" },
     h("h2", {}, t("removal.app_title")),
     h("div", { class: "notice" }, t("removal.warning")),
-    howItWorks(t("removal.app_text"), t("removal.app_targets_hint"), ...targetHelp(false), t("removal.app_stop_hint")),
+    howItWorks(t("removal.app_text"), t("removal.app_targets_hint"), ...targetHelp(false), active ? t("removal.app_stop_hint") : null),
     targets.node,
     message,
     h(
@@ -1729,7 +1729,7 @@ function showRemovalForm(seed, rule = null) {
     h("div", { class: "panel" }, h("h2", {}, t("removal.software")), h("p", { class: "muted" }, t("removal.exact_hint")), chips, search, found),
     h("div", { class: "panel" }, h("h2", {}, t("removal.versions")), field(t("removal.versions_label"), versionMode), versionBody),
     h("div", { class: "panel" }, h("h2", {}, t("removal.how")), field(t("removal.kind"), kind), kindHint, commandBlock),
-    editing ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), targets.node, field(t("removal.duration"), duration)),
+    editing ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), howItWorks(...targetHelp(false)), targets.node, field(t("removal.duration"), duration)),
     h("div", { class: "panel" }, h("h2", {}, t("removal.confirm_title")), summary, field(t("removal.confirm_label"), confirm), message, h("div", { class: "row end" }, publish)),
   );
   preview();
@@ -1925,7 +1925,7 @@ async function showRemoval(ruleId) {
       resultsBody,
       detail.portal_url ? h("p", {}, h("a", { href: detail.portal_url, target: "_blank", rel: "noopener noreferrer" }, t("removal.open_portal"))) : h("p", { class: "hint" }, t("removal.on_demand_hint")),
     ),
-    onDemand ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), targets.node, h("div", { class: "row end" }, button(t("removal.save_targets"), saveTargets, "ghost")), notes(t("removal.save_targets_hint"))),
+    onDemand ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), howItWorks(...targetHelp(false)), targets.node, h("div", { class: "row end" }, button(t("removal.save_targets"), saveTargets, "ghost")), notes(t("removal.save_targets_hint"))),
     !onDemand && config.device_groups ? devicePicker(rule) : null,
   );
 }

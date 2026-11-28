@@ -425,14 +425,12 @@ button.tab.current {
    Only classes of its own (ge-*), so that the global rules above stay untouched.
    Spacing follows a 4/8 px rhythm; explanations are capped at a readable line length. */
 .ge-label { display: block; margin-bottom: 4px; font-size: 13px; color: var(--muted); }
-.ge-help, .ge-notes, .ge-hint, .ge > .hint, .ge-guide > p:not(.notice), .ge-guide li { max-width: 80ch; }
+.ge-help, .ge-notes, .ge-hint, .ge-top > .hint, .ge-guide > p:not(.notice), .ge-guide li { max-width: 80ch; }
 .ge-help { margin: 8px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .ge-notes { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .ge-notes li + li { margin-top: 4px; }
 .ge-notes strong, .ge-hint strong { color: var(--text); font-weight: 600; }
-label.field + .ge-notes { margin-top: -6px; }
 .row + .ge-notes { margin: 12px 0 0; }
-.hint.ge-after { margin-top: -8px; }
 .ge .chips { margin: 0 0 12px; }
 .ge .chip { overflow-wrap: anywhere; }
 .ge .chip button { min-width: 28px; min-height: 28px; border-radius: 999px; }
