@@ -44,7 +44,7 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
     const response = await route.fetch();
     const me = await response.json();
     const missing = ["DeviceManagementManagedDevices.Read.All"];
-    for (const name of ["device_inventory", "remediations", "device_groups"]) me.features[name] = { available: false, missing };
+    for (const name of ["device_inventory", "device_groups"]) me.features[name] = { available: false, missing };
     await route.fulfill({ response, json: me });
   });
   await page.goto(`${base}/#/inventory/software`);

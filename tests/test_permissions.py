@@ -33,14 +33,6 @@ def test_each_section_names_the_permissions_it_needs():
         "group_picker": {"available": False, "missing": ["GroupMember.Read.All"]},
         "device_inventory": {"available": False, "missing": [INVENTORY]},
         # A section that needs the inventory lacks its permission too.
-        "remediations": {
-            "available": False,
-            "missing": [
-                INVENTORY,
-                "DeviceManagementScripts.ReadWrite.All",
-                "DeviceManagementManagedDevices.PrivilegedOperations.All",
-            ],
-        },
         "device_groups": {
             "available": False,
             "missing": [INVENTORY, "Group.ReadWrite.All", "Device.Read.All"],
@@ -49,15 +41,12 @@ def test_each_section_names_the_permissions_it_needs():
 
 
 def test_a_section_opens_when_all_its_permissions_are_granted():
-    held = [BASE, INVENTORY, "DeviceManagementScripts.ReadWrite.All"]
+    held = [BASE, INVENTORY, "Group.ReadWrite.All"]
     features = config.features(held)
     assert features["device_inventory"] == {"available": True, "missing": []}
-    assert features["remediations"] == {
-        "available": False,
-        "missing": ["DeviceManagementManagedDevices.PrivilegedOperations.All"],
-    }
-    held.append("devicemanagementmanageddevices.privilegedoperations.all")  # case does not matter
-    assert config.features(held)["remediations"]["available"] is True
+    assert features["device_groups"] == {"available": False, "missing": ["Device.Read.All"]}
+    held.append("device.read.all")  # case does not matter
+    assert config.features(held)["device_groups"]["available"] is True
 
 
 def test_the_read_write_permission_of_the_same_name_covers_the_read_one():
@@ -84,9 +73,7 @@ def client_with(**options):
 def test_the_settings_shown_before_sign_in_say_nothing_of_the_sections():
     with client_with() as client:
         shown = client.get("/api/config").json()
-        assert not {"group_picker", "device_inventory", "remediations", "device_groups"} & set(
-            shown
-        )
+        assert not {"group_picker", "device_inventory", "device_groups"} & set(shown)
 
 
 def test_the_signed_in_person_is_told_which_sections_are_open(tmp_path):
@@ -118,16 +105,13 @@ def test_a_locked_section_answers_with_the_permission_it_lacks(method, path, mis
         assert len(intune.calls) == calls, "nothing is asked of Intune"
 
 
-def test_the_removal_on_one_device_and_the_device_groups_have_their_own_lock():
-    with client_with(permissions=[BASE, INVENTORY]) as client:
-        on_demand = client.post("/api/removals/ondemand", json={})
-        assert on_demand.status_code == 403
-        assert on_demand.json()["error"] == {
-            "code": "error.permission_missing",
-            "detail": "DeviceManagementScripts.ReadWrite.All, "
-            "DeviceManagementManagedDevices.PrivilegedOperations.All",
-        }
-        assert client.get("/api/inventory/apps").status_code == 200
+def test_the_removal_on_one_device_is_gone_and_asks_for_no_permission():
+    assert "remediations" not in config.FEATURE_PERMISSIONS
+    granted = {p.casefold() for perms in config.FEATURE_PERMISSIONS.values() for p in perms}
+    assert "devicemanagementscripts.readwrite.all" not in granted
+    assert "devicemanagementmanageddevices.privilegedoperations.all" not in granted
+    with client_with() as client:
+        assert client.post("/api/removals/ondemand", json={}).status_code in (404, 405)
 
 
 def test_the_application_list_never_depends_on_an_optional_permission():
