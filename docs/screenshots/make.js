@@ -49,8 +49,9 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForSelector("dl.facts");
   const pilot = page.locator(".stage").nth(0);
 
-  // 14. Choosing groups: the search by name is announced where it would be, with how to enable it.
-  const guide = pilot.locator(".ge-off details summary");
+  // 14. Choosing a group: the fields open on demand; the search by name is announced there, with how to enable it.
+  await pilot.locator(".ge-addbar button[aria-expanded]").click();
+  const guide = pilot.locator(".ge-off > summary");
   await guide.click();
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement && document.activeElement.blur());

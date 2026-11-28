@@ -134,7 +134,7 @@ This tells Microsoft that the tool exists in *your* tenant. It takes about five 
 
 No client secret is needed: the registration is a *public client* and each person signs in with their own account.
 
-**Optional — search groups by name.** By default you paste the Object ID of a group. The tool can also search your groups by name. Wherever a group is chosen, the interface says that this search exists and shows the same steps under **How to enable the search by name**. Follow them in this order: a permission that has not been consented makes sign-in fail.
+**Optional — search groups by name.** By default you paste the Object ID of a group. The tool can also search your groups by name. Wherever a group is chosen, the interface says that this search exists and shows the same steps under **Search by name in Entra ID: how to enable it**. Follow them in this order: a permission that has not been consented makes sign-in fail.
 
 1. In the app registration: **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, search for `GroupMember.Read.All`, tick it and click **Add permissions**.
 2. Click **Grant admin consent for \<your organization\>** again. The status column must show a green tick next to `GroupMember.Read.All`.
@@ -278,12 +278,12 @@ For each one you choose how Intune installs the application:
 Then you add targets:
 
 - **All devices** / **All users**: one click. Every device enrolled in Intune, or every user of your organization, with no group to create or keep up to date.
-- **A group**: paste its **Object ID**. You find it in the Entra admin center under **Entra ID → Groups → All groups → \<the group\> → Overview → Object ID**. The label is only a reminder for you: it is shown instead of the identifier, stays in `config/rollout.json` and is not sent to Intune.
-- **Search a group by name**: with `ENABLE_GROUP_PICKER: "true"` (see [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id)), a search box finds the groups of Microsoft Entra ID by the start of their name, 20 at most. While the option is off, the same place says that the search exists and unfolds the steps to enable it, so nobody has to leave the tool to find out.
+- **A group…**: opens the fields for a group. Paste its **Object ID**. You find it in the Entra admin center under **Entra ID → Groups → All groups → \<the group\> → Overview → Object ID**. The label is only a reminder for you: it is shown instead of the identifier, stays in `config/rollout.json` and is not sent to Intune.
+- **Search a group by name**: with `ENABLE_GROUP_PICKER: "true"` (see [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id)), a search box finds the groups of Microsoft Entra ID by the start of their name, 20 at most. While the option is off, a line under the Object ID fields says that the search exists and unfolds the steps to enable it, so nobody has to leave the tool to find out.
 
-<img src="docs/screenshots/en/14-group-search-setup.png" alt="Pilot block of an application page: the search by name marked as not enabled with the steps to enable it unfolded, the Object ID and label fields, and the All devices and All users buttons" width="780">
+<img src="docs/screenshots/en/14-group-search-setup.png" alt="Pilot block of an application page with the fields for a group open: the Object ID and label fields, then the search by name marked as not enabled with the steps to enable it unfolded" width="780">
 
-Every part of these screens carries a short explanation of what it does. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication or **Go to production**. What Intune applies today is on the **Assignments** line of the application page.
+These screens show little text: one line per block, and the choice you made in a list says what it does. The full explanations are one click away, under **How it works** in each panel. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication or **Go to production**. What Intune applies today is on the **Assignments** line of the application page.
 
 When you publish a new version you choose who receives it:
 
