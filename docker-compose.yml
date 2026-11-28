@@ -28,17 +28,11 @@ services:
 
       # --- Options ------------------------------------------------------------
       DEFAULT_LANGUAGE: "en"          # en, fr
-      ENABLE_GROUP_PICKER: "false"    # true needs GroupMember.Read.All (README)
-      # Device inventory: the software found on the devices.
-      # true needs DeviceManagementManagedDevices.Read.All (README).
-      ENABLE_DEVICE_INVENTORY: "false"
-      # Removal on a single device, on demand (needs the inventory above).
-      # true needs DeviceManagementScripts.ReadWrite.All and
-      # DeviceManagementManagedDevices.PrivilegedOperations.All (README).
-      ENABLE_REMEDIATIONS: "false"
-      # Aim a removal at devices picked one by one (needs the inventory above).
-      # true needs Group.ReadWrite.All and Device.Read.All (README).
-      ENABLE_DEVICE_GROUPS: "false"
+      # The optional sections (search of groups, device inventory, removals) have no
+      # setting here: each one opens when its permission is granted on the app
+      # registration in Microsoft Entra ID, and is shown as locked otherwise (README).
+      # Les sections facultatives n'ont pas de réglage ici : chacune s'ouvre quand son
+      # autorisation est accordée sur l'inscription d'application Entra (README).
       # ALLOWED_USERS: "first@example.com,second@example.com"
       # MAX_DOWNLOAD_MB: "8192"
       # SESSION_HOURS: "12"

@@ -10,6 +10,7 @@ class FakeMsal:
     def __init__(self):
         self.accounts = []
         self.silent = {"access_token": "token-1"}
+        self.scope = "https://graph.microsoft.com/DeviceManagementApps.ReadWrite.All openid profile"
 
     def initiate_auth_code_flow(self, scopes, redirect_uri=None, prompt=None):
         self.scopes, self.redirect_uri = scopes, redirect_uri
@@ -19,10 +20,13 @@ class FakeMsal:
         if query.get("code") != "good":
             return {"error": "invalid_grant", "error_description": "bad code"}
         self.accounts = [{"local_account_id": "oid-1", "home_account_id": "home-1"}]
-        return {
+        answer = {
             "access_token": "token-0",
             "id_token_claims": {"oid": "oid-1", "name": "Ada", "preferred_username": "Ada@X.test"},
         }
+        if self.scope is not None:
+            answer["scope"] = self.scope
+        return answer
 
     def get_accounts(self):
         return self.accounts
@@ -42,13 +46,9 @@ def make(**overrides):
 
 
 def test_sign_in_creates_a_session_and_tokens_are_refreshed_silently():
-    auth = make(public_url="https://deploy.example.test", enable_group_picker=True)
+    auth = make(public_url="https://deploy.example.test")
     assert auth.begin_login() == "https://login.test/authorize?state=s1"
     assert auth._client.redirect_uri == "https://deploy.example.test/auth/callback"
-    assert auth._client.scopes == [
-        "https://graph.microsoft.com/DeviceManagementApps.ReadWrite.All",
-        "https://graph.microsoft.com/GroupMember.Read.All",
-    ]
     session = auth.finish_login({"state": "s1", "code": "good"})
     assert session.user_name == "Ada" and session.login == "ada@x.test"
     assert auth.session(session.id) is session
@@ -91,3 +91,79 @@ def test_lost_refresh_token_ends_the_session():
 def test_missing_configuration_is_reported():
     with pytest.raises(AuthError, match="error.not_configured"):
         Auth(Settings()).begin_login()
+
+
+# ------------------------------------------------- permissions come from the Entra app registration
+
+
+def test_sign_in_asks_for_what_the_app_registration_grants_and_nothing_by_name():
+    auth = make()
+    auth.begin_login()
+    # ".default": the permissions consented on the app registration, whatever they are.
+    assert auth._client.scopes == ["https://graph.microsoft.com/.default"]
+
+
+def signed_in(scope, **overrides):
+    auth = make(**overrides)
+    auth._client.scope = scope
+    auth.begin_login()
+    return auth, auth.finish_login({"state": "s1", "code": "good"})
+
+
+def test_the_session_knows_the_permissions_the_token_carries():
+    _, session = signed_in(
+        "https://graph.microsoft.com/DeviceManagementApps.ReadWrite.All "
+        "https://graph.microsoft.com/DeviceManagementManagedDevices.Read.All "
+        "https://graph.microsoft.com/.default openid profile offline_access email"
+    )
+    assert session.permissions == {
+        "DeviceManagementApps.ReadWrite.All",
+        "DeviceManagementManagedDevices.Read.All",
+    }
+
+
+def test_permission_names_are_read_with_or_without_the_resource_in_front():
+    _, session = signed_in("DeviceManagementApps.ReadWrite.All GroupMember.Read.All")
+    assert session.permissions == {"DeviceManagementApps.ReadWrite.All", "GroupMember.Read.All"}
+
+
+def test_sign_in_is_refused_when_the_permission_everything_needs_is_not_granted():
+    auth = make()
+    auth._client.scope = "https://graph.microsoft.com/User.Read openid profile"
+    auth.begin_login()
+    with pytest.raises(AuthError, match="error.base_permission_missing") as caught:
+        auth.finish_login({"state": "s1", "code": "good"})
+    assert caught.value.detail == "DeviceManagementApps.ReadWrite.All"
+
+
+def test_an_answer_that_lists_no_permission_does_not_block_sign_in():
+    _, session = signed_in(None)
+    assert session.permissions == frozenset()
+
+
+def test_the_token_is_kept_until_it_is_about_to_expire():
+    auth, session = signed_in("DeviceManagementApps.ReadWrite.All", session_hours=1)
+    auth._client.expires_in = 3600
+    auth._client.silent = {"access_token": "token-1", "expires_in": 3600}
+    assert auth.token(session) == "token-1"
+    # Asked again within its lifetime: MSAL is not called.
+    auth._client.silent = {"access_token": "token-2", "expires_in": 3600}
+    assert auth.token(session) == "token-1"
+    session.token_expires = 0
+    assert auth.token(session) == "token-2"
+
+
+def test_a_renewed_token_brings_the_permissions_granted_since():
+    auth, session = signed_in("DeviceManagementApps.ReadWrite.All")
+    auth._client.silent = {
+        "access_token": "token-1",
+        "expires_in": 3600,
+        "scope": "DeviceManagementApps.ReadWrite.All GroupMember.Read.All",
+    }
+    auth.token(session)
+    assert "GroupMember.Read.All" in session.permissions
+    # A cached answer says nothing about permissions: what is known is kept.
+    session.token_expires = 0
+    auth._client.silent = {"access_token": "token-2", "expires_in": 3600}
+    auth.token(session)
+    assert "GroupMember.Read.All" in session.permissions

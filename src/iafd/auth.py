@@ -13,10 +13,22 @@ from dataclasses import dataclass, field
 
 import msal
 
-from .config import Settings
+from .config import BASE_PERMISSION, Settings, is_granted
 
 COOKIE = "iafd_session"
 LOGIN_TTL = 600
+TOKEN_MARGIN = 300  # a token this close to its end is renewed before being used
+_NOT_PERMISSIONS = {"openid", "profile", "offline_access", "email", ".default"}
+
+
+def granted_permissions(scope: object) -> frozenset[str]:
+    """The Graph permissions a token carries, from the ``scope`` of the answer.
+
+    Entra writes them with or without the resource in front, among the sign-in scopes.
+    """
+    parts = scope if isinstance(scope, (list, tuple, set, frozenset)) else str(scope or "").split()
+    names = (str(part).rsplit("/", 1)[-1] for part in parts)
+    return frozenset(name for name in names if name and name.casefold() not in _NOT_PERMISSIONS)
 
 
 class AuthError(Exception):
@@ -35,6 +47,10 @@ class Session:
     home_account_id: str
     expires: float
     data: dict = field(default_factory=dict)
+    # What the Entra app registration grants this person, read from the token answers.
+    permissions: frozenset[str] = frozenset()
+    access_token: str = ""
+    token_expires: float = 0.0
 
 
 class Auth:
@@ -99,6 +115,11 @@ class Auth:
             allowed = self.settings.allowed_users
             if allowed and login not in allowed:
                 raise AuthError("error.user_not_allowed", login)
+            permissions = granted_permissions(result.get("scope"))
+            # Without it every screen would fail: say so now. An answer that lists no
+            # permission at all is not judged.
+            if permissions and not is_granted(BASE_PERMISSION, permissions):
+                raise AuthError("error.base_permission_missing", BASE_PERMISSION)
             home_account_id = ""
             for account in self._app().get_accounts():
                 if account.get("local_account_id") == claims.get("oid"):
@@ -110,6 +131,9 @@ class Auth:
                 login=login,
                 home_account_id=home_account_id,
                 expires=time.time() + self.settings.session_hours * 3600,
+                permissions=permissions,
+                access_token=result["access_token"],
+                token_expires=time.time() + _lifetime(result),
             )
             self._sessions[session.id] = session
             return session
@@ -135,6 +159,8 @@ class Auth:
     def token(self, session: Session) -> str:
         """A valid Graph token for this session, refreshed when needed."""
         with self._lock:
+            if session.access_token and session.token_expires - TOKEN_MARGIN > time.time():
+                return session.access_token
             account = next(
                 (
                     item
@@ -151,4 +177,15 @@ class Auth:
             if not result or "access_token" not in result:
                 self._sessions.pop(session.id, None)
                 raise AuthError("error.session_expired")
-            return result["access_token"]
+            session.access_token = result["access_token"]
+            session.token_expires = time.time() + _lifetime(result)
+            # A renewed token carries what was granted since; a cached one says nothing.
+            session.permissions = granted_permissions(result.get("scope")) or session.permissions
+            return session.access_token
+
+
+def _lifetime(result: dict) -> float:
+    try:
+        return max(float(result.get("expires_in") or 0), 0.0)
+    except (TypeError, ValueError):
+        return 0.0

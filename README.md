@@ -134,13 +134,18 @@ This tells Microsoft that the tool exists in *your* tenant. It takes about five 
 
 No client secret is needed: the registration is a *public client* and each person signs in with their own account.
 
-**Optional — search groups by name.** By default you paste the Object ID of a group. The tool can also search your groups by name. Wherever a group is chosen, the interface says that this search exists and shows the same steps under **Search by name in Entra ID: how to enable it**. Follow them in this order: a permission that has not been consented makes sign-in fail.
+**Optional sections: the app registration decides.** The tool has optional sections. None has a setting on the server: a section opens when its delegated permissions are granted on this app registration, and is shown as **Locked** otherwise, with the missing permissions and how to grant them. Sign-in never asks for a permission by name, so a permission you did not grant cannot make sign-in fail.
 
-1. In the app registration: **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, search for `GroupMember.Read.All`, tick it and click **Add permissions**.
-2. Click **Grant admin consent for \<your organization\>** again. The status column must show a green tick next to `GroupMember.Read.All`.
-3. Only then, set `ENABLE_GROUP_PICKER: "true"` in `docker-compose.yml` (step 2) and run `docker compose up -d`. Everyone signs in again.
+| Section | Delegated permissions (Microsoft Graph) |
+|---|---|
+| Search groups by name | `GroupMember.Read.All` |
+| [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices) and [replacing an older version](#replacing-an-older-version) | `DeviceManagementManagedDevices.Read.All` |
+| [Removal on one device, on demand](#on-one-device-on-demand) | the inventory, plus `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All` |
+| [Devices picked one by one](#picking-devices-one-by-one) | the inventory, plus `Group.ReadWrite.All` and `Device.Read.All` |
 
-To go back, set it to `"false"` again and run `docker compose up -d`. `GroupMember.Read.All` is read-only (groups and their members) and the tool only uses it for this search.
+To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
+
+`GroupMember.Read.All` is read-only (groups and their members) and the tool only uses it for the search of groups.
 
 ## Step 2 — Install on your PC
 
@@ -283,9 +288,9 @@ Then you add targets:
 
 - **All devices** / **All users**: one click. Every device enrolled in Intune, or every user of your organization, with no group to create or keep up to date.
 - **A group…**: opens the fields for a group. Paste its **Object ID**. You find it in the Entra admin center under **Entra ID → Groups → All groups → \<the group\> → Overview → Object ID**. The label is only a reminder for you: it is shown instead of the identifier, stays in `config/rollout.json` and is not sent to Intune.
-- **Search a group by name**: with `ENABLE_GROUP_PICKER: "true"` (see [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id)), a search box finds the groups of Microsoft Entra ID by the start of their name, 20 at most. While the option is off, a line under the Object ID fields says that the search exists and unfolds the steps to enable it, so nobody has to leave the tool to find out.
+- **Search a group by name**: when the app registration grants `GroupMember.Read.All` (see [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id)), a search box finds the groups of Microsoft Entra ID by the start of their name, 20 at most. Otherwise a line under the Object ID fields says that the search exists, marked **Locked**, and unfolds what to grant in Entra, so nobody has to leave the tool to find out.
 
-<img src="docs/screenshots/en/14-group-search-setup.png" alt="Pilot block of an application page with the fields for a group open: the Object ID and label fields, then the search by name marked as not enabled with the steps to enable it unfolded" width="780">
+<img src="docs/screenshots/en/14-group-search-setup.png" alt="Pilot block of an application page with the fields for a group open: the Object ID and label fields, then the search by name marked as locked with the steps to unlock it unfolded" width="780">
 
 These screens show little text: one line per block, and the choice you made in a list says what it does. The full explanations are one click away, under **How it works** in each panel. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication or **Go to production**. What Intune applies today is on the **Assignments** line of the application page.
 
@@ -326,18 +331,13 @@ This optional section shows the software Intune has found on your Windows device
 
 It is read-only: nothing is changed on the devices or in Intune.
 
-### Enabling it
+### Opening it
 
-1. In the Entra app registration (**API permissions → Add a permission → Microsoft Graph → Delegated permissions**), add `DeviceManagementManagedDevices.Read.All`, then click **Grant admin consent** again.
-2. In `docker-compose.yml`, set:
+In the Entra app registration (**API permissions → Add a permission → Microsoft Graph → Delegated permissions**), add `DeviceManagementManagedDevices.Read.All`, click **Grant admin consent** again, then sign out of the tool and sign in again. Nothing is to be changed on the server.
 
-   ```yaml
-   ENABLE_DEVICE_INVENTORY: "true"
-   ```
+Until then the **Device inventory** and **Removals** tabs are there, marked **Locked**: opening one shows the missing permission and these steps.
 
-3. Run `docker compose up -d`, then sign out and sign in again so the new permission is taken into account.
-
-Do the first step before the second: if the option is on while the permission has not been granted, sign-in fails with `AADSTS65001`.
+<img src="docs/screenshots/en/16-locked-section.png" alt="Device inventory tab marked as locked: the page names the missing permission DeviceManagementManagedDevices.Read.All and gives the four steps to grant it in Microsoft Entra ID" width="780">
 
 ### What to know
 
@@ -349,7 +349,7 @@ Do the first step before the second: if the option is on while the permission ha
 
 ## Removing software from the devices
 
-From the device inventory you can remove a program from the devices, including one that Intune did not install. It needs the [device inventory](#device-inventory) option and no other permission.
+From the device inventory you can remove a program from the devices, including one that Intune did not install. It needs the permission of the [device inventory](#device-inventory), and no other.
 
 ### How it works
 
@@ -392,13 +392,13 @@ For an isolated case you can remove a program from a single device without creat
 
 This uses another Intune mechanism, a *remediation* run on demand: the tool creates a remediation script that is never assigned, and asks Intune to run it on that device only. The device runs it at its next check-in, and the rule page then shows what the device answered. The same settings started on another device reuse the same script. Ending the rule deletes the script.
 
-It is a separate option because it needs more:
+It is a part of its own because it needs more:
 
 1. In the Intune portal, **Devices → Scripts and remediations**: remediations must have been enabled once, which includes confirming the Windows licence (Windows Enterprise E3 or E5, included in Microsoft 365 E3, E5 and F3). Devices must be Microsoft Entra joined or hybrid joined.
 2. In the Entra app registration, add the delegated permissions `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All`, then **Grant admin consent** again.
-3. In `docker-compose.yml`, set `ENABLE_REMEDIATIONS: "true"` (with `ENABLE_DEVICE_INVENTORY: "true"`), then run `docker compose up -d` and sign in again.
+3. Sign out of the tool and sign in again. Until these permissions are granted, **Remove from one device** is shown as locked on the page of a device.
 
-The second permission lets the signed-in administrator start privileged actions on devices. Leave the option off if you only need removals by group.
+The second permission lets the signed-in administrator start privileged actions on devices. Do not grant these permissions if you only need removals by group.
 
 ### Picking devices one by one
 
@@ -406,7 +406,7 @@ A removal by group can also be aimed at devices you tick. On the page of a rule,
 
 Intune only targets groups, so the tool creates one security group per rule in Microsoft Entra ID, named *IntuneAppFastDeploy removal - \<program\>*, adds the ticked devices to it and assigns the removal to it. The group is deleted when the rule ends. Intune can take up to an hour to take a new member into account.
 
-It is a separate option because of what it needs: in the Entra app registration, add the delegated permissions `Group.ReadWrite.All` and `Device.Read.All`, grant admin consent again, then set `ENABLE_DEVICE_GROUPS: "true"` (with `ENABLE_DEVICE_INVENTORY: "true"`) in `docker-compose.yml`. `Group.ReadWrite.All` lets the signed-in administrator change any group of the tenant: leave the option off if targeting existing groups is enough, or use [removal on one device](#on-one-device-on-demand) for isolated cases.
+It is a part of its own because of what it needs: in the Entra app registration, add the delegated permissions `Group.ReadWrite.All` and `Device.Read.All`, grant admin consent again, then sign out of the tool and sign in again. `Group.ReadWrite.All` lets the signed-in administrator change any group of the tenant: do not grant it if targeting existing groups is enough, or use [removal on one device](#on-one-device-on-demand) for isolated cases.
 
 ### Guardrails
 
@@ -428,7 +428,7 @@ On the page of an Intune application, **Remove from devices** assigns that appli
 
 ## Replacing an older version
 
-When a program is already on some devices — whether or not Intune installed it — you can publish a newer version for those devices only. It needs the [device inventory](#device-inventory) option.
+When a program is already on some devices — whether or not Intune installed it — you can publish a newer version for those devices only. It needs the permission of the [device inventory](#device-inventory).
 
 1. In **Device inventory**, open the program and click **Replace with a newer version**. (You can also tick the same option on the review screen of any publication.)
 2. Give the link of the new installer, as for any application.
@@ -529,10 +529,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `CLIENT_ID` | — | Application (client) ID. Required. |
 | `PUBLIC_URL` | `http://localhost:8080` | Address typed in the browser. The redirect URI is `PUBLIC_URL` + `/auth/callback`. |
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
-| `ENABLE_GROUP_PICKER` | `false` | Search groups by name (needs `GroupMember.Read.All`). |
-| `ENABLE_DEVICE_INVENTORY` | `false` | Show the software found on the devices (needs `DeviceManagementManagedDevices.Read.All`). See [Device inventory](#device-inventory). |
-| `ENABLE_REMEDIATIONS` | `false` | Remove software from a single device on demand (needs the inventory option and two more permissions). See [On one device, on demand](#on-one-device-on-demand). |
-| `ENABLE_DEVICE_GROUPS` | `false` | Aim a removal at devices picked one by one (needs the inventory option, `Group.ReadWrite.All` and `Device.Read.All`). See [Picking devices one by one](#picking-devices-one-by-one). |
+| *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
@@ -561,6 +558,8 @@ To report a security problem, see the [security policy](SECURITY.md): use the re
 | `AADSTS50011` (redirect URI mismatch) | The address in the browser and `PUBLIC_URL` must match a redirect URI of the registration exactly, including `http`/`https` and the port. |
 | `AADSTS7000218` (client secret required) | The redirect URI was added under the *Web* platform. Move it to **Mobile and desktop applications**, or set `CLIENT_SECRET`. |
 | `AADSTS65001` (consent required) | Admin consent was not granted (step 1, point 8). |
+| *Sign-in refused: the Entra app registration does not grant the permission DeviceManagementApps.ReadWrite.All* | The permission of step 1, point 7 is missing or its consent was not granted. Add it, grant admin consent, sign in again. |
+| A tab or a part marked **Locked** | The app registration does not grant the permissions of that section. Open it to see which ones, grant them in Entra, then sign out and sign in again. Nothing is to be changed on the server. |
 | *Microsoft sign-in cannot be reached* | Wrong `TENANT_ID`, or the container has no Internet access. |
 | *Your account does not have the rights for this action in Intune* | The signed-in person needs the Intune Administrator or Application Manager role. |
 | *The link does not return an MSI or EXE file* | The link leads to a web page or needs a sign-in. Download the file yourself and use **choose a file**. |
@@ -615,7 +614,7 @@ uv run python -m tests.demo
 
 It listens on port 8080. When that port is taken (by the tool itself, for instance), set `PORT` to another one and give the address to the screenshot script: `PORT=8090 uv run python -m tests.demo`, then `node docs/screenshots/make.js en http://localhost:8090`.
 
-The demo starts with the search of groups by name turned off, as a fresh installation does. To see it enabled, with a few simulated groups to find: `GROUP_PICKER=true uv run python -m tests.demo`.
+The demo stands for an app registration that grants every optional permission but the search of groups by name. `GROUP_PICKER=true uv run python -m tests.demo` grants that one too, with a few simulated groups to find; `LOCKED=true uv run python -m tests.demo` grants none, to see every optional section locked.
 
 Layout:
 

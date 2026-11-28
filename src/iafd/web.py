@@ -17,7 +17,7 @@ from .accesslog import log_config
 from .analyze import analyze
 from .appmodel import FormError
 from .auth import COOKIE, Auth, AuthError, Session
-from .config import Settings
+from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
 from .jobs import Job, JobManager, describe_error
@@ -70,6 +70,15 @@ def create_app(
             raise HTTPException(401, {"code": "error.sign_in_required", "detail": ""})
         if request.method not in ("GET", "HEAD") and request.headers.get(CSRF_HEADER) != "1":
             raise HTTPException(403, {"code": "error.csrf", "detail": ""})
+        return session
+
+    def allowed(session: Session, feature: str) -> Session:
+        """Refuse a section the Entra app registration does not grant, and say what it lacks."""
+        missing = missing_permissions(feature, session.permissions)
+        if missing:
+            raise HTTPException(
+                403, {"code": "error.permission_missing", "detail": ", ".join(missing)}
+            )
         return session
 
     def identifier(value: str) -> str:
@@ -138,10 +147,6 @@ def create_app(
             "configured": settings.configured,
             "languages": available_languages(),
             "default_language": settings.default_language,
-            "group_picker": settings.enable_group_picker,
-            "device_inventory": settings.enable_device_inventory,
-            "remediations": settings.remediations,
-            "device_groups": settings.device_groups,
             "max_download_mb": settings.max_download_mb,
             "redirect_uri": auth.redirect_uri,
             "config_writable": store.writable(),
@@ -185,7 +190,12 @@ def create_app(
     @app.get("/api/me")
     def me(request: Request) -> dict:
         session = current(request)
-        return {"name": session.user_name, "login": session.login}
+        return {
+            "name": session.user_name,
+            "login": session.login,
+            # The optional sections this person can use, and what the others lack.
+            "features": features(session.permissions),
+        }
 
     @app.get("/api/apps")
     def list_apps(request: Request) -> dict:
@@ -313,9 +323,7 @@ def create_app(
 
     @app.get("/api/groups")
     def groups(request: Request, q: str = "") -> dict:
-        session = current(request)
-        if not settings.enable_group_picker:
-            raise HTTPException(404, {"code": "error.group_picker_disabled", "detail": ""})
+        session = allowed(current(request), "group_picker")
         graph = make_graph(session)
         try:
             return {"groups": graph.search_groups(q[:100])}
@@ -327,10 +335,7 @@ def create_app(
     INVENTORY_TTL = 300
 
     def inventory_session(request: Request) -> Session:
-        session = current(request)
-        if not settings.enable_device_inventory:
-            raise HTTPException(404, {"code": "error.inventory_disabled", "detail": ""})
-        return session
+        return allowed(current(request), "device_inventory")
 
     def cached(session: Session, key: str, refresh: bool, load: Callable[[Graph], list]) -> dict:
         """Intune inventory is slow to read and changes once a day: keep it a few minutes."""
@@ -482,9 +487,7 @@ def create_app(
     @app.post("/api/removals/ondemand")
     def removals_on_demand(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
         """Remove software from one device now (Intune remediation, run on demand)."""
-        session = inventory_session(request)
-        if not settings.remediations:
-            raise HTTPException(404, {"code": "error.remediations_disabled", "detail": ""})
+        session = allowed(inventory_session(request), "remediations")
         raw = body.get("config") or {}
         config = publish.check_removal(raw, settings.config_dir)
         if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
@@ -545,9 +548,7 @@ def create_app(
         return found
 
     def device_groups_rule(request: Request, rule_id: str) -> tuple[Session, dict]:
-        session = inventory_session(request)
-        if not settings.device_groups:
-            raise HTTPException(404, {"code": "error.device_groups_disabled", "detail": ""})
+        session = allowed(inventory_session(request), "device_groups")
         return session, editable_rule(rule_id)
 
     @app.get("/api/removals/{rule_id}/devices")

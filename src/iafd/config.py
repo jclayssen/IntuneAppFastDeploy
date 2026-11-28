@@ -3,15 +3,52 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Delegated Microsoft Graph permissions. The Entra app registration decides what the
+# tool may do: sign-in asks for what was granted there, and never for a permission by
+# name. A section whose permissions are not granted is shown as locked, with the reason.
+BASE_PERMISSION = "DeviceManagementApps.ReadWrite.All"  # nothing works without it
+FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    "group_picker": ("GroupMember.Read.All",),
+    "device_inventory": ("DeviceManagementManagedDevices.Read.All",),
+    "remediations": (
+        "DeviceManagementScripts.ReadWrite.All",
+        "DeviceManagementManagedDevices.PrivilegedOperations.All",
+    ),
+    "device_groups": ("Group.ReadWrite.All", "Device.Read.All"),
+}
+# Sections that only make sense with another one: they need its permissions too.
+FEATURE_NEEDS = {"remediations": "device_inventory", "device_groups": "device_inventory"}
 
-def _flag(name: str, default: bool = False) -> bool:
-    value = os.environ.get(name)
-    if value is None or value == "":
-        return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
+
+def is_granted(permission: str, held: Iterable[str]) -> bool:
+    """Whether a permission is held, as itself or as its ReadWrite sibling."""
+    names = {name.casefold() for name in held}
+    accepted = [permission]
+    if permission.endswith(".Read.All"):
+        accepted.append(permission.removesuffix("Read.All") + "ReadWrite.All")
+    return any(name.casefold() in names for name in accepted)
+
+
+def missing_permissions(feature: str, held: Iterable[str]) -> list[str]:
+    """What a section still lacks, the section it depends on included."""
+    held = list(held)
+    parent = FEATURE_NEEDS.get(feature)
+    needed = [*FEATURE_PERMISSIONS.get(parent, ()), *FEATURE_PERMISSIONS[feature]]
+    return [permission for permission in needed if not is_granted(permission, held)]
+
+
+def features(held: Iterable[str]) -> dict[str, dict]:
+    """Each optional section: whether it can be used, and the permissions it lacks."""
+    held = list(held)
+    described = {}
+    for name in FEATURE_PERMISSIONS:
+        missing = missing_permissions(name, held)
+        described[name] = {"available": not missing, "missing": missing}
+    return described
 
 
 @dataclass
@@ -23,10 +60,6 @@ class Settings:
     config_dir: Path = Path("/config")
     work_dir: Path = Path("/tmp/iafd")  # noqa: S108 - private to the container
     max_download_mb: int = 8192
-    enable_group_picker: bool = False
-    enable_device_inventory: bool = False
-    enable_remediations: bool = False
-    enable_device_groups: bool = False
     default_language: str = "en"
     allowed_users: list[str] = field(default_factory=list)
     session_hours: int = 12
@@ -45,10 +78,6 @@ class Settings:
             config_dir=Path(env("CONFIG_DIR", "/config")),
             work_dir=Path(env("WORK_DIR", "/tmp/iafd")),  # noqa: S108
             max_download_mb=int(env("MAX_DOWNLOAD_MB", "8192")),
-            enable_group_picker=_flag("ENABLE_GROUP_PICKER"),
-            enable_device_inventory=_flag("ENABLE_DEVICE_INVENTORY"),
-            enable_remediations=_flag("ENABLE_REMEDIATIONS"),
-            enable_device_groups=_flag("ENABLE_DEVICE_GROUPS"),
             default_language=env("DEFAULT_LANGUAGE", "en").strip().lower() or "en",
             allowed_users=[
                 user.strip().lower() for user in env("ALLOWED_USERS", "").split(",") if user.strip()
@@ -67,27 +96,11 @@ class Settings:
         return self.public_url.startswith("https://")
 
     @property
-    def remediations(self) -> bool:
-        """Removal on a single device needs the inventory to pick the device."""
-        return self.enable_remediations and self.enable_device_inventory
-
-    @property
-    def device_groups(self) -> bool:
-        """Picking devices one by one needs the inventory to list them."""
-        return self.enable_device_groups and self.enable_device_inventory
-
-    @property
     def scopes(self) -> list[str]:
+        """What sign-in asks for: the permissions consented on the app registration.
+
+        ``.default`` names no permission. A token then carries what an administrator
+        granted in Entra, so a missing optional permission cannot make sign-in fail.
+        """
         resource = "/".join(self.graph_url.split("/")[:3])  # https://graph.microsoft.com
-        scopes = [f"{resource}/DeviceManagementApps.ReadWrite.All"]
-        if self.enable_group_picker:
-            scopes.append(f"{resource}/GroupMember.Read.All")
-        if self.enable_device_inventory:
-            scopes.append(f"{resource}/DeviceManagementManagedDevices.Read.All")
-        if self.remediations:
-            scopes.append(f"{resource}/DeviceManagementScripts.ReadWrite.All")
-            scopes.append(f"{resource}/DeviceManagementManagedDevices.PrivilegedOperations.All")
-        if self.device_groups:
-            scopes.append(f"{resource}/Group.ReadWrite.All")
-            scopes.append(f"{resource}/Device.Read.All")
-        return scopes
+        return [f"{resource}/.default"]
