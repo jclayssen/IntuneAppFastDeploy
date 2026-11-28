@@ -6,7 +6,9 @@ permission, and nothing must send people to a setting of the server any more.
 """
 
 import json
+import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -79,7 +81,10 @@ def test_the_search_needs_exactly_one_read_only_permission():
 def test_the_guide_of_a_locked_section_sends_people_to_entra_only(code):
     texts = LOCALES[code]
     steps = [texts[key] for key in STEPS]
-    assert "entra.microsoft.com" in steps[0]
+    # The one link of the guide goes to the Entra admin center, and nowhere else.
+    links = [link for text in steps for link in re.findall(r"https://[^\s)]+", text)]
+    assert [urlparse(link).hostname for link in links] == ["entra.microsoft.com"]
+    assert links[0] in steps[0]
     # The consent is granted before signing in again: a new sign-in is what reads it.
     consent = next(index for index, text in enumerate(steps) if "<" in text and ">" in text)
     assert consent < len(steps) - 1
