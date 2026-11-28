@@ -193,7 +193,7 @@ Un seul fichier suffit : `docker-compose.yml`. Il n'y a rien à cloner ni à con
 
 5. Ouvrez <http://localhost:8080> et cliquez sur **Se connecter avec Microsoft**.
 
-Le dossier `config` à côté de `docker-compose.yml` contient les groupes pilote/production (`config/rollout.json`). C'est un simple dossier sur votre disque, pas un volume Docker : sauvegardez-le comme n'importe quel fichier.
+Le dossier `config` à côté de `docker-compose.yml` contient les groupes pilote/production (`config/rollout.json`), les règles de désinstallation (`config/removals.json`) et le thème clair ou sombre choisi par chacun (`config/preferences.json`, par compte Entra). C'est un simple dossier sur votre disque, pas un volume Docker : sauvegardez-le comme n'importe quel fichier.
 
 Après avoir changé un réglage dans `docker-compose.yml`, relancez `docker compose up -d`. Pour arrêter l'outil :
 

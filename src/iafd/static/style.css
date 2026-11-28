@@ -1,50 +1,51 @@
+/* Light theme: warm paper neutrals, a deep teal for what can be acted on. */
 :root {
-  color-scheme: light dark;
-  --bg: #f6f7f9;
+  color-scheme: light;
+  --bg: #f3f4f1;
   --panel: #ffffff;
-  --text: #1c2330;
-  --muted: #5d6878;
-  --line: #d9dee6;
-  --line-strong: #aeb7c4;
-  --field-line: #808b9b;
-  --hover: #f0f3f7;
-  --accent: #0b63ce;
-  --accent-hover: #0953ad;
-  --accent-soft: #e8f1fd;
+  --text: #17202b;
+  --muted: #566272;
+  --line: #dde1e3;
+  --line-strong: #b1bac3;
+  --field-line: #7c8794;
+  --hover: #edf1ef;
+  --accent: #0f6c72;
+  --accent-hover: #0a565b;
+  --accent-soft: #e0f0f0;
   --accent-text: #ffffff;
-  --danger: #b3261e;
-  --danger-soft: #fdecea;
-  --warn-bg: #fff4d6;
-  --warn-text: #5c4300;
-  --ok: #17713a;
-  --shadow: 0 1px 2px rgb(16 24 40 / 6%);
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+  --warn-bg: #fdf2d5;
+  --warn-text: #5a4300;
+  --ok: #1b7643;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 4%);
   --radius: 8px;
   --radius-sm: 6px;
   --control: 38px;
   --control-sm: 32px;
   --fast: 150ms;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #12161c;
-    --panel: #1b212a;
-    --text: #e7ebf1;
-    --muted: #9aa5b5;
-    --line: #2f3845;
-    --line-strong: #4b586a;
-    --field-line: #6b788b;
-    --hover: #222a35;
-    --accent: #5aa2ff;
-    --accent-hover: #80b8ff;
-    --accent-soft: #17283f;
-    --accent-text: #0b1420;
-    --danger: #ff8a80;
-    --danger-soft: #3a1d1b;
-    --warn-bg: #3a3112;
-    --warn-text: #ffe08a;
-    --ok: #6fd896;
-    --shadow: none;
-  }
+/* Dark theme: chosen with the button, or from the system on a first visit (theme.js). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1316;
+  --panel: #161d21;
+  --text: #e3eaed;
+  --muted: #95a3ab;
+  --line: #263137;
+  --line-strong: #3d4b53;
+  --field-line: #64757d;
+  --hover: #1c252a;
+  --accent: #4fc1c3;
+  --accent-hover: #78d2d3;
+  --accent-soft: #11302f;
+  --accent-text: #061314;
+  --danger: #ff8f85;
+  --danger-soft: #3b1c1a;
+  --warn-bg: #372e12;
+  --warn-text: #f4d67a;
+  --ok: #6fd49a;
+  --shadow: none;
 }
 /* Fingers need larger targets than a mouse pointer. */
 @media (pointer: coarse) {
@@ -86,9 +87,10 @@ body {
   gap: 12px;
   padding: 10px 16px;
   background: var(--panel);
+  border-top: 3px solid var(--accent);
   border-bottom: 1px solid var(--line);
 }
-.brand { font-weight: 650; color: var(--text); text-decoration: none; padding: 4px 0; }
+.brand { font-weight: 650; color: var(--accent); text-decoration: none; padding: 4px 0; letter-spacing: 0.01em; }
 .spacer { flex: 1; }
 main { max-width: 980px; margin: 0 auto; padding: 20px 16px 40px; }
 main:focus { outline: none; }

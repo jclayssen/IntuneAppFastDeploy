@@ -191,7 +191,7 @@ One file is enough: `docker-compose.yml`. There is nothing to clone or build.
 
 5. Open <http://localhost:8080> and click **Sign in with Microsoft**.
 
-The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
+The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
 
 After changing a setting in `docker-compose.yml`, run `docker compose up -d` again. To stop the tool:
 

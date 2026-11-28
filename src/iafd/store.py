@@ -72,6 +72,57 @@ def clean_notifications(value: object) -> str | None:
     return str(value)
 
 
+THEMES = ("light", "dark")
+
+
+class PreferencesStore:
+    """What each person chose in the interface (the theme), in ``config/preferences.json``.
+
+    Keyed by the Entra object id of the account, so a choice follows the person
+    from one browser to another. Shape: ``{"users": {"<oid>": {"theme": "dark"}}}``.
+    """
+
+    def __init__(self, config_dir: Path) -> None:
+        self.path = config_dir / "preferences.json"
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"users": {}}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StoreError("error.config_unreadable") from exc
+        data.setdefault("users", {})
+        return data
+
+    def _write(self, data: dict) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            raise StoreError("error.config_not_writable") from exc
+
+    def get(self, user_id: str) -> dict:
+        with self._lock:
+            record = self._read()["users"].get(user_id) or {}
+        theme = record.get("theme")
+        return {"theme": theme} if theme in THEMES else {}
+
+    def set_theme(self, user_id: str, theme: object) -> dict:
+        if theme not in THEMES:
+            raise StoreError("error.bad_theme")
+        if not user_id:
+            raise StoreError("error.sign_in_required")
+        with self._lock:
+            data = self._read()
+            data["users"][user_id] = {**(data["users"].get(user_id) or {}), "theme": theme}
+            self._write(data)
+        return {"theme": theme}
+
+
 class RemovalStore:
     """Removal rules created by the tool, in ``config/removals.json``.
 

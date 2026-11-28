@@ -227,9 +227,47 @@ async function setLanguage(code) {
   document.getElementById("language").value = code;
   document.getElementById("skip").textContent = t("nav.skip");
   document.getElementById("logout").textContent = t("action.sign_out");
-  document.getElementById("test-version").textContent = t("footer.test_version");
-  document.getElementById("test-version").title = t("footer.test_version_hint");
+  drawThemeButton();
   document.getElementById("footer").textContent = t("footer.privacy", { version: config.version });
+}
+
+// ---------------------------------------------------------------- theme
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+// The button names what it switches to, and says whether the dark theme is on.
+function drawThemeButton() {
+  const button = document.getElementById("theme");
+  const dark = currentTheme() === "dark";
+  button.textContent = t(dark ? "theme.to_light" : "theme.to_dark");
+  button.setAttribute("aria-pressed", String(dark));
+}
+
+// Kept in this browser, and on the account when someone is signed in.
+function applyTheme(theme, { remember = true } = {}) {
+  if (theme !== "light" && theme !== "dark") return;
+  document.documentElement.dataset.theme = theme;
+  if (remember) {
+    try {
+      localStorage.setItem("iafd_theme", theme);
+    } catch {
+      /* storage unavailable: the choice lasts until the page is closed */
+    }
+  }
+  drawThemeButton();
+}
+
+async function toggleTheme() {
+  const theme = currentTheme() === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  if (!signedIn) return;
+  try {
+    await api("PUT", "/api/me/preferences", { theme });
+  } catch {
+    /* kept in this browser anyway; the account keeps its previous choice */
+  }
 }
 
 function preferredLanguage() {
@@ -2096,6 +2134,7 @@ async function start() {
     // next screen): drawing the list instead would lose what was typed, or the result.
     if (location.hash !== WORK) boot();
   });
+  document.getElementById("theme").addEventListener("click", toggleTheme);
   document.getElementById("logout").addEventListener("click", async () => {
     try {
       await api("POST", "/auth/logout");
@@ -2141,6 +2180,8 @@ async function boot() {
   document.getElementById("user").textContent = me.name;
   document.getElementById("logout").title = `${me.name} (${me.login})`;
   document.getElementById("logout").hidden = false;
+  // The account's choice follows the person from one browser to another.
+  if (me.preferences?.theme) applyTheme(me.preferences.theme);
   openRoute();
 }
 
