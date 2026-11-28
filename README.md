@@ -147,6 +147,8 @@ To open a section: add its permissions as in point 7, click **Grant admin consen
 
 `GroupMember.Read.All` is read-only (groups and their members) and the tool only uses it for the search of groups.
 
+Two things follow from the app registration deciding. The first admin consent covers every permission listed on the registration at once. And a registration that already grants some of these permissions for another purpose opens the matching sections: give this tool an app registration of its own, with only the permissions you want it to use.
+
 ## Step 2 — Install on your PC
 
 One file is enough: `docker-compose.yml`. There is nothing to clone or build.

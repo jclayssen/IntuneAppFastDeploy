@@ -6,6 +6,7 @@ of the container: nothing is written to disk and a restart signs everyone out.
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import time
@@ -21,14 +22,24 @@ TOKEN_MARGIN = 300  # a token this close to its end is renewed before being used
 _NOT_PERMISSIONS = {"openid", "profile", "offline_access", "email", ".default"}
 
 
-def granted_permissions(scope: object) -> frozenset[str]:
+log = logging.getLogger("iafd.auth")
+
+
+def granted_permissions(scope: object, resource: str) -> frozenset[str]:
     """The Graph permissions a token carries, from the ``scope`` of the answer.
 
     Entra writes them with or without the resource in front, among the sign-in scopes.
+    A name given for another resource is not a permission of Microsoft Graph.
     """
     parts = scope if isinstance(scope, (list, tuple, set, frozenset)) else str(scope or "").split()
-    names = (str(part).rsplit("/", 1)[-1] for part in parts)
-    return frozenset(name for name in names if name and name.casefold() not in _NOT_PERMISSIONS)
+    prefix = f"{resource}/".casefold()
+    names = set()
+    for part in map(str, parts):
+        if part.casefold().startswith(prefix):
+            part = part[len(prefix) :]
+        if part and "/" not in part and part.casefold() not in _NOT_PERMISSIONS:
+            names.add(part)
+    return frozenset(names)
 
 
 class AuthError(Exception):
@@ -115,11 +126,15 @@ class Auth:
             allowed = self.settings.allowed_users
             if allowed and login not in allowed:
                 raise AuthError("error.user_not_allowed", login)
-            permissions = granted_permissions(result.get("scope"))
+            permissions = granted_permissions(result.get("scope"), self.settings.resource)
             # Without it every screen would fail: say so now. An answer that lists no
             # permission at all is not judged.
             if permissions and not is_granted(BASE_PERMISSION, permissions):
                 raise AuthError("error.base_permission_missing", BASE_PERMISSION)
+            if not permissions:
+                log.warning(
+                    "The sign-in answer lists no permission: every optional section is locked"
+                )
             home_account_id = ""
             for account in self._app().get_accounts():
                 if account.get("local_account_id") == claims.get("oid"):
@@ -151,6 +166,9 @@ class Auth:
     def logout(self, session_id: str | None) -> None:
         with self._lock:
             session = self._sessions.pop(session_id or "", None)
+            if session:
+                # Whoever still holds this session cannot use its token any more.
+                session.access_token, session.token_expires = "", 0.0
             if session and self._client is not None:
                 for account in self._client.get_accounts():
                     if account.get("home_account_id") == session.home_account_id:
@@ -180,7 +198,10 @@ class Auth:
             session.access_token = result["access_token"]
             session.token_expires = time.time() + _lifetime(result)
             # A renewed token carries what was granted since; a cached one says nothing.
-            session.permissions = granted_permissions(result.get("scope")) or session.permissions
+            session.permissions = (
+                granted_permissions(result.get("scope"), self.settings.resource)
+                or session.permissions
+            )
             return session.access_token
 
 

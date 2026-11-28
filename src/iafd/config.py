@@ -102,5 +102,9 @@ class Settings:
         ``.default`` names no permission. A token then carries what an administrator
         granted in Entra, so a missing optional permission cannot make sign-in fail.
         """
-        resource = "/".join(self.graph_url.split("/")[:3])  # https://graph.microsoft.com
-        return [f"{resource}/.default"]
+        return [f"{self.resource}/.default"]
+
+    @property
+    def resource(self) -> str:
+        """Microsoft Graph as Entra names it: https://graph.microsoft.com."""
+        return "/".join(self.graph_url.split("/")[:3])

@@ -1,5 +1,7 @@
 """Which optional sections a signed-in person may use: the Entra app registration decides."""
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -131,3 +133,63 @@ def test_the_removal_on_one_device_and_the_device_groups_have_their_own_lock():
 def test_the_application_list_never_depends_on_an_optional_permission():
     with client_with(permissions=[BASE]) as client:
         assert client.get("/api/apps").status_code == 200
+
+
+def routes_of(app, *prefixes):
+    """Every route under these prefixes, with something in place of each parameter."""
+    found = []
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if not path.startswith(prefixes):
+            continue
+        for method in sorted(getattr(route, "methods", set()) - {"HEAD", "OPTIONS"}):
+            found.append((method, re.sub(r"\{[^}]+\}", "x", path)))
+    return found
+
+
+def refused_everywhere(permissions, prefixes, expected_missing):
+    app = build(permissions=permissions)
+    routes = routes_of(app, *prefixes)
+    assert routes, prefixes
+    with TestClient(app) as client:
+        client.headers["X-IAFD"] = "1"
+        calls = len(app.state.intune.calls)
+        for method, path in routes:
+            answer = client.request(method, path, json={} if method != "GET" else None)
+            assert answer.status_code == 403, (method, path, answer.text)
+            assert answer.json()["error"] == {
+                "code": "error.permission_missing",
+                "detail": expected_missing,
+            }, (method, path)
+        assert len(app.state.intune.calls) == calls, "nothing is asked of Intune"
+    return routes
+
+
+def test_every_route_of_a_locked_section_is_refused_including_the_ones_added_later():
+    """Walks the routes instead of listing them: a new one cannot be left open by oversight."""
+    routes = refused_everywhere([BASE], ("/api/inventory", "/api/removals"), INVENTORY)
+    assert len(routes) >= 14
+    refused_everywhere([BASE], ("/api/groups",), "GroupMember.Read.All")
+
+
+def test_the_routes_of_the_devices_picked_one_by_one_need_their_own_permissions():
+    app = build(permissions=[BASE, INVENTORY])
+    routes = [route for route in routes_of(app, "/api/removals") if route[1].endswith("/devices")]
+    assert len(routes) == 2
+    with TestClient(app) as client:
+        client.headers["X-IAFD"] = "1"
+        for method, path in routes:
+            answer = client.request(method, path, json={} if method != "GET" else None)
+            assert answer.status_code == 403, (method, path)
+            assert answer.json()["error"]["detail"] == "Group.ReadWrite.All, Device.Read.All"
+
+
+def test_what_the_browser_sends_cannot_open_a_section():
+    with client_with(permissions=[BASE]) as client:
+        forged = client.get(
+            "/api/inventory/apps",
+            headers={"X-Permissions": INVENTORY},
+            params={"permissions": INVENTORY, "features": "device_inventory"},
+        )
+        assert forged.status_code == 403
+        assert client.get("/api/me").json()["features"]["device_inventory"]["available"] is False

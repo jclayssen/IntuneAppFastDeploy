@@ -167,3 +167,31 @@ def test_a_renewed_token_brings_the_permissions_granted_since():
     auth._client.silent = {"access_token": "token-2", "expires_in": 3600}
     auth.token(session)
     assert "GroupMember.Read.All" in session.permissions
+
+
+def test_a_name_given_for_another_resource_is_not_a_graph_permission():
+    _, session = signed_in(
+        "https://graph.microsoft.com/DeviceManagementApps.ReadWrite.All "
+        "https://other.example/Group.ReadWrite.All "
+        "https://graph.microsoft.com/extra/GroupMember.Read.All"
+    )
+    assert session.permissions == {"DeviceManagementApps.ReadWrite.All"}
+
+
+def test_the_resource_follows_the_cloud_the_tool_is_set_for():
+    _, session = signed_in(
+        "https://graph.microsoft.us/DeviceManagementApps.ReadWrite.All "
+        "https://graph.microsoft.com/GroupMember.Read.All",
+        graph_url="https://graph.microsoft.us/beta",
+    )
+    assert session.permissions == {"DeviceManagementApps.ReadWrite.All"}
+
+
+def test_signing_out_takes_the_kept_token_away():
+    auth, session = signed_in("DeviceManagementApps.ReadWrite.All")
+    auth._client.silent = {"access_token": "token-1", "expires_in": 3600}
+    assert auth.token(session) == "token-1"
+    auth.logout(session.id)
+    # A job that still holds the session gets nothing: the account is gone from MSAL too.
+    with pytest.raises(AuthError, match="error.session_expired"):
+        auth.token(session)

@@ -147,6 +147,8 @@ Pour ouvrir une section : ajoutez ses autorisations comme au point 7, cliquez de
 
 `GroupMember.Read.All` est en lecture seule (les groupes et leurs membres) et l'outil ne s'en sert que pour la recherche de groupes.
 
+Deux conséquences du fait que l'inscription d'application décide. Le premier consentement d'administrateur couvre d'un coup toutes les autorisations listées sur l'inscription. Et une inscription qui accorde déjà certaines de ces autorisations pour un autre usage ouvre les sections correspondantes : donnez à cet outil une inscription d'application à lui, avec seulement les autorisations que vous voulez qu'il utilise.
+
 ## Étape 2 — Installer sur votre PC
 
 Un seul fichier suffit : `docker-compose.yml`. Il n'y a rien à cloner ni à construire.
