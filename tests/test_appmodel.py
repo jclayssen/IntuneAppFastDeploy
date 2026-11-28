@@ -669,7 +669,7 @@ def test_advanced_patch_removes_a_requirement_that_was_emptied():
     }
 
 
-def test_advanced_patch_never_touches_the_installer_or_the_rules():
+def test_advanced_patch_only_names_advanced_settings_and_ignores_the_install_account():
     existing = tuned_app()
     advanced = {**appmodel.advanced_model(existing), "processors": 8, "allow_uninstall": False}
     patch = appmodel.advanced_patch(existing, {"advanced": advanced, "run_as": "system"})
@@ -690,3 +690,41 @@ def test_advanced_patch_refuses_what_the_review_screen_refuses():
     assert caught.value.detail == "minimumMemoryInMB"
     with pytest.raises(appmodel.FormError, match="error.bad_windows_release"):
         appmodel.advanced_patch(tuned_app(), {"advanced": {"windows_release": "Windows12"}})
+
+
+@pytest.mark.parametrize("experience", [None, {}, {"deviceRestartBehavior": "allow"}])
+def test_advanced_patch_always_sends_a_whole_install_experience(experience):
+    """Graph replaces the object: the account is said even when the app did not carry it."""
+    existing = updatable_app(installExperience=experience)
+    advanced = {**appmodel.advanced_model(existing), "restart_behavior": "force"}
+    assert appmodel.advanced_patch(existing, {"advanced": advanced}) == {
+        "@odata.type": appmodel.WIN32,
+        "installExperience": {"runAsAccount": "system", "deviceRestartBehavior": "force"},
+    }
+
+
+def test_advanced_patch_keeps_extra_members_of_the_install_experience():
+    existing = tuned_app()
+    existing["installExperience"]["somethingNew"] = "kept"
+    advanced = {**appmodel.advanced_model(existing), "max_run_time": "120"}
+    patch = appmodel.advanced_patch(existing, {"advanced": advanced})
+    assert patch["installExperience"] == {
+        "runAsAccount": "user",
+        "deviceRestartBehavior": "suppress",
+        "maxRunTimeInMinutes": 120,
+        "somethingNew": "kept",
+    }
+
+
+def test_advanced_patch_keeps_a_windows_release_the_tool_does_not_know():
+    existing = {**tuned_app(), "minimumSupportedWindowsRelease": "Windows11_26H1"}
+    advanced = {**appmodel.advanced_model(existing), "memory_mb": "8192"}
+    assert appmodel.advanced_patch(existing, {"advanced": advanced}) == {
+        "@odata.type": appmodel.WIN32,
+        "minimumMemoryInMB": 8192,
+    }
+
+
+def test_advanced_patch_refuses_an_uninstall_choice_that_is_not_yes_or_no():
+    with pytest.raises(appmodel.FormError, match="error.bad_advanced"):
+        appmodel.advanced_patch(tuned_app(), {"advanced": {"allow_uninstall": "yes"}})

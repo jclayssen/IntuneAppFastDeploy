@@ -14,8 +14,11 @@ _ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
 def safe_id(value: str) -> str:
-    """Identifiers end up in Microsoft Graph URLs: refuse anything unexpected."""
-    if not _ID.fullmatch(value or ""):
+    """Identifiers end up in Microsoft Graph URLs: refuse anything unexpected.
+
+    Dots alone are refused too: in a URL, ``..`` names the parent resource.
+    """
+    if not _ID.fullmatch(value or "") or not value.strip("."):
         raise ValueError("error.bad_id")
     return value
 

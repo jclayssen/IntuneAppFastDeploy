@@ -317,3 +317,38 @@ def test_advanced_settings_need_a_session_and_the_anti_csrf_header(client):
     del client.headers["X-IAFD"]
     assert client.put("/api/apps/app-3/advanced", json={"advanced": {}}).status_code == 403
     assert client.app.state.intune.patches == []
+
+
+def test_an_emptied_requirement_is_removed_in_intune(client):
+    intune = client.app.state.intune
+    intune.apps["app-3"].update(minimumMemoryInMB=4096, minimumFreeDiskSpaceInMB=500)
+    advanced = client.get("/api/apps/app-3").json()["app"]["advanced"]
+    advanced["memory_mb"] = ""
+
+    response = client.put("/api/apps/app-3/advanced", json={"advanced": advanced})
+
+    assert response.status_code == 200, response.text
+    assert intune.patches == [
+        {"@odata.type": "#microsoft.graph.win32LobApp", "minimumMemoryInMB": None}
+    ]
+    assert response.json()["app"]["advanced"]["memory_mb"] is None
+    assert response.json()["app"]["advanced"]["disk_space_mb"] == 500
+
+
+@pytest.mark.parametrize("app_id", ["%2E%2E", "%2E", "..."])
+def test_an_identifier_made_of_dots_never_reaches_intune(client, app_id):
+    intune = client.app.state.intune
+    calls_before = len(intune.calls)
+    refused = client.put(f"/api/apps/{app_id}/advanced", json={"advanced": {"memory_mb": "1"}})
+    assert refused.status_code in (400, 404)
+    assert len(intune.calls) == calls_before
+    assert intune.patches == []
+
+
+def test_advanced_settings_of_an_app_that_is_not_win32_are_refused(client):
+    intune = client.app.state.intune
+    intune.apps["app-3"]["@odata.type"] = "#microsoft.graph.windowsMobileMSI"
+    refused = client.put("/api/apps/app-3/advanced", json={"advanced": {"memory_mb": "1"}})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "error.not_win32"
+    assert intune.patches == []

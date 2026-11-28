@@ -471,6 +471,8 @@ def _install_experience(form: dict, existing: dict | None) -> dict | None:
             wanted["maxRunTimeInMinutes"] = DEFAULT_MAX_RUN_TIME
     if existing is not None and wanted == current:
         return None
+    # The object is sent whole: the account is said even when the app did not carry it.
+    wanted.setdefault("runAsAccount", "system")
     return wanted
 
 

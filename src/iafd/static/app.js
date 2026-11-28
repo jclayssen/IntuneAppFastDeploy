@@ -761,11 +761,14 @@ function advancedSection(appId, advanced) {
         message.replaceChildren(h("div", { class: "notice error", role: "alert" }, `${t("error.advanced_number")} — ${bad}`));
         return;
       }
+      // Leaving the form while the request is on its way would hide what it did.
+      cancel.disabled = true;
       try {
         const detail = await busy(event.target, () => api("PUT", `/api/apps/${appId}/advanced`, { advanced: fields.value() }));
         read(detail.app.advanced).focus();
         message.replaceChildren(h("div", { class: "notice ok" }, t("advanced.saved")));
       } catch (error) {
+        cancel.disabled = false;
         message.replaceChildren(errorBox(error));
       }
     });

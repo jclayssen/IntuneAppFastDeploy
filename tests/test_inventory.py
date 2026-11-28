@@ -52,7 +52,9 @@ def test_search_needs_every_word_and_paginate_stays_in_range():
     assert inventory.paginate([], 1)["pages"] == 1
 
 
-@pytest.mark.parametrize("value", ["../x", "a/b", "a?b=c", "", "x" * 200, "a b"])
+@pytest.mark.parametrize(
+    "value", ["../x", "a/b", "a?b=c", "", "x" * 200, "a b", ".", "..", "....."]
+)
 def test_identifiers_that_could_alter_a_graph_url_are_refused(value):
     with pytest.raises(ValueError):
         inventory.safe_id(value)
