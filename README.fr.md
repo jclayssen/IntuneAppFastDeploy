@@ -134,7 +134,7 @@ Cela déclare à Microsoft que l'outil existe dans *votre* tenant. Comptez cinq 
 
 Aucun secret client n'est nécessaire : l'inscription est un *client public* et chacun se connecte avec son propre compte.
 
-**Facultatif — chercher les groupes par leur nom.** Par défaut, vous collez l'Object ID d'un groupe. L'outil sait aussi chercher vos groupes par leur nom. Partout où l'on choisit un groupe, l'interface indique que cette recherche existe et donne les mêmes étapes sous **Comment activer la recherche par nom**. Suivez-les dans cet ordre : une autorisation qui n'a pas reçu le consentement fait échouer la connexion.
+**Facultatif — chercher les groupes par leur nom.** Par défaut, vous collez l'Object ID d'un groupe. L'outil sait aussi chercher vos groupes par leur nom. Partout où l'on choisit un groupe, l'interface indique que cette recherche existe et donne les mêmes étapes sous **Rechercher par nom dans Entra ID : comment l'activer**. Suivez-les dans cet ordre : une autorisation qui n'a pas reçu le consentement fait échouer la connexion.
 
 1. Dans l'inscription d'application : **API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**, cherchez `GroupMember.Read.All`, cochez-la et cliquez sur **Ajouter des autorisations**.
 2. Cliquez de nouveau sur **Accorder un consentement d'administrateur pour \<votre organisation\>**. La colonne d'état doit afficher une coche verte en face de `GroupMember.Read.All`.
@@ -280,12 +280,12 @@ Pour chacun, vous choisissez comment Intune installe l'application :
 Puis vous ajoutez des cibles :
 
 - **Tous les appareils** / **Tous les utilisateurs** : un clic. Chaque appareil inscrit dans Intune, ou chaque utilisateur de votre organisation, sans groupe à créer ni à tenir à jour.
-- **Un groupe** : collez son **Object ID**. Vous le trouvez dans le centre d'administration Entra, sous **Entra ID → Groupes → Tous les groupes → \<le groupe\> → Vue d'ensemble → ID d'objet**. Le libellé n'est qu'un aide-mémoire pour vous : il s'affiche à la place de l'identifiant, reste dans `config/rollout.json` et n'est pas envoyé à Intune.
-- **Rechercher un groupe par son nom** : avec `ENABLE_GROUP_PICKER: "true"` (voir [étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id)), une zone de recherche trouve les groupes de Microsoft Entra ID par le début de leur nom, 20 au plus. Tant que l'option est désactivée, le même emplacement indique que la recherche existe et déplie les étapes pour l'activer : personne n'a besoin de quitter l'outil pour le découvrir.
+- **Un groupe…** : ouvre les champs d'un groupe. Collez son **Object ID**. Vous le trouvez dans le centre d'administration Entra, sous **Entra ID → Groupes → Tous les groupes → \<le groupe\> → Vue d'ensemble → ID d'objet**. Le libellé n'est qu'un aide-mémoire pour vous : il s'affiche à la place de l'identifiant, reste dans `config/rollout.json` et n'est pas envoyé à Intune.
+- **Rechercher un groupe par son nom** : avec `ENABLE_GROUP_PICKER: "true"` (voir [étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id)), une zone de recherche trouve les groupes de Microsoft Entra ID par le début de leur nom, 20 au plus. Tant que l'option est désactivée, une ligne sous les champs de l'Object ID indique que la recherche existe et déplie les étapes pour l'activer : personne n'a besoin de quitter l'outil pour le découvrir.
 
-<img src="docs/screenshots/fr/14-group-search-setup.png" alt="Bloc Pilote de la page d'une application : la recherche par nom indiquée comme non activée avec les étapes d'activation dépliées, les champs Object ID et libellé, et les boutons Tous les appareils et Tous les utilisateurs" width="780">
+<img src="docs/screenshots/fr/14-group-search-setup.png" alt="Bloc Pilote de la page d'une application, les champs d'un groupe ouverts : l'Object ID et le libellé, puis la recherche par nom indiquée comme non activée avec les étapes d'activation dépliées" width="780">
 
-Chaque partie de ces écrans porte une courte explication de ce qu'elle fait. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication ou **Passer en production**. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
+Ces écrans affichent peu de texte : une ligne par bloc, et le choix fait dans une liste dit ce qu'il fait. Les explications complètes sont à un clic, sous **Comment ça marche** dans chaque panneau. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication ou **Passer en production**. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
 
 Au moment de publier une nouvelle version, vous choisissez qui la reçoit :
 

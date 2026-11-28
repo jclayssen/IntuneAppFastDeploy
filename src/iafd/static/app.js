@@ -371,6 +371,32 @@ function notes(...texts) {
   return h("ul", { class: "ge-notes" }, texts.filter(Boolean).map((text) => h("li", {}, rich(text))));
 }
 
+// The long explanations of a panel, folded: what is always on screen stays short.
+// An item is a text, or [what it is about, text].
+function howItWorks(...items) {
+  return h(
+    "details",
+    { class: "ge-more ge-how" },
+    h("summary", {}, t("groups.how")),
+    h(
+      "ul",
+      { class: "ge-guide ge-list" },
+      items.filter(Boolean).map((item) => h("li", {}, rich(Array.isArray(item) ? t("groups.term", { term: item[0], text: item[1] }) : item))),
+    ),
+  );
+}
+
+// What the parts of a group editor mean, for the folded explanations.
+function targetHelp(withIntent) {
+  return [
+    withIntent ? t("groups.intent_required_hint") : null,
+    withIntent ? t("groups.intent_available_hint") : null,
+    t("groups.all_devices_hint"),
+    t("groups.all_users_hint"),
+    config.group_picker ? [t("rollout.search_group"), t("groups.search_hint")] : null,
+  ];
+}
+
 // The explanation of the choice a select shows, kept in step with it.
 function explained(control, textFor, id) {
   const hint = h("p", { class: "hint ge-hint", id });
@@ -384,35 +410,31 @@ function explained(control, textFor, id) {
 // Enabling the search of groups by name, in the order that keeps sign-in working.
 const GROUP_SETUP_STEPS = ["groups.setup_step1", "groups.setup_step2", "groups.setup_step3", "groups.setup_step4", "groups.setup_step5"];
 const GROUP_ID_SHAPE = "00000000-0000-0000-0000-000000000000";
+const INTENT_HINTS = { required: "groups.intent_required_short", available: "groups.intent_available_short" };
 let groupEditors = 0;
 
-// Shown where the search would be when ENABLE_GROUP_PICKER is off: says it exists and how to enable it.
-function groupSearchOff(uid) {
+// Shown under the Object ID fields when ENABLE_GROUP_PICKER is off: one line saying that the
+// search by name exists, and how to enable it behind that line.
+function groupSearchOff() {
   return h(
-    "div",
-    { class: "ge-part ge-off" },
-    h("div", { class: "ge-head" }, h("label", { class: "ge-label", for: `${uid}-search` }, t("rollout.search_group")), h("span", { class: "badge" }, t("groups.search_off"))),
-    h("input", { type: "search", id: `${uid}-search`, disabled: true, placeholder: t("groups.search_placeholder"), "aria-describedby": `${uid}-search-help` }),
-    h("p", { class: "ge-help", id: `${uid}-search-help` }, t("groups.search_teaser")),
+    "details",
+    { class: "ge-more ge-off" },
+    h("summary", {}, t("groups.setup_show"), " ", h("span", { class: "badge" }, t("groups.search_off"))),
     h(
-      "details",
-      { class: "ge-more" },
-      h("summary", {}, t("groups.setup_show")),
-      h(
-        "div",
-        { class: "ge-guide" },
-        h("p", {}, t("groups.setup_intro")),
-        h("ol", {}, GROUP_SETUP_STEPS.map((key) => h("li", {}, rich(t(key))))),
-        h("p", { class: "notice" }, rich(t("groups.setup_order"))),
-        h("p", { class: "ge-help" }, rich(t("groups.setup_scope"))),
-      ),
+      "div",
+      { class: "ge-guide" },
+      h("p", {}, t("groups.search_teaser")),
+      h("p", {}, t("groups.setup_intro")),
+      h("ol", {}, GROUP_SETUP_STEPS.map((key) => h("li", {}, rich(t(key))))),
+      h("p", { class: "notice" }, rich(t("groups.setup_order"))),
+      h("p", { class: "ge-help" }, rich(t("groups.setup_scope"))),
     ),
   );
 }
 
 function groupSearch(uid, add) {
   const results = h("div", { class: "results ge-results", "aria-live": "polite" });
-  const query = h("input", { type: "search", id: `${uid}-search`, placeholder: t("groups.search_placeholder"), autocomplete: "off", "aria-describedby": `${uid}-search-help` });
+  const query = h("input", { type: "search", id: `${uid}-search`, placeholder: t("groups.search_placeholder"), autocomplete: "off" });
   let timer;
   let request = 0;
   query.addEventListener("input", () => {
@@ -446,7 +468,6 @@ function groupSearch(uid, add) {
     { class: "ge-part" },
     h("label", { class: "ge-label", for: `${uid}-search` }, t("rollout.search_group")),
     query,
-    h("p", { class: "ge-help", id: `${uid}-search-help` }, t("groups.search_hint")),
     results,
   );
 }
@@ -500,6 +521,7 @@ function stageEditor(title, hint, stage, options = {}) {
     return true;
   };
   const intent = select([["required", t("intent.required")], ["available", t("intent.available")]], state.intent, {
+    id: `${uid}-intent`,
     onchange: (event) => { state.intent = event.target.value; },
   });
   // The refusal is about what was typed: it goes away as soon as that changes.
@@ -508,7 +530,7 @@ function stageEditor(title, hint, stage, options = {}) {
     message.replaceChildren();
   };
   const groupId = input("", { id: `${uid}-id`, placeholder: GROUP_ID_SHAPE, class: "mono ge-id", autocomplete: "off", "aria-describedby": `${uid}-error`, oninput: clearRefusal });
-  const groupName = input("", { id: `${uid}-name`, placeholder: t("groups.label_placeholder"), class: "ge-name", autocomplete: "off", "aria-describedby": `${uid}-name-help` });
+  const groupName = input("", { id: `${uid}-name`, placeholder: t("groups.label_placeholder"), class: "ge-name", autocomplete: "off" });
   const addManual = () => {
     const added = add({ type: "group", id: groupId.value.trim(), name: groupName.value.trim() });
     if (!added) groupId.setAttribute("aria-invalid", "true");
@@ -536,40 +558,54 @@ function stageEditor(title, hint, stage, options = {}) {
       button(t("action.add_group"), addManual, "ghost"),
     ),
     message,
-    h("p", { class: "ge-help", id: `${uid}-name-help` }, t("groups.label_hint")),
-    h("details", { class: "ge-more" }, h("summary", {}, t("groups.find_id_show")), h("p", { class: "ge-guide" }, rich(t("groups.find_id_text")))),
-  );
-  const everyone = h(
-    "div",
-    { class: "ge-part" },
-    h("span", { class: "ge-label", id: `${uid}-everyone` }, t("groups.builtin_title")),
     h(
-      "div",
-      { class: "row", role: "group", "aria-labelledby": `${uid}-everyone` },
-      button(t("target.all_devices"), () => add({ type: "allDevices" }), "ghost small"),
-      button(t("target.all_users"), () => add({ type: "allUsers" }), "ghost small"),
+      "details",
+      { class: "ge-more" },
+      h("summary", {}, t("groups.find_id_show")),
+      h("div", { class: "ge-guide" }, h("p", {}, rich(t("groups.find_id_text"))), h("p", {}, t("groups.label_hint"))),
     ),
-    notes(t("groups.all_devices_hint"), t("groups.all_users_hint")),
   );
+  // Choosing a group takes fields and explanations: they only show when asked for.
+  const groupForm = h(
+    "div",
+    { class: "ge-group", id: `${uid}-group`, hidden: true },
+    config.group_picker ? groupSearch(uid, add) : manual,
+    // With the search, typing an identifier is the exception: it stays folded.
+    config.group_picker ? h("details", { class: "ge-more" }, h("summary", {}, t("rollout.manual")), manual) : groupSearchOff(),
+  );
+  const openGroup = button(t("groups.add_group"), () => {
+    groupForm.hidden = !groupForm.hidden;
+    openGroup.setAttribute("aria-expanded", String(!groupForm.hidden));
+    if (!groupForm.hidden) groupForm.querySelector("input").focus();
+  }, "ghost small");
+  openGroup.setAttribute("aria-expanded", "false");
+  openGroup.setAttribute("aria-controls", `${uid}-group`);
   draw();
   const node = h(
     "div",
     { class: "stage ge" },
-    h("h3", {}, title),
-    hint ? h("p", { class: "hint" }, hint) : null,
-    options.noIntent ? null : [...field(t("rollout.intent"), intent), notes(t("groups.intent_required_hint"), t("groups.intent_available_hint"))],
+    h("div", { class: "ge-top" }, h("h3", {}, title), hint ? h("p", { class: "hint" }, hint) : null),
+    options.noIntent
+      ? null
+      : h(
+          "div",
+          { class: "ge-intent" },
+          h("label", { class: "ge-label", for: `${uid}-intent` }, t("rollout.intent")),
+          intent,
+          explained(intent, (value) => t(INTENT_HINTS[value]), `${uid}-intent-help`),
+        ),
     h("span", { class: "ge-label", id: `${uid}-chosen` }, t("groups.selected")),
     chips,
     status,
     h(
-      "fieldset",
-      { class: "ge-add" },
-      h("legend", {}, t("groups.add_title")),
-      config.group_picker ? groupSearch(uid, add) : groupSearchOff(uid),
-      // With the search, typing an identifier is the exception: it stays folded.
-      config.group_picker ? h("details", { class: "ge-more" }, h("summary", {}, t("rollout.manual")), manual) : manual,
-      everyone,
+      "div",
+      { class: "ge-addbar", role: "group", "aria-labelledby": `${uid}-add` },
+      h("span", { class: "ge-label", id: `${uid}-add` }, t("groups.add_title")),
+      openGroup,
+      button(t("target.all_devices"), () => add({ type: "allDevices" }), "ghost small"),
+      button(t("target.all_users"), () => add({ type: "allUsers" }), "ghost small"),
     ),
+    groupForm,
   );
   return { node, value: () => ({ intent: state.intent, targets: state.targets }) };
 }
@@ -584,10 +620,15 @@ function notifySelect(value) {
 
 const NOTIFY_HINTS = { showAll: "notify.show_all_hint", showReboot: "notify.show_reboot_hint", hideAll: "notify.hide_all_hint" };
 
-// The setting, what the chosen option shows on the device, then when it is used.
-function notifyField(control) {
+// The setting and what the chosen option shows on the device. When it is used is said
+// behind "Learn more", unless the panel explains it with the rest (more = false).
+function notifyField(control, more = true) {
   const id = `notify-${++groupEditors}`;
-  return [...field(t("notify.label"), control), explained(control, (value) => t(NOTIFY_HINTS[value]), id), h("p", { class: "hint ge-after" }, t("notify.hint"))];
+  return [
+    ...field(t("notify.label"), control),
+    explained(control, (value) => t(NOTIFY_HINTS[value]), id),
+    more ? h("details", { class: "ge-more ge-after" }, h("summary", {}, t("groups.more")), h("p", { class: "ge-guide" }, t("notify.hint"))) : null,
+  ];
 }
 
 const WHERE_HINTS = { pilot: "rollout.to_pilot_hint", prod: "rollout.to_prod_hint", none: "rollout.to_none_hint" };
@@ -708,8 +749,8 @@ async function showApp(appId) {
   const { app } = detail;
   const stageClass = detail.stage === "production" ? "ok" : detail.stage === "pilot" ? "pilot" : "";
   const message = h("div", {});
-  const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_hint"), detail.rollout.pilot);
-  const prod = stageEditor(t("rollout.prod"), t("rollout.prod_hint"), detail.rollout.prod);
+  const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), detail.rollout.pilot);
+  const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), detail.rollout.prod);
   const notifications = notifySelect(detail.rollout.notifications);
   const assignmentText = (item) => {
     const label = { allDevices: t("target.all_devices"), allUsers: t("target.all_users"), exclusion: t("target.exclusion") }[item.type];
@@ -752,14 +793,24 @@ async function showApp(appId) {
       "div",
       { class: "panel" },
       h("h2", {}, t("rollout.title")),
-      h("p", { class: "muted" }, t("rollout.text")),
+      h("p", { class: "muted" }, t("rollout.intro")),
+      howItWorks(
+        t("rollout.text"),
+        [t("rollout.pilot"), t("rollout.pilot_hint")],
+        [t("rollout.prod"), t("rollout.prod_hint")],
+        ...targetHelp(true),
+        [t("notify.label"), t("notify.hint")],
+        t("rollout.save_hint"),
+        detail.can_promote ? t("rollout.promote_hint") : null,
+      ),
       pilot.node,
       prod.node,
-      notifyField(notifications),
+      notifyField(notifications, false),
       message,
       h(
         "div",
         { class: "row end" },
+        h("span", { class: "muted ge-aside" }, t("rollout.save_short")),
         button(t("action.save_groups"), async (event) => {
           try {
             await busy(event.target, () => api("PUT", `/api/apps/${appId}/rollout`, { name: app.name, pilot: pilot.value(), prod: prod.value(), notifications: notifications.value }));
@@ -780,7 +831,6 @@ async function showApp(appId) {
             })
           : null,
       ),
-      notes(t("rollout.save_hint"), detail.can_promote ? t("rollout.promote_hint") : null),
     ),
     uninstallPanel(detail, appId),
   );
@@ -789,7 +839,7 @@ async function showApp(appId) {
 // Removing an Intune-managed application from some devices: Intune itself does it,
 // through an "uninstall" assignment of the application.
 function uninstallPanel(detail, appId) {
-  const targets = stageEditor(t("removal.app_targets"), t("removal.app_targets_hint"), { targets: [] }, { noIntent: true });
+  const targets = stageEditor(t("removal.app_targets"), null, { targets: [] }, { noIntent: true });
   const message = h("div", {});
   const active = detail.assignments.some((item) => item.intent === "uninstall");
   const send = async (list, control) => {
@@ -804,8 +854,8 @@ function uninstallPanel(detail, appId) {
     "div",
     { class: "panel" },
     h("h2", {}, t("removal.app_title")),
-    h("p", { class: "muted" }, t("removal.app_text")),
     h("div", { class: "notice" }, t("removal.warning")),
+    howItWorks(t("removal.app_text"), t("removal.app_targets_hint"), ...targetHelp(false), t("removal.app_stop_hint")),
     targets.node,
     message,
     h(
@@ -821,7 +871,6 @@ function uninstallPanel(detail, appId) {
         if (window.confirm(t("removal.app_confirm", { name: detail.app.name }))) send(list, event.target);
       }, "danger"),
     ),
-    active ? notes(t("removal.app_stop_hint")) : null,
   );
 }
 
@@ -1070,15 +1119,16 @@ function showReview(job, appId) {
   } else {
     const architecture = select([["any", t("arch.any")], ["x64", "x64"], ["x86", "x86"], ["arm64", "ARM64"]], form.architecture);
     const runAs = select([["system", t("run_as.system")], ["user", t("run_as.user")]], form.run_as);
-    const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_hint"), rollout.pilot);
-    const prod = stageEditor(t("rollout.prod"), t("rollout.prod_hint_new"), rollout.prod);
+    const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), rollout.pilot);
+    const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), rollout.prod);
     const target = select([["none", t("rollout.to_none")], ["pilot", t("rollout.to_pilot")], ["prod", t("rollout.to_prod")]], "none");
     const notifications = notifySelect(rollout.notifications);
     options = h(
       "div",
       { class: "panel" },
       h("h2", {}, t("rollout.title")),
-      h("p", { class: "muted" }, t("rollout.text_new")),
+      h("p", { class: "muted" }, t("rollout.intro")),
+      howItWorks(t("rollout.text_new"), [t("rollout.pilot"), t("rollout.pilot_hint")], [t("rollout.prod"), t("rollout.prod_hint_new")], ...targetHelp(true)),
       h("div", { class: "two" }, h("div", {}, field(t("form.architecture"), architecture)), h("div", {}, field(t("form.run_as"), runAs))),
       pilot.node,
       prod.node,

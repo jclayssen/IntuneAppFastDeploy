@@ -433,21 +433,38 @@ button.tab.current {
 label.field + .ge-notes { margin-top: -6px; }
 .row + .ge-notes { margin: 12px 0 0; }
 .hint.ge-after { margin-top: -8px; }
-.ge .chips { margin: 0 0 8px; }
+.ge .chips { margin: 0 0 12px; }
 .ge .chip { overflow-wrap: anywhere; }
 .ge .chip button { min-width: 28px; min-height: 28px; border-radius: 999px; }
 .ge .chip button:hover { color: var(--danger); }
 .ge-status { margin: 0 0 8px; font-size: 13px; color: var(--ok); }
 .ge-status:empty { display: none; }
 
-/* The three ways to add a target, each a block of its own. */
-.ge-add { min-width: 0; margin: 16px 0 0; padding: 4px 0 0; border: 0; border-top: 1px solid var(--line); }
-.ge-add > legend { padding: 0 8px 0 0; font-size: 14px; font-weight: 600; color: var(--text); }
-.ge-add > * + .ge-part, .ge-add > * + .ge-more { margin-top: 16px; }
-.ge-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
-.ge-head .ge-label { margin: 0; }
-/* The search that is not enabled: visibly a field, visibly out of reach. */
-.ge-off input:disabled { border-style: dashed; opacity: 0.7; cursor: not-allowed; }
+/* The head of a block: its name and, when there is room, what it is for on the same line. */
+.ge-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 12px; }
+.ge-top > h3, .ge-top > .hint { margin: 0; }
+/* How Intune installs: the choice and what it means, on one line. */
+.ge-intent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 12px; }
+.ge-intent > .ge-label { margin: 0; }
+.ge-intent > select { flex: 0 1 auto; width: auto; min-width: 180px; }
+.ge-intent > .hint { flex: 1 1 200px; margin: 0; }
+/* The ways to add a target, side by side. */
+.ge-addbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ge-addbar > .ge-label { margin: 0 4px 0 0; }
+.ge-addbar > button[aria-expanded="true"] { --btn-bg: var(--accent-soft); background: var(--accent-soft); }
+/* Choosing a group takes fields and explanations: shown on demand, as a block of its own. */
+.ge-group { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.ge-group .ge-guide { background: var(--panel); }
+.ge-off .badge { margin-left: 4px; font-weight: 400; }
+/* The long explanations of a panel, folded under one line. */
+.ge-how { margin: -4px 0 12px; }
+.ge-how > summary { margin-top: 0; }
+ul.ge-list { list-style: none; }
+.ge-list li { max-width: 80ch; font-size: 13px; color: var(--muted); }
+.ge-list strong { color: var(--text); font-weight: 600; }
+details.ge-after { margin: -8px 0 12px; }
+/* A reminder next to the buttons it is about. */
+.ge-aside { margin-right: auto; font-size: 13px; }
 .ge-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .ge-field { flex: 1 1 220px; min-width: 0; }
 .ge-field input { min-height: 40px; }
@@ -517,7 +534,7 @@ button.ge-result:active { background: var(--line); }
 }
 /* Fingers need larger targets than a mouse pointer. */
 @media (pointer: coarse) {
-  .ge input, .ge select, .ge-fields > button, .ge .row > button, button.ge-result { min-height: 44px; }
+  .ge input, .ge select, .ge-fields > button, .ge-addbar > button, button.ge-result { min-height: 44px; }
   .ge-more > summary { min-height: 44px; display: flex; align-items: center; gap: 6px; }
   .ge-more > summary::before { content: "\25B8"; }
   .ge-more[open] > summary::before { content: "\25BE"; }
