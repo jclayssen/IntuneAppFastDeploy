@@ -671,9 +671,10 @@ function windowsLabel(value) {
   return /^\d{4}$|^\d\dH\d$/.test(value) ? `Windows 10 ${value}` : value;
 }
 
-// Collapsed block of the review screen. Filled with the defaults of the tool for a new
-// application, with what Intune holds for an update: what is left alone is not sent.
-function advancedEditor(advanced, isUpdate) {
+// The fields of the advanced settings and what they hold. Filled with the defaults of the
+// tool for a new application, with what Intune holds for one that exists: what is left
+// alone is not sent.
+function advancedFields(advanced) {
   const numbers = {};
   for (const [key] of ADVANCED_NUMBERS) {
     numbers[key] = input(advanced[key] ?? "", { inputMode: "numeric", autocomplete: "off", placeholder: key === "max_run_time" ? "60" : "" });
@@ -686,31 +687,21 @@ function advancedEditor(advanced, isUpdate) {
   const windows = select(releases, advanced.windows_release || "");
   const restart = select(Object.entries(RESTART_KEYS).map(([key, label]) => [key, t(label)]), advanced.restart_behavior);
   const allowUninstall = h("input", { type: "checkbox", checked: !!advanced.allow_uninstall });
-  const body = h(
-    "div",
-    { id: "advanced-settings", hidden: true },
-    h("h3", { class: "sub" }, t("advanced.requirements")),
-    h("p", { class: "hint" }, t("advanced.requirements_hint")),
-    h("div", { class: "two" }, h("div", {}, field(t("advanced.disk_space"), numbers.disk_space_mb)), h("div", {}, field(t("advanced.memory"), numbers.memory_mb))),
-    h("div", { class: "two" }, h("div", {}, field(t("advanced.processors"), numbers.processors)), h("div", {}, field(t("advanced.cpu_speed"), numbers.cpu_speed_mhz))),
-    field(t("advanced.windows"), windows),
-    h("h3", { class: "sub" }, t("advanced.install")),
-    field(t("advanced.restart"), restart, t("advanced.restart_hint")),
-    field(t("advanced.max_run_time"), numbers.max_run_time, t("advanced.max_run_time_hint")),
-    h("label", { class: "check" }, allowUninstall, h("span", {}, t("advanced.allow_uninstall"))),
-  );
-  const toggle = h("button", { type: "button", class: "ghost", "aria-expanded": "false", "aria-controls": "advanced-settings" }, t("advanced.show"));
-  toggle.addEventListener("click", () => {
-    body.hidden = !body.hidden;
-    toggle.setAttribute("aria-expanded", String(!body.hidden));
-    toggle.textContent = t(body.hidden ? "advanced.show" : "advanced.hide");
-  });
   return {
-    node: h("div", { class: "panel" }, h("h2", {}, t("advanced.title")), h("p", { class: "muted" }, t(isUpdate ? "advanced.intro_update" : "advanced.intro_new")), toggle, body),
+    nodes: [
+      h("h3", { class: "sub" }, t("advanced.requirements")),
+      h("p", { class: "hint" }, t("advanced.requirements_hint")),
+      h("div", { class: "two" }, h("div", {}, field(t("advanced.disk_space"), numbers.disk_space_mb)), h("div", {}, field(t("advanced.memory"), numbers.memory_mb))),
+      h("div", { class: "two" }, h("div", {}, field(t("advanced.processors"), numbers.processors)), h("div", {}, field(t("advanced.cpu_speed"), numbers.cpu_speed_mhz))),
+      field(t("advanced.windows"), windows),
+      h("h3", { class: "sub" }, t("advanced.install")),
+      field(t("advanced.restart"), restart, t("advanced.restart_hint")),
+      field(t("advanced.max_run_time"), numbers.max_run_time, t("advanced.max_run_time_hint")),
+      h("label", { class: "check" }, allowUninstall, h("span", {}, t("advanced.allow_uninstall"))),
+    ].flat(),
     // The label of the first numeric field that is not a whole number above zero, if any.
     invalid: () => {
       const bad = ADVANCED_NUMBERS.find(([key]) => !/^(\d{0,9}[1-9]\d{0,9})?$/.test(numbers[key].value.trim()) || numbers[key].value.trim().length > 10);
-      if (bad && body.hidden) toggle.click();
       return bad ? t(bad[1]) : null;
     },
     value: () => ({
@@ -722,12 +713,74 @@ function advancedEditor(advanced, isUpdate) {
   };
 }
 
-// The same settings, read-only, on the application page.
+// Collapsed block of the review screen.
+function advancedEditor(advanced, isUpdate) {
+  const fields = advancedFields(advanced);
+  const body = h("div", { id: "advanced-settings", hidden: true }, fields.nodes);
+  const toggle = h("button", { type: "button", class: "ghost", "aria-expanded": "false", "aria-controls": "advanced-settings" }, t("advanced.show"));
+  toggle.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+    toggle.setAttribute("aria-expanded", String(!body.hidden));
+    toggle.textContent = t(body.hidden ? "advanced.show" : "advanced.hide");
+  });
+  return {
+    node: h("div", { class: "panel" }, h("h2", {}, t("advanced.title")), h("p", { class: "muted" }, t(isUpdate ? "advanced.intro_update" : "advanced.intro_new")), toggle, body),
+    // A field that is refused has to be on screen.
+    invalid: () => {
+      const bad = fields.invalid();
+      if (bad && body.hidden) toggle.click();
+      return bad;
+    },
+    value: fields.value,
+  };
+}
+
+// The same settings on the application page: as Intune holds them, and a way to change
+// them there and then. Only what changed is sent; the installer is not touched.
 function advancedFacts(advanced) {
   const rows = ADVANCED_NUMBERS.map(([key, label]) => [t(label), advanced[key] ? String(advanced[key]) : "—"]);
   rows.splice(4, 0, [t("advanced.windows"), advanced.windows_release ? windowsLabel(advanced.windows_release) : "—"], [t("advanced.restart"), t(RESTART_KEYS[advanced.restart_behavior] || "advanced.restart_return_code")]);
   rows.push([t("advanced.allow_uninstall"), t(advanced.allow_uninstall ? "advanced.yes" : "advanced.no")]);
-  return h("details", { class: "more" }, h("summary", { class: "muted" }, t("advanced.title")), h("dl", { class: "facts" }, rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])));
+  return h("dl", { class: "facts" }, rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)]));
+}
+
+function advancedSection(appId, advanced) {
+  const content = h("div", {});
+  const message = h("div", { "aria-live": "polite" });
+  const read = (current) => {
+    const edit = button(t("advanced.edit"), () => change(current), "ghost small");
+    content.replaceChildren(advancedFacts(current), h("div", { class: "row adv-actions" }, edit));
+    return edit;
+  };
+  const change = (current) => {
+    message.replaceChildren();
+    const fields = advancedFields(current);
+    const save = button(t("advanced.save"), async (event) => {
+      const bad = fields.invalid();
+      if (bad) {
+        message.replaceChildren(h("div", { class: "notice error", role: "alert" }, `${t("error.advanced_number")} — ${bad}`));
+        return;
+      }
+      // Leaving the form while the request is on its way would hide what it did.
+      cancel.disabled = true;
+      try {
+        const detail = await busy(event.target, () => api("PUT", `/api/apps/${appId}/advanced`, { advanced: fields.value() }));
+        read(detail.app.advanced).focus();
+        message.replaceChildren(h("div", { class: "notice ok" }, t("advanced.saved")));
+      } catch (error) {
+        cancel.disabled = false;
+        message.replaceChildren(errorBox(error));
+      }
+    });
+    const cancel = button(t("action.cancel"), () => {
+      message.replaceChildren();
+      read(current).focus();
+    }, "ghost");
+    content.replaceChildren(h("div", { class: "adv-edit" }, fields.nodes, h("div", { class: "row end adv-actions" }, h("span", { class: "muted ge-aside" }, t("advanced.save_hint")), cancel, save)));
+    content.querySelector("input").focus();
+  };
+  read(advanced);
+  return h("details", { class: "more" }, h("summary", { class: "muted" }, t("advanced.title")), content, message);
 }
 
 // ---------------------------------------------------------------- app detail
@@ -787,7 +840,7 @@ async function showApp(appId) {
         h("dt", {}, t("app.assignments")),
         h("dd", {}, detail.assignments.length ? h("ul", {}, detail.assignments.map((item) => h("li", {}, assignmentText(item)))) : t("app.none")),
       ),
-      advancedFacts(app.advanced),
+      advancedSection(appId, app.advanced),
     ),
     h(
       "div",

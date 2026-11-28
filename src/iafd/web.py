@@ -275,6 +275,21 @@ def create_app(
             body.get("notifications"),
         )
 
+    @app.put("/api/apps/{app_id}/advanced")
+    def save_advanced(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Change the advanced settings of an app in Intune; its installer is not touched."""
+        graph = make_graph(current(request))
+        try:
+            existing = graph.get_app(identifier(app_id))
+            if existing.get("@odata.type") not in (appmodel.WIN32, None):
+                raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
+            patch = appmodel.advanced_patch(existing, body)
+            if patch:
+                graph.patch_app(app_id, patch)
+            return app_detail(graph, app_id)
+        finally:
+            graph.close()
+
     @app.post("/api/apps/{app_id}/promote")
     def promote(request: Request, app_id: str) -> dict:
         graph = make_graph(current(request))

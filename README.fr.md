@@ -261,7 +261,11 @@ En bas de l'écran de vérification, **Afficher les paramètres avancés** ouvre
 - Vider un prérequis le supprime. Vider la durée d'installation revient à 60 minutes.
 - Les versions de Windows proposées vont de Windows 10 1607 à Windows 11 23H2. Une version plus récente réglée dans le portail Intune est conservée telle quelle, et ne peut être choisie que là-bas.
 - Les valeurs sont vérifiées côté serveur : nombres entiers supérieurs à zéro, durée d'installation de 1440 minutes au plus, choix connus uniquement.
-- La page de l'application liste ces réglages sous **Paramètres avancés**.
+- La page de l'application liste ces réglages sous **Paramètres avancés**, et **Modifier** les change sur place, sans nouvel installeur : voir ci-dessous.
+
+**Les changer sur une application qui existe.** Sur la page d'une application, ouvrez **Paramètres avancés**, cliquez sur **Modifier**, changez ce qu'il faut et cliquez sur **Enregistrer dans Intune**. L'outil n'envoie à Intune que les réglages qui diffèrent de ce que l'application a déjà ; son installeur, sa règle de détection, ses affectations et sa version ne sont pas touchés, et aucune nouvelle application n'est créée. Enregistrer sans rien changer n'envoie rien. Le changement est écrit dans Intune tout de suite. Cela n'a pas encore été essayé sur un vrai tenant, et ce qu'Intune fait ensuite sur les postes qui ont déjà l'application n'a pas été observé.
+
+<img src="docs/screenshots/fr/15-advanced-edit.png" alt="Paramètres avancés de la page d'une application en cours de modification : les champs de prérequis, le choix du redémarrage, la durée d'installation, et les boutons Annuler et Enregistrer dans Intune" width="780">
 
 Laissés au portail Intune, parce que chacun demande un écran à lui seul : les règles de prérequis par script, fichier ou registre (celles qui existent sont recopiées à chaque mise à jour), les dépendances (conservées par une mise à jour), les codes de retour, l'architecture d'une application existante, le délai de grâce avant redémarrage, l'échéance d'installation et la priorité d'optimisation de la distribution d'une affectation, le logo, la catégorie et les autres champs d'information de l'application.
 

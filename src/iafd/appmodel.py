@@ -471,6 +471,8 @@ def _install_experience(form: dict, existing: dict | None) -> dict | None:
             wanted["maxRunTimeInMinutes"] = DEFAULT_MAX_RUN_TIME
     if existing is not None and wanted == current:
         return None
+    # The object is sent whole: the account is said even when the app did not carry it.
+    wanted.setdefault("runAsAccount", "system")
     return wanted
 
 
@@ -525,6 +527,22 @@ def inplace_patch(existing: dict, form: dict, analysis: dict, content_version: s
         patch["installExperience"] = experience
     patch.update(_advanced_fields(form, existing))
     return patch
+
+
+def advanced_patch(existing: dict, form: dict) -> dict | None:
+    """The advanced settings alone, changed on an app whose installer stays as it is.
+
+    Only what differs from ``existing`` is sent; None when nothing does.
+    """
+    if not isinstance(form.get("advanced"), dict):
+        raise FormError("error.bad_advanced")
+    # The account the app installs under is not an advanced setting: it is left alone.
+    settings = {"advanced": form["advanced"]}
+    patch = _advanced_fields(settings, existing)
+    experience = _install_experience(settings, existing)
+    if experience is not None:
+        patch["installExperience"] = experience
+    return {"@odata.type": WIN32, **patch} if patch else None
 
 
 # --------------------------------------------------------------------------- form

@@ -68,6 +68,16 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForSelector(`.chip:has-text("${PILOT}")`);
   await shot("03-application");
 
+  // 15. Advanced settings changed on the page of the application (nothing is saved here).
+  const onPage = page.locator("details.more");
+  await onPage.locator("summary").click();
+  await onPage.locator(`button:has-text("${t("advanced.edit")}")`).click();
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await onPage.screenshot({ path: path.join(out, "15-advanced-edit.png") });
+  await onPage.locator(`button:has-text("${t("action.cancel")}")`).click();
+  await onPage.locator("summary").click();
+
   // 4. Update: give the link.
   await page.locator(".head").locator(`button:has-text("${t("action.update")}")`).click();
   await page.fill("input[type=url]", "https://www.7-zip.org/a/7z2408-x64.msi");

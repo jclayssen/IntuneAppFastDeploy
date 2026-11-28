@@ -68,7 +68,7 @@ Done in the first trial (end of November 2026, trial tenant):
 Suggested order for the next trials, each on something unimportant:
 
 1. Assigning an application: pilot groups, then **Go to production**.
-2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer.
+2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer. Then changing its advanced settings from its page (**Edit** under **Advanced settings**): a PATCH of the application with only the settings that changed.
 3. The device inventory alone: are the names what the registry of the devices shows?
 4. One removal on one or two devices: how Intune handles an Uninstall assignment with a script detection rule, and whether `deviceStatuses` still answers (the interface falls back to a link to the portal).
 5. The on-demand removal and the device groups, which need more permissions.
