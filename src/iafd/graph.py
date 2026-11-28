@@ -53,7 +53,14 @@ class Graph:
 
     # ----------------------------------------------------------------- plumbing
 
-    def request(self, method: str, path: str, json: dict | None = None, params=None) -> dict:
+    def request(
+        self,
+        method: str,
+        path: str,
+        json: dict | None = None,
+        params=None,
+        headers: dict | None = None,
+    ) -> dict:
         url = path if path.startswith("https://") else f"{self._base}{path}"
         for attempt in range(5):
             response = self._client.request(
@@ -61,7 +68,7 @@ class Graph:
                 url,
                 json=json,
                 params=params,
-                headers={"Authorization": f"Bearer {self._token()}"},
+                headers={**(headers or {}), "Authorization": f"Bearer {self._token()}"},
             )
             if response.status_code in (429, 502, 503, 504) and attempt < 4:
                 delay = float(response.headers.get("retry-after") or 2 * (attempt + 1))
@@ -136,7 +143,12 @@ class Graph:
         params = {"$select": "id,displayName", "$top": "20", "$orderby": "displayName"}
         if query:
             params["$filter"] = f"startswith(displayName,'{query}')"
-        result = self.request("GET", "/groups", params=params)
+        # $filter with $orderby is an advanced query in Entra ID: it needs both of these,
+        # or Graph answers Request_UnsupportedQuery.
+        params["$count"] = "true"
+        result = self.request(
+            "GET", "/groups", params=params, headers={"ConsistencyLevel": "eventual"}
+        )
         return [{"id": g["id"], "name": g.get("displayName", "")} for g in result.get("value", [])]
 
     def group_name(self, group_id: str) -> str:

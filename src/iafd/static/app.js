@@ -329,6 +329,11 @@ function lockedGuide(feature) {
 }
 
 // The same, folded under one line, where a locked part sits inside a screen that works.
+// Reads the settings of the page even where a local name hides ``config``.
+function hasFeature(feature) {
+  return !!config[feature];
+}
+
 function lockedNote(feature) {
   return h("details", { class: "ge-more ge-off" }, h("summary", {}, t(LOCKED_TITLES[feature]), " ", h("span", { class: "badge" }, t("nav.locked"))), lockedGuide(feature));
 }
@@ -469,44 +474,63 @@ function groupSearchOff() {
   return lockedNote("group_picker");
 }
 
-function groupSearch(uid, add) {
+// ``isChosen(id)`` tells a group already in the list: it is left out of the results,
+// and comes back as soon as it is removed from the list (``refresh``).
+function groupSearch(uid, add, isChosen) {
   const results = h("div", { class: "results ge-results", "aria-live": "polite" });
   const query = h("input", { type: "search", id: `${uid}-search`, placeholder: t("groups.search_placeholder"), autocomplete: "off" });
   let timer;
   let request = 0;
+  let found = null; // the last answer, kept to redraw it when the list changes
+  const refresh = () => {
+    if (!found) return;
+    const shown = found.filter((group) => !isChosen(group.id));
+    results.replaceChildren(
+      ...(shown.length
+        ? shown.map((group) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: "linkish ge-result",
+                onclick: () => {
+                  add({ type: "group", id: group.id, name: group.name });
+                  // The button just went away with the group: keep the focus in the search.
+                  query.focus();
+                },
+              },
+              h("span", {}, group.name),
+              h("span", { class: "mono muted" }, group.id),
+            ),
+          )
+        : [h("span", { class: "muted" }, t("rollout.no_result"))]),
+    );
+  };
   query.addEventListener("input", () => {
     clearTimeout(timer);
     // What is typed now makes every answer still on its way out of date.
     const mine = ++request;
     timer = setTimeout(async () => {
+      found = null;
       results.replaceChildren(h("span", { class: "muted" }, t("groups.searching")));
       try {
-        const found = (await api("GET", `/api/groups?q=${encodeURIComponent(query.value)}`)).groups;
+        const groups = (await api("GET", `/api/groups?q=${encodeURIComponent(query.value)}`)).groups;
         if (mine !== request) return;
-        results.replaceChildren(
-          ...(found.length
-            ? found.map((group) =>
-                h(
-                  "button",
-                  { type: "button", class: "linkish ge-result", onclick: () => add({ type: "group", id: group.id, name: group.name }) },
-                  h("span", {}, group.name),
-                  h("span", { class: "mono muted" }, group.id),
-                ),
-              )
-            : [h("span", { class: "muted" }, t("rollout.no_result"))]),
-        );
+        found = groups;
+        refresh();
       } catch (error) {
         if (mine === request) results.replaceChildren(errorBox(error));
       }
     }, 300);
   });
-  return h(
+  const node = h(
     "div",
     { class: "ge-part" },
     h("label", { class: "ge-label", for: `${uid}-search` }, t("rollout.search_group")),
     query,
     results,
   );
+  return { node, refresh };
 }
 
 function stageEditor(title, hint, stage, options = {}) {
@@ -520,7 +544,10 @@ function stageEditor(title, hint, stage, options = {}) {
     status.textContent = "";
     requestAnimationFrame(() => { status.textContent = text; });
   };
+  const isChosen = (id) => state.targets.some((item) => item.type === "group" && item.id.toLowerCase() === id.toLowerCase());
+  let search = null; // the search by name, when the app registration allows it
   const draw = () => {
+    search?.refresh();
     chips.replaceChildren(
       ...(state.targets.length
         ? state.targets.map((target, index) =>
@@ -602,11 +629,12 @@ function stageEditor(title, hint, stage, options = {}) {
       h("div", { class: "ge-guide" }, h("p", {}, rich(t("groups.find_id_text"))), h("p", {}, t("groups.label_hint"))),
     ),
   );
+  search = config.group_picker ? groupSearch(uid, add, isChosen) : null;
   // Choosing a group takes fields and explanations: they only show when asked for.
   const groupForm = h(
     "div",
     { class: "ge-group", id: `${uid}-group`, hidden: true },
-    config.group_picker ? groupSearch(uid, add) : manual,
+    search ? search.node : manual,
     // With the search, typing an identifier is the exception: it stays folded.
     config.group_picker ? h("details", { class: "ge-more" }, h("summary", {}, t("rollout.manual")), manual) : groupSearchOff(),
   );
@@ -822,7 +850,31 @@ function advancedSection(appId, advanced) {
 
 // ---------------------------------------------------------------- app detail
 
-async function showApp(appId) {
+// A question asked inside the page, in the language of the interface, in place of the
+// browser's own dialog (whose buttons follow the browser's language, not ours).
+function confirmInline(host, content, confirmLabel, run) {
+  const cancel = button(t("action.cancel"), () => host.replaceChildren(), "ghost");
+  const ok = button(confirmLabel, async (event) => {
+    host.replaceChildren();
+    await run(event.target);
+  });
+  host.replaceChildren(
+    h("div", { class: "notice confirm", role: "alert" }, typeof content === "string" ? h("p", {}, content) : content, h("div", { class: "row end" }, cancel, ok)),
+  );
+  cancel.focus();
+}
+
+// Sends an assignment request to the server, then draws the page again with the result.
+async function assignInIntune(appId, path, flashKey, message, control) {
+  try {
+    const detail = await busy(control, () => api("POST", `/api/apps/${appId}/${path}`));
+    showApp(appId, t(flashKey, { count: detail.assignments.length }));
+  } catch (error) {
+    message.replaceChildren(errorBox(error));
+  }
+}
+
+async function showApp(appId, flash = null) {
   setRoute(`#/apps/${encodeURIComponent(appId)}`);
   drawNav("apps");
   const mine = screenNumber;
@@ -849,6 +901,17 @@ async function showApp(appId) {
     const quiet = item.notifications in NOTIFY_KEYS && item.notifications !== "showAll" ? ` — ${t(NOTIFY_KEYS[item.notifications])}` : "";
     return `${t(`intent.${item.intent}`)} — ${who}${quiet}`;
   };
+  // What Apply to Intune will do, line by line, for the confirmation.
+  const syncSummary = () => [
+    h("p", {}, t("rollout.confirm_apply", { name: app.name })),
+    h(
+      "ul",
+      {},
+      ["added", "changed", "removed"].flatMap((kind) =>
+        detail.sync[kind].map((item) => h("li", {}, `${t(`sync.${kind}`)} — ${assignmentText(item)}`)),
+      ),
+    ),
+  ];
   show(
     h(
       "div",
@@ -857,6 +920,7 @@ async function showApp(appId) {
       button(t("action.back"), showApps, "ghost"),
       button(t("action.update"), () => showWizard(appId)),
     ),
+    flash ? h("div", { class: "notice ok", role: "status" }, flash) : null,
     detail.newer.length
       ? h("div", { class: "notice" }, t("app.superseded_by", { name: detail.newer.map((item) => `${item.name} ${item.version}`).join(", ") }))
       : null,
@@ -891,6 +955,7 @@ async function showApp(appId) {
         ...targetHelp(true),
         [t("notify.label"), t("notify.hint")],
         t("rollout.save_hint"),
+        detail.can_apply ? t("rollout.apply_hint") : null,
         detail.can_promote ? t("rollout.promote_hint") : null,
       ),
       pilot.node,
@@ -900,7 +965,7 @@ async function showApp(appId) {
       h(
         "div",
         { class: "row end" },
-        h("span", { class: "muted ge-aside" }, t("rollout.save_short")),
+        h("span", { class: "muted ge-aside" }, t(!detail.can_apply && !detail.can_promote && detail.stage === "production" ? "rollout.up_to_date" : "rollout.save_short")),
         button(t("action.save_groups"), async (event) => {
           try {
             await busy(event.target, () => api("PUT", `/api/apps/${appId}/rollout`, { name: app.name, pilot: pilot.value(), prod: prod.value(), notifications: notifications.value }));
@@ -909,16 +974,15 @@ async function showApp(appId) {
             message.replaceChildren(errorBox(error));
           }
         }, "ghost"),
+        detail.can_apply
+          ? button(t("action.apply"), () =>
+              confirmInline(message, syncSummary(), t("action.apply"), (control) =>
+                assignInIntune(appId, "apply", "rollout.applied", message, control)))
+          : null,
         detail.can_promote
-          ? button(t("action.promote"), async (event) => {
-              if (!window.confirm(t("rollout.confirm_promote", { name: app.name }))) return;
-              try {
-                await busy(event.target, () => api("POST", `/api/apps/${appId}/promote`));
-                showApp(appId);
-              } catch (error) {
-                message.replaceChildren(errorBox(error));
-              }
-            })
+          ? button(t("action.promote"), () =>
+              confirmInline(message, t("rollout.confirm_promote", { name: app.name }), t("action.promote"), (control) =>
+                assignInIntune(appId, "promote", "rollout.promoted", message, control)))
           : null,
       ),
     ),
@@ -1410,6 +1474,7 @@ function showInventory(tab = "software", query = "") {
     }
     if (mine !== request) return; // a newer search answered first
     note.textContent = t("inventory.note", { time: when(result.fetched_at) });
+    if (bySoftware && result.source === "devices") note.textContent += ` ${t("inventory.from_devices")}`;
     if (!result.total) {
       body.replaceChildren(h("p", { class: "empty muted" }, t(search.value ? "apps.no_match" : bySoftware ? "inventory.no_software" : "inventory.no_device")));
       return;
@@ -1632,15 +1697,14 @@ function showRemovalForm(seed, rule = null) {
   setRoute(WORK);
   drawNav("removals");
   const editing = !!rule;
-  const looksLikeStore = /^[A-Za-z0-9]+(\.[A-Za-z0-9]+)+$/.test(seed.names[0]);
-  const initial = rule ? rule.config : { names: seed.names, kind: looksLikeStore ? "store" : "machine", versions: { mode: "any" }, command: "" };
+  const initial = rule ? rule.config : { names: seed.names, kind: "auto", versions: { mode: "any" }, command: "" };
   const state = { names: [...initial.names], known: [...(seed.known || [])], versions: JSON.parse(JSON.stringify(initial.versions)) };
   const back = () => (editing ? showRemoval(rule.id) : showInventory("software", state.names[0]));
 
   const chips = h("div", { class: "chips" });
   const found = h("div", { class: "results" });
   const search = h("input", { type: "search", placeholder: t("removal.add_name"), "aria-label": t("removal.add_name") });
-  const kind = select([["machine", t("removal.kind_machine")], ["user", t("removal.kind_user")], ["store", t("removal.kind_store")]], initial.kind);
+  const kind = select([["auto", t("removal.kind_auto")], ["machine", t("removal.kind_machine")], ["user", t("removal.kind_user")], ["store", t("removal.kind_store")]], initial.kind);
   const kindHint = h("p", { class: "hint" });
   const versionMode = select([["any", t("removal.versions_any")], ["list", t("removal.versions_list")], ["below", t("removal.versions_below")]], state.versions.mode);
   const versionBody = h("div", {});
@@ -1648,6 +1712,41 @@ function showRemovalForm(seed, rule = null) {
   const preset = select(COMMAND_PRESETS.map(([value, label]) => [value, label ? `${label} — ${value}` : t("removal.preset")]), "");
   const commandBlock = h("div", {}, field(t("removal.command"), command, t("removal.command_hint")), field(t("removal.preset_label"), preset));
   const targets = stageEditor(t("removal.targets"), t("removal.targets_hint"), { targets: [] }, { noIntent: true });
+  const picked = new Set();
+  const pickBody = h("div", {});
+  const loadDevices = async (event) => {
+    try {
+      const result = await busy(event.target, () => api("POST", "/api/removals/devices", { config: config() }));
+      pickBody.replaceChildren(
+        ...(result.devices.length
+          ? result.devices.map((device) =>
+              h(
+                "label",
+                { class: "check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: picked.has(device.id),
+                  onchange: (change) => (change.target.checked ? picked.add(device.id) : picked.delete(device.id)),
+                }),
+                `${device.name} — ${device.user || "—"} — ${device.version || "—"}`,
+              ),
+            )
+          : [h("p", { class: "muted" }, t("removal.pick_none"))]),
+      );
+    } catch (error) {
+      pickBody.replaceChildren(errorBox(error));
+    }
+  };
+  // Without the group permissions, existing groups (above) remain the way to aim a removal.
+  const pickBlock = hasFeature("device_groups")
+    ? h(
+        "div",
+        { class: "stage ge" },
+        h("div", { class: "ge-top" }, h("h3", {}, t("removal.pick_title")), h("p", { class: "hint" }, t("removal.pick_hint"))),
+        button(t("removal.pick_load"), loadDevices, "ghost small"),
+        pickBody,
+      )
+    : lockedNote("device_groups");
   const duration = select([["once", t("removal.once_long")], ["permanent", t("removal.permanent_long")]], "once");
   const summary = h("div", {});
   const confirm = input("", { autocomplete: "off" });
@@ -1797,6 +1896,7 @@ function showRemovalForm(seed, rule = null) {
     const body = { config: config(), confirm: confirm.value };
     if (!editing) {
       body.targets = targets.value().targets;
+      body.device_ids = [...picked];
       body.permanent = duration.value === "permanent";
     }
     const mine = screenNumber;
@@ -1822,8 +1922,21 @@ function showRemovalForm(seed, rule = null) {
     h("div", { class: "notice" }, t("removal.warning")),
     h("div", { class: "panel" }, h("h2", {}, t("removal.software")), h("p", { class: "muted" }, t("removal.exact_hint")), chips, search, found),
     h("div", { class: "panel" }, h("h2", {}, t("removal.versions")), field(t("removal.versions_label"), versionMode), versionBody),
-    h("div", { class: "panel" }, h("h2", {}, t("removal.how")), field(t("removal.kind"), kind), kindHint, commandBlock),
-    editing ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), howItWorks(...targetHelp(false)), targets.node, field(t("removal.duration"), duration)),
+    h(
+      "div",
+      { class: "panel" },
+      h("h2", {}, t("removal.how")),
+      h("p", { class: "muted" }, t("removal.kind_auto_hint")),
+      h(
+        "details",
+        { class: "ge-more", open: initial.kind !== "auto" || !!initial.command },
+        h("summary", {}, t("removal.advanced")),
+        field(t("removal.kind"), kind),
+        kindHint,
+        commandBlock,
+      ),
+    ),
+    editing ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), howItWorks(...targetHelp(false)), targets.node, pickBlock, field(t("removal.duration"), duration)),
     h("div", { class: "panel" }, h("h2", {}, t("removal.confirm_title")), summary, field(t("removal.confirm_label"), confirm), message, h("div", { class: "row end" }, publish)),
   );
   preview();
@@ -1833,9 +1946,8 @@ function showRemovalForm(seed, rule = null) {
 function showOnDemandForm(device, app) {
   setRoute(WORK);
   drawNav("inventory");
-  const looksLikeStore = /^[A-Za-z0-9]+(\.[A-Za-z0-9]+)+$/.test(app.name);
   const versions = select([["this", t("removal.this_version", { version: app.version || "—" })], ["any", t("removal.versions_any")]], app.version ? "this" : "any");
-  const kind = select([["machine", t("removal.kind_machine")], ["user", t("removal.kind_user")], ["store", t("removal.kind_store")]], looksLikeStore ? "store" : "machine");
+  const kind = select([["auto", t("removal.kind_auto")], ["machine", t("removal.kind_machine")], ["user", t("removal.kind_user")], ["store", t("removal.kind_store")]], "auto");
   const kindHint = h("p", { class: "hint" });
   const command = input("", { class: "mono", placeholder: "{UninstallString} /S" });
   const preset = select(COMMAND_PRESETS.map(([value, label]) => [value, label ? `${label} — ${value}` : t("removal.preset")]), "");

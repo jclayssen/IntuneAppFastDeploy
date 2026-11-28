@@ -186,6 +186,48 @@ Describe 'Removal' {
         (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/S /norestart'
     }
 
+    It 'runs an uninstall string that is already silent, as the vendor wrote it' {
+        $program = New-FakeSoftware -Name 'IAFD Declared Silent App' -Behaviour plain
+        Set-ItemProperty -Path $program.Key -Name UninstallString -Value ('"' + (Join-Path $program.Folder 'uninstall.cmd') + '" "/U:config.xml" /S')
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Declared Silent App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        Test-Path $program.Key | Should -BeFalse
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '"/U:config.xml" /S'
+    }
+
+    It 'recognises an NSIS uninstaller by the marker NSIS writes in it, and uses /S' {
+        $program = New-FakeSoftware -Name 'IAFD Nsis App' -Behaviour plain
+        Add-Content -LiteralPath (Join-Path $program.Folder 'uninstall.cmd') -Value 'rem NullsoftInst' -Encoding ASCII
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Nsis App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        Test-Path $program.Key | Should -BeFalse
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/S'
+    }
+
+    It 'recognises Inno Setup by its registry value, and uses its silent switches' {
+        $program = New-FakeSoftware -Name 'IAFD Inno App' -Behaviour plain
+        Set-ItemProperty -Path $program.Key -Name 'Inno Setup: Setup Version' -Value '6.2.2'
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Inno App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    }
+
+    It 'recognises a WiX Burn bundle by its cached setup, and uninstalls it quietly' {
+        $program = New-FakeSoftware -Name 'IAFD Burn App' -Behaviour plain
+        Set-ItemProperty -Path $program.Key -Name BundleCachePath -Value (Join-Path $program.Folder 'uninstall.cmd')
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Burn App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/uninstall /quiet /norestart'
+    }
+
+    It 'with kind auto, removes what it finds in Programs and features' {
+        $program = New-FakeSoftware -Name 'IAFD Auto App'
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Auto App'); kind = 'auto'; settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        $result.Output | Should -Match 'IAFD Auto App 1.0: removed'
+        Test-Path $program.Key | Should -BeFalse
+    }
+
     It 'removes a 32-bit program and a per-user program' {
         $wow = New-FakeSoftware -Name 'IAFD Wow Removal' -Where HKLM32
         $user = New-FakeSoftware -Name 'IAFD User Removal' -Where HKCU

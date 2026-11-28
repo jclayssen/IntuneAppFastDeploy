@@ -15,7 +15,8 @@ from pathlib import Path
 
 TEMPLATE = Path(__file__).parent / "scripts" / "Remove-Software.ps1"
 MODES = ("Detect", "Requirement", "RemediationDetect", "Uninstall")
-KINDS = ("machine", "user", "store")
+# auto: the script finds the program in Programs and features or in the Store by itself.
+KINDS = ("auto", "machine", "user", "store")
 MAX_NAMES = 50
 _VERSION = re.compile(r"^\d+(\.\d+){0,3}$")
 
@@ -44,7 +45,7 @@ def clean_config(raw: dict) -> dict:
     if len(names) > MAX_NAMES or any(len(name) > 300 or "\x00" in name for name in names):
         raise RemovalError("error.removal_bad_name")
 
-    kind = raw.get("kind", "machine")
+    kind = raw.get("kind") or "auto"
     if kind not in KINDS:
         raise RemovalError("error.removal_bad_kind")
 

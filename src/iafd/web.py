@@ -218,12 +218,14 @@ def create_app(
             for target in stage["targets"]
             if target["type"] == "group"
         }
-        described = []
-        for assignment in assignments:
+
+        def describe(assignment: dict) -> dict:
             item = appmodel.describe_assignment(assignment)
             if item["id"]:
                 item["name"] = names.get(item["id"].lower(), "")
-            described.append(item)
+            return item
+
+        described = [describe(assignment) for assignment in assignments]
         older = appmodel.older_versions(relationships)
         # Production = the configured groups, or failing that whoever had the
         # previous version.
@@ -234,6 +236,14 @@ def create_app(
         wanted = {appmodel.target_key(item.get("target") or {}) for item in production}
         assigned = {appmodel.target_key(item.get("target") or {}) for item in assignments}
         prod_live = bool(wanted) and wanted <= assigned
+        # What Apply to Intune would change; nothing for an app the tool does not manage.
+        sync: dict = {"added": [], "removed": [], "changed": []}
+        if store.has(app_id):
+            wanted_now = appmodel.wanted_for_sync(
+                appmodel.stage_assignments(rollout["pilot"]), production, assignments
+            )
+            plan = appmodel.sync_assignments(assignments, wanted_now)
+            sync = {key: [describe(item) for item in plan[key]] for key in sync}
         pilot_live = appmodel.stage_is_live(rollout["pilot"], assignments)
         if prod_live:
             stage = "production"
@@ -264,6 +274,8 @@ def create_app(
             "rollout": rollout,
             "stage": stage,
             "can_promote": stage == "pilot" and bool(wanted),
+            "sync": sync,
+            "can_apply": any(sync.values()),
         }
 
     @app.get("/api/apps/{app_id}")
@@ -309,6 +321,16 @@ def create_app(
         finally:
             graph.close()
 
+    @app.post("/api/apps/{app_id}/apply")
+    def apply_groups(request: Request, app_id: str) -> dict:
+        """Assign the saved pilot and production groups in Intune, now."""
+        graph = make_graph(current(request))
+        try:
+            publish.apply_groups(graph, store, identifier(app_id))
+            return app_detail(graph, app_id)
+        finally:
+            graph.close()
+
     @app.post("/api/apps/{app_id}/uninstall")
     def app_uninstall(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         """Remove an Intune-managed app from some targets (no target = stop removing)."""
@@ -333,6 +355,29 @@ def create_app(
     # ------------------------------------------------------------------ inventory
 
     INVENTORY_TTL = 300
+    # Devices read one by one while Intune has no tenant-wide software list yet.
+    DEVICE_SCAN_LIMIT = 200
+
+    def load_detected(session: Session) -> Callable[[Graph], list]:
+        """The software list: Intune's own, or built from the devices while it is empty."""
+
+        def load(graph: Graph) -> list:
+            groups = inventory.group_apps(graph.detected_apps())
+            if groups:
+                session.data["detected_owners"] = None
+                return groups
+            devices = []
+            for device in graph.managed_devices()[:DEVICE_SCAN_LIMIT]:
+                try:
+                    device_id = inventory.safe_id(device.get("id", ""))
+                except ValueError:
+                    continue
+                devices.append(graph.device_with_apps(device_id))
+            groups, owners = inventory.group_from_devices(devices)
+            session.data["detected_owners"] = owners
+            return groups
+
+        return load
 
     def inventory_session(request: Request) -> Session:
         return allowed(current(request), "device_inventory")
@@ -352,9 +397,7 @@ def create_app(
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
         session = inventory_session(request)
-        entry = cached(
-            session, "detected", refresh, lambda g: inventory.group_apps(g.detected_apps())
-        )
+        entry = cached(session, "detected", refresh, load_detected(session))
         found = inventory.search(entry["items"], q[:100], ("name", "publisher"))
         result = inventory.paginate(found, page)
         extra = protected.load_extra(settings.config_dir)
@@ -362,11 +405,16 @@ def create_app(
             {**item, "protected": protected.is_protected(item["name"], extra)}
             for item in result["items"]
         ]
-        return {**result, "fetched_at": entry["at"]}
+        source = "devices" if session.data.get("detected_owners") else "intune"
+        return {**result, "fetched_at": entry["at"], "source": source}
 
     @app.get("/api/inventory/apps/{detected_id}/devices")
     def inventory_app_devices(request: Request, detected_id: str) -> dict:
         session = inventory_session(request)
+        owners = session.data.get("detected_owners") or {}
+        if identifier(detected_id) in owners:
+            rows = [inventory.summarize_device(device) for device in owners[detected_id]]
+            return {"devices": rows}
         graph = make_graph(session)
         try:
             devices = graph.detected_app_devices(identifier(detected_id))
@@ -425,9 +473,7 @@ def create_app(
         return rule
 
     def detected_groups(session: Session) -> list[dict]:
-        return cached(
-            session, "detected", False, lambda g: inventory.group_apps(g.detected_apps())
-        )["items"]
+        return cached(session, "detected", False, load_detected(session))["items"]
 
     def removal_preview(session: Session, raw: dict) -> dict:
         config = removal.clean_config(raw)
@@ -460,11 +506,22 @@ def create_app(
         targets = publish.removal_targets(body.get("targets"))
         if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
             raise RemovalError("error.removal_confirm")
+        picked = {identifier(str(value)) for value in body.get("device_ids") or []}
+        if picked:
+            allowed(session, "device_groups")
         job = jobs.create(session.user_id)
 
         def work(job: Job) -> None:
             graph = make_graph(session)
+            missing: list[str] = []
             try:
+                devices: list[dict] = []
+                if picked:
+                    # Only devices Intune itself reports as having the software can be picked.
+                    found = config_devices(session, graph, config)
+                    devices = [found[device_id] for device_id in picked if device_id in found]
+                    if len(devices) != len(picked):
+                        raise RemovalError("error.removal_unknown_device")
                 rule = publish.publish_removal(
                     graph,
                     removals,
@@ -477,9 +534,12 @@ def create_app(
                     job.set_step,
                     job.set_progress,
                 )
+                if devices:
+                    job.set_step("step.assign")
+                    rule, missing = publish.target_devices(graph, removals, rule, devices)
             finally:
                 graph.close()
-            job.result = {"removal": {"id": rule["id"], "label": rule["label"]}}
+            job.result = {"removal": {"id": rule["id"], "label": rule["label"]}, "missing": missing}
 
         jobs.run(job, work, final_state="done", busy_state="running")
         return job.public()
@@ -533,19 +593,51 @@ def create_app(
             "portal_url": None if on_demand else portal + rule["app_id"],
         }
 
-    def rule_devices(session: Session, graph: Graph, rule: dict) -> dict[str, dict]:
-        """Managed devices that have the software of a rule, by managed device id."""
-        wanted = {name.casefold() for name in rule["config"]["names"]}
+    def config_devices(session: Session, graph: Graph, config: dict) -> dict[str, dict]:
+        """Managed devices that have the software of a removal, by managed device id."""
+        wanted = {name.casefold() for name in config["names"]}
+        groups = detected_groups(session)
+        # Built from the devices while Intune has no tenant-wide list: devices are known.
+        owners = session.data.get("detected_owners") or {}
         found: dict[str, dict] = {}
-        for group in detected_groups(session):
+        for group in groups:
             if group["name"].casefold() not in wanted:
                 continue
             for entry in group["versions"]:
-                if not removal.version_wanted(rule["config"]["versions"], entry["version"]):
+                if not removal.version_wanted(config["versions"], entry["version"]):
                     continue
-                for device in graph.detected_app_devices(entry["id"]):
+                devices = owners.get(entry["id"])
+                if devices is None:
+                    devices = graph.detected_app_devices(entry["id"])
+                for device in devices:
                     found.setdefault(device["id"], {**device, "_version": entry["version"]})
         return found
+
+    def rule_devices(session: Session, graph: Graph, rule: dict) -> dict[str, dict]:
+        return config_devices(session, graph, rule["config"])
+
+    def device_rows(found: dict[str, dict], chosen: set[str]) -> list[dict]:
+        rows = [
+            {
+                **inventory.summarize_device(device),
+                "version": device["_version"],
+                "chosen": device["id"] in chosen,
+            }
+            for device in found.values()
+        ]
+        return sorted(rows, key=lambda row: row["name"].casefold())
+
+    @app.post("/api/removals/devices")
+    def removals_new_devices(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Before a removal exists: the devices that have the software, to pick some."""
+        session = allowed(inventory_session(request), "device_groups")
+        config = publish.check_removal(body.get("config") or {}, settings.config_dir)
+        graph = make_graph(session)
+        try:
+            found = config_devices(session, graph, config)
+        finally:
+            graph.close()
+        return {"devices": device_rows(found, set())}
 
     def device_groups_rule(request: Request, rule_id: str) -> tuple[Session, dict]:
         session = allowed(inventory_session(request), "device_groups")
@@ -561,15 +653,7 @@ def create_app(
         finally:
             graph.close()
         chosen = {device["id"] for device in (rule.get("device_group") or {}).get("devices", [])}
-        rows = [
-            {
-                **inventory.summarize_device(device),
-                "version": device["_version"],
-                "chosen": device["id"] in chosen,
-            }
-            for device in found.values()
-        ]
-        return {"devices": sorted(rows, key=lambda row: row["name"].casefold())}
+        return {"devices": device_rows(found, chosen)}
 
     @app.post("/api/removals/{rule_id}/devices")
     def removals_pick_devices(request: Request, rule_id: str, body: dict = Body(...)) -> dict:  # noqa: B008

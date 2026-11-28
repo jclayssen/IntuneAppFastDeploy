@@ -10,6 +10,7 @@ from .fake_intune import BASE, FakeIntune
 
 GROUP_PILOT = "11111111-1111-1111-1111-111111111111"
 GROUP_PROD = "22222222-2222-2222-2222-222222222222"
+GROUP_OTHER = "44444444-4444-4444-4444-444444444444"
 OLD_CODE = "{AAAAAAAA-0000-0000-0000-000000000001}"
 NEW_CODE = "{AAAAAAAA-0000-0000-0000-000000000002}"
 
@@ -622,3 +623,81 @@ def test_invalid_advanced_setting_is_refused_before_anything_is_sent(
         else:
             publish.publish_inplace(graph, package, analysis, form, current, step, progress)
     assert intune.calls == []
+
+
+def test_apply_assigns_the_saved_pilot_first(intune, graph, store):
+    app = existing_app(intune)
+    store.set(app["id"], "App", **pilot_and_prod(), notifications="hideAll")
+    assert intune.assignments[app["id"]] == []
+
+    publish.apply_groups(graph, store, app["id"])
+
+    # Pilot phase: production waits for Go to production.
+    assert notifications_of(intune, app["id"]) == {GROUP_PILOT: "hideAll"}
+    publish.promote(graph, store, app["id"])
+    assert notifications_of(intune, app["id"]) == {GROUP_PILOT: "hideAll", GROUP_PROD: "hideAll"}
+
+
+def install(target: dict, intent: str = "required") -> dict:
+    return appmodel.assignment_for(target, intent, "showAll")
+
+
+def test_apply_makes_intune_match_the_saved_groups(intune, graph, store):
+    app = existing_app(intune)
+    graph.assign(
+        app["id"],
+        [
+            install({"type": "group", "id": GROUP_PILOT}),
+            install({"type": "group", "id": GROUP_PROD}),
+            install({"type": "allUsers"}, "available"),
+            *appmodel.uninstall_assignments([{"type": "group", "id": GROUP_OTHER}]),
+        ],
+    )
+    # Production is dropped, the pilot becomes "available".
+    store.set(
+        app["id"],
+        "App",
+        {"intent": "available", "targets": [{"type": "group", "id": GROUP_PILOT}]},
+        None,
+    )
+
+    publish.apply_groups(graph, store, app["id"])
+
+    now = {appmodel.target_key(a["target"]): a["intent"] for a in intune.assignments[app["id"]]}
+    assert now == {GROUP_PILOT: "available", GROUP_OTHER: "uninstall"}  # removals are kept
+
+
+def test_apply_with_every_group_removed_clears_the_install_assignments(intune, graph, store):
+    app = existing_app(intune)
+    graph.assign(app["id"], [install({"type": "allDevices"})])
+    store.set(app["id"], "App", None, None)
+
+    publish.apply_groups(graph, store, app["id"])
+
+    assert intune.assignments[app["id"]] == []
+
+
+def test_apply_keeps_what_the_previous_version_had_when_production_is_empty(intune, graph, store):
+    old = existing_app(intune, "0.9")
+    graph.assign(old["id"], [install({"type": "allDevices"})])
+    app = existing_app(intune)
+    intune.relationships[app["id"]] = [
+        {"@odata.type": appmodel.SUPERSEDENCE, "targetId": old["id"], "targetType": "child"}
+    ]
+    graph.assign(app["id"], [install({"type": "allDevices"})])
+    store.set(app["id"], "App", None, None)
+    intune.calls.clear()
+
+    with pytest.raises(appmodel.FormError, match="error.nothing_to_apply"):
+        publish.apply_groups(graph, store, app["id"])
+    assert [call for call in intune.calls if call[0] != "GET"] == []
+
+
+def test_apply_on_an_app_the_tool_does_not_manage_sends_nothing(intune, graph, store):
+    app = existing_app(intune)
+    graph.assign(app["id"], [install({"type": "allDevices"})])
+    intune.calls.clear()
+
+    with pytest.raises(appmodel.FormError, match="error.nothing_to_apply"):
+        publish.apply_groups(graph, store, app["id"])
+    assert len(intune.assignments[app["id"]]) == 1

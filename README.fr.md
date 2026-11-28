@@ -296,7 +296,7 @@ Puis vous ajoutez des cibles :
 
 <img src="docs/screenshots/fr/14-group-search-setup.png" alt="Bloc Pilote de la page d'une application, les champs d'un groupe ouverts : l'Object ID et le libellé, puis la recherche par nom indiquée comme verrouillée avec les étapes pour l'ouvrir dépliées" width="780">
 
-Ces écrans affichent peu de texte : une ligne par bloc, et le choix fait dans une liste dit ce qu'il fait. Les explications complètes sont à un clic, sous **Comment ça marche** dans chaque panneau. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication ou **Passer en production**. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
+Ces écrans affichent peu de texte : une ligne par bloc, et le choix fait dans une liste dit ce qu'il fait. Les explications complètes sont à un clic, sous **Comment ça marche** dans chaque panneau. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication, **Passer en production** ou **Appliquer dans Intune**. **Appliquer dans Intune** apparaît sur la page de l'application quand Intune diffère des groupes enregistrés : il ajoute ce qui manque, change le type d'affectation quand il diffère et retire les affectations d'installation qui ne sont plus enregistrées, y compris celles faites dans le portail Intune. Les désinstallations et les exclusions sont conservées. Tant que la production n'est pas en place, seul le pilote est appliqué ; **Passer en production** ajoute le reste. La confirmation liste chaque changement avant tout envoi. Une application dont les groupes n'ont jamais été enregistrés dans l'outil n'est jamais modifiée. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
 
 Au moment de publier une nouvelle version, vous choisissez qui la reçoit :
 
@@ -346,6 +346,7 @@ D'ici là, les onglets **Inventaire des postes** et **Désinstallations** sont p
 ### À savoir
 
 - Intune actualise cet inventaire environ une fois par jour pour les logiciels Windows, et seulement sur les postes où tourne l'extension de gestion Intune. Un programme installé ce matin peut ne pas encore y figurer.
+- Intune remplit la liste de chaque poste avant sa liste globale (*Applications découvertes* dans le portail), qui peut rester vide un jour ou plus sur un nouveau tenant. En attendant, **Par logiciel** est construit à partir des postes eux-mêmes, 200 au plus, et le signale sous le champ de recherche.
 - Intune ne remonte que le nom, la version et l'éditeur. Il ne dit pas comment un programme a été installé.
 - Les appareils personnels ne sont pas inventoriés par Intune.
 - L'outil garde ce qu'il a lu pendant cinq minutes ; **Recharger** le relit.
@@ -365,10 +366,15 @@ Sur chaque poste, le script cherche le logiciel par son **nom exact** et le reti
 |---|---|
 | Installé par un MSI | Retiré avec son code produit. Fiable. |
 | Déclare une commande de désinstallation silencieuse | Cette commande est utilisée. |
-| Ni l'un ni l'autre | Le poste remonte un échec et rien n'est lancé. Vous ajoutez alors à la règle la commande silencieuse de l'éditeur. |
+| Sa commande de désinstallation contient déjà une option silencieuse (`/S`, `/quiet`…) | Elle est lancée telle que l'éditeur l'a écrite. |
+| Installé par NSIS (reconnu à la marque `NullsoftInst` que NSIS écrit dans le désinstalleur) | Désinstalleur lancé avec `/S`. |
+| Installé par Inno Setup (reconnu à sa valeur dans le registre ou à `unins000.exe`) | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. |
+| Installé par WiX Burn (reconnu à `BundleCachePath`) | `/uninstall /quiet /norestart`. |
+| Installé par Squirrel (`Update.exe --uninstall`) | Ajout de `-s`. |
+| Rien de tout cela | Le poste remonte un échec et rien n'est lancé. Vous ajoutez alors à la règle la commande silencieuse de l'éditeur. |
 | Application du Microsoft Store | Retirée pour tous les utilisateurs du poste. |
 
-L'outil n'essaie jamais d'options au hasard. Certains vieux logiciels n'ont aucune désinstallation silencieuse : ceux-là ne peuvent pas être retirés automatiquement, ni par cet outil ni par un autre.
+Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**Automatique**), le script le cherche dans *Programmes et fonctionnalités* puis dans le Store, et reconnaît l'installeur à ce qu'il a laissé sur le poste. Les options ne viennent que de l'installeur reconnu, jamais d'un essai au hasard. Certains vieux logiciels n'ont aucune désinstallation silencieuse : ceux-là ne peuvent pas être retirés automatiquement, ni par cet outil ni par un autre.
 
 ### Créer une désinstallation
 
@@ -376,9 +382,9 @@ L'outil n'essaie jamais d'options au hasard. Certains vieux logiciels n'ont aucu
 2. Relisez le formulaire :
    - **Logiciel** : les noms exacts. Ajoutez un autre nom depuis l'inventaire quand le même logiciel apparaît sous plusieurs noms (souvent parce que le nom contient la version).
    - **Versions** : toutes, celles que vous cochez, ou tout ce qui est antérieur à une version.
-   - **Type** : installé pour tout le poste, dans le profil d'un utilisateur, ou application du Store. Un logiciel installé dans le profil d'un utilisateur est retiré dans la session de cet utilisateur, donc seulement quand il est connecté.
-   - **Commande** : laissez vide pour commencer. `{UninstallString}` désigne le désinstalleur trouvé sur le poste, par exemple `{UninstallString} /S`.
-   - **Cibles** : des groupes, tous les appareils ou tous les utilisateurs. Commencez par un petit groupe.
+   - **Options avancées** (repliées) : le **Type** reste sur *Automatique* sauf pour un logiciel installé dans le profil d'un utilisateur, retiré alors dans la session de cet utilisateur, donc seulement quand il est connecté. La **Commande** sert seulement si le script n'a pas reconnu l'installeur ; `{UninstallString}` y désigne le désinstalleur trouvé sur le poste, par exemple `{UninstallString} /S`.
+   - **Cibles** : des groupes existants, tous les appareils ou tous les utilisateurs. Commencez par un petit groupe. Cela ne demande aucune autorisation de plus.
+   - **Postes choisis un par un** : avec les autorisations de [choix des postes](#choisir-les-postes-un-par-un), **Afficher les postes qui ont ce logiciel** liste les postes concernés ; ceux que vous cochez sont mis dans un groupe créé pour la règle et supprimé quand elle se termine. Sans ces autorisations, la section est marquée **Verrouillé** et les groupes existants restent le moyen de viser des postes.
    - **Durée** : *ponctuelle* (vous clôturez la règle quand le logiciel a disparu) ou *permanente* (il est retiré de nouveau s'il revient).
 3. Le formulaire indique combien d'installations l'inventaire connaît. Retapez le nom du premier logiciel pour confirmer, puis **Publier la désinstallation**.
 
@@ -406,7 +412,7 @@ La seconde autorisation permet à l'administrateur connecté de lancer des actio
 
 ### Choisir les postes un par un
 
-Une désinstallation par groupe peut aussi viser des postes que vous cochez. Sur la page d'une règle, **Postes choisis un par un** liste les postes qui ont le logiciel d'après l'inventaire ; cochez-en et cliquez sur **Désinstaller des postes cochés**.
+Une désinstallation par groupe peut aussi viser des postes que vous cochez, dès sa création ou ensuite. Sur la page d'une règle, **Postes choisis un par un** liste les postes qui ont le logiciel d'après l'inventaire ; cochez-en et cliquez sur **Désinstaller des postes cochés**.
 
 Intune ne sait cibler que des groupes : l'outil crée donc un groupe de sécurité par règle dans Microsoft Entra ID, nommé *IntuneAppFastDeploy removal - \<logiciel\>*, y ajoute les postes cochés et lui affecte la désinstallation. Le groupe est supprimé quand la règle est terminée. Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre.
 

@@ -53,6 +53,32 @@ def group_apps(detected: list[dict]) -> list[dict]:
     return sorted(groups.values(), key=lambda group: group["name"].casefold())
 
 
+def group_from_devices(devices: list[dict]) -> tuple[list[dict], dict[str, list[dict]]]:
+    """The software list built from each device's own inventory.
+
+    Intune fills a device's ``detectedApps`` before its tenant-wide list: on a new
+    tenant the second one stays empty for a while. Returns the same groups as
+    :func:`group_apps` and, per version identifier, the devices that have it.
+    """
+    rows: dict[str, dict] = {}
+    for device in devices:
+        summary = {key: value for key, value in device.items() if key != "detectedApps"}
+        for item in device.get("detectedApps") or []:
+            if not item.get("id") or not (item.get("displayName") or "").strip():
+                continue
+            row = rows.setdefault(
+                item["id"],
+                {**item, "platform": "windows", "deviceCount": 0, "_devices": []},
+            )
+            row["deviceCount"] += 1
+            row["_devices"].append(summary)
+    owners = {
+        key: sorted(row.pop("_devices"), key=lambda d: (d.get("deviceName") or "").casefold())
+        for key, row in rows.items()
+    }
+    return group_apps(list(rows.values())), owners
+
+
 def summarize_device(device: dict) -> dict:
     return {
         "id": device.get("id", ""),

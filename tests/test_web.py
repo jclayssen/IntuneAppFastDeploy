@@ -352,3 +352,58 @@ def test_advanced_settings_of_an_app_that_is_not_win32_are_refused(client):
     assert refused.status_code == 400
     assert refused.json()["error"]["code"] == "error.not_win32"
     assert intune.patches == []
+
+
+def test_apply_groups_assigns_what_was_saved_and_hides_the_button_once_live(client):
+    detail = client.get("/api/apps/app-3").json()
+    assert detail["can_apply"] is False  # nothing configured: nothing to apply
+
+    group = "33333333-3333-3333-3333-333333333333"
+    pilot = {"intent": "required", "targets": [{"type": "group", "id": group}]}
+    saved = client.put("/api/apps/app-3/rollout", json={"name": "Notepad++", "pilot": pilot})
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/apps/app-3").json()["can_apply"] is True
+
+    applied = client.post("/api/apps/app-3/apply")
+    assert applied.status_code == 200, applied.text
+    after = applied.json()
+    assert after["can_apply"] is False
+    assert any(item["id"] == group for item in after["assignments"])
+
+
+def test_apply_groups_on_an_app_without_saved_groups_is_refused(client):
+    assert client.get("/api/apps/app-3").json()["can_apply"] is False
+    response = client.post("/api/apps/app-3/apply")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "error.nothing_to_apply"
+
+
+def test_removing_every_group_offers_to_clear_intune_and_lists_it(client):
+    everyone = {"intent": "required", "targets": [{"type": "allDevices"}]}
+    client.put("/api/apps/app-3/rollout", json={"name": "Notepad++", "pilot": everyone})
+    client.post("/api/apps/app-3/apply")
+
+    client.put("/api/apps/app-3/rollout", json={"name": "Notepad++"})
+    detail = client.get("/api/apps/app-3").json()
+    assert detail["can_apply"] is True
+    assert [item["type"] for item in detail["sync"]["removed"]] == ["allDevices"]
+    assert detail["sync"]["added"] == []
+
+    after = client.post("/api/apps/app-3/apply").json()
+    assert after["assignments"] == []
+    assert after["can_apply"] is False
+
+
+def test_a_target_already_assigned_by_the_pilot_leaves_nothing_to_apply(client):
+    everyone = {"intent": "required", "targets": [{"type": "allDevices"}]}
+    body = {"name": "Notepad++", "pilot": everyone}
+    assert client.put("/api/apps/app-3/rollout", json=body).status_code == 200
+    assert client.post("/api/apps/app-3/apply").status_code == 200
+
+    # Intune keeps one assignment per target: "all devices" on production too changes nothing.
+    body["prod"] = everyone
+    assert client.put("/api/apps/app-3/rollout", json=body).status_code == 200
+    detail = client.get("/api/apps/app-3").json()
+    assert detail["stage"] == "production"
+    assert detail["can_apply"] is False
+    assert detail["can_promote"] is False

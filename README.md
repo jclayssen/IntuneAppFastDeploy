@@ -294,7 +294,7 @@ Then you add targets:
 
 <img src="docs/screenshots/en/14-group-search-setup.png" alt="Pilot block of an application page with the fields for a group open: the Object ID and label fields, then the search by name marked as locked with the steps to unlock it unfolded" width="780">
 
-These screens show little text: one line per block, and the choice you made in a list says what it does. The full explanations are one click away, under **How it works** in each panel. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication or **Go to production**. What Intune applies today is on the **Assignments** line of the application page.
+These screens show little text: one line per block, and the choice you made in a list says what it does. The full explanations are one click away, under **How it works** in each panel. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication, **Go to production** or **Apply to Intune**. **Apply to Intune** appears on the application page when Intune differs from the saved groups: it adds what is missing, changes the intent where it differs and removes the install assignments that are no longer saved, including ones made in the Intune portal. Removals (uninstall) and exclusions are kept. While production is not live yet, only the pilot is applied; **Go to production** adds the rest. The confirmation lists every change before anything is sent. An application whose groups were never saved in the tool is never touched. What Intune applies today is on the **Assignments** line of the application page.
 
 When you publish a new version you choose who receives it:
 
@@ -344,6 +344,7 @@ Until then the **Device inventory** and **Removals** tabs are there, marked **Lo
 ### What to know
 
 - Intune refreshes this inventory about once a day for Windows software, and only on devices that run the Intune Management Extension. A program installed this morning may not be listed yet.
+- Intune fills each device's own list before its tenant-wide list (*Discovered apps* in the portal), which can stay empty for a day or more on a new tenant. Meanwhile **By software** is built from the devices themselves, at most 200 of them, and says so under the search box.
 - Intune reports the name, version and publisher only. It does not say how a program was installed.
 - Personal devices are not inventoried by Intune.
 - The tool keeps what it read for five minutes; **Reload** reads it again.
@@ -363,10 +364,15 @@ On each device the script looks for the program by its **exact name** and remove
 |---|---|
 | Installed from an MSI | Removed with its product code. Reliable. |
 | Declares a silent uninstall command | That command is used. |
-| Neither | The device reports a failure and nothing is run. You then add the vendor's silent command to the rule. |
+| Its uninstall command already has a silent switch (`/S`, `/quiet`…) | It is run as the vendor wrote it. |
+| Installed with NSIS (recognised by the `NullsoftInst` marker NSIS writes in the uninstaller) | Uninstaller run with `/S`. |
+| Installed with Inno Setup (recognised by its registry value or `unins000.exe`) | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. |
+| Installed with WiX Burn (recognised by `BundleCachePath`) | `/uninstall /quiet /norestart`. |
+| Installed with Squirrel (`Update.exe --uninstall`) | `-s` added. |
+| None of these | The device reports a failure and nothing is run. You then add the vendor's silent command to the rule. |
 | Microsoft Store app | Removed for every user of the device. |
 
-The tool never tries switches at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
+You do not have to say how the program was installed: by default (**Automatic**) the script looks in *Programs and features*, then in the Store, and recognises the installer from what it left on the device. Switches only come from the installer it recognised, never from trying at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
 
 ### Creating a removal
 
@@ -374,9 +380,9 @@ The tool never tries switches at random. Some old programs have no silent uninst
 2. Check the form:
    - **Software**: the exact names. Add another name from the inventory when the same program appears under several names (often because the name contains the version).
    - **Versions**: all, the ones you tick, or everything older than a version.
-   - **Kind**: installed for the whole device, in a user's profile, or a Store app. A program installed in a user's profile is removed in that user's session, so only while they are signed in.
-   - **Command**: leave empty to start. `{UninstallString}` stands for the uninstaller found on the device, for example `{UninstallString} /S`.
-   - **Targets**: groups, all devices or all users. Start with a small group.
+   - **Advanced options** (folded): leave **Kind** on *Automatic* except for a program installed in a user's profile, which is then removed in that user's session, so only while they are signed in. **Command** is only needed when the script did not recognise the installer; `{UninstallString}` stands for the uninstaller found on the device, for example `{UninstallString} /S`.
+   - **Targets**: existing groups, all devices or all users. Start with a small group. This needs no extra permission.
+   - **Devices picked one by one**: with the permissions of [picking devices](#picking-devices-one-by-one), **Show the devices that have this software** lists them; the ones you tick go into a group created for the rule and deleted when it ends. Without those permissions the section is marked **Locked** and existing groups remain the way to aim at devices.
    - **Duration**: *one-off* (you end the rule when the program is gone) or *permanent* (it is removed again if it comes back).
 3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, then **Publish the removal**.
 
@@ -404,7 +410,7 @@ The second permission lets the signed-in administrator start privileged actions 
 
 ### Picking devices one by one
 
-A removal by group can also be aimed at devices you tick. On the page of a rule, **Devices picked one by one** lists the devices that have the software according to the inventory; tick some and click **Remove from the ticked devices**.
+A removal by group can also be aimed at devices you tick, when it is created or later. On the page of a rule, **Devices picked one by one** lists the devices that have the software according to the inventory; tick some and click **Remove from the ticked devices**.
 
 Intune only targets groups, so the tool creates one security group per rule in Microsoft Entra ID, named *IntuneAppFastDeploy removal - \<program\>*, adds the ticked devices to it and assigns the removal to it. The group is deleted when the rule ends. Intune can take up to an hour to take a new member into account.
 
