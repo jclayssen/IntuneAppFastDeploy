@@ -39,6 +39,20 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await shot("01-sign-in");
   await page.unroute("**/api/me");
 
+  // 16. A section the Entra app registration does not grant: its tab is there, locked, and says why.
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    const me = await response.json();
+    const missing = ["DeviceManagementManagedDevices.Read.All"];
+    for (const name of ["device_inventory", "remediations", "device_groups"]) me.features[name] = { available: false, missing };
+    await route.fulfill({ response, json: me });
+  });
+  await page.goto(`${base}/#/inventory/software`);
+  await page.reload();
+  await page.waitForSelector("main .locked-list li");
+  await shot("16-locked-section");
+  await page.unroute("**/api/me");
+
   // 2. Application list.
   await page.goto(base);
   await page.waitForSelector("table");

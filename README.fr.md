@@ -134,13 +134,20 @@ Cela déclare à Microsoft que l'outil existe dans *votre* tenant. Comptez cinq 
 
 Aucun secret client n'est nécessaire : l'inscription est un *client public* et chacun se connecte avec son propre compte.
 
-**Facultatif — chercher les groupes par leur nom.** Par défaut, vous collez l'Object ID d'un groupe. L'outil sait aussi chercher vos groupes par leur nom. Partout où l'on choisit un groupe, l'interface indique que cette recherche existe et donne les mêmes étapes sous **Rechercher par nom dans Entra ID : comment l'activer**. Suivez-les dans cet ordre : une autorisation qui n'a pas reçu le consentement fait échouer la connexion.
+**Sections facultatives : c'est l'inscription d'application qui décide.** L'outil a des sections facultatives. Aucune n'a de réglage sur le serveur : une section s'ouvre quand ses autorisations déléguées sont accordées sur cette inscription d'application, et s'affiche **Verrouillé** sinon, avec les autorisations manquantes et la façon de les accorder. La connexion ne demande jamais une autorisation par son nom : une autorisation que vous n'avez pas accordée ne peut donc pas faire échouer la connexion.
 
-1. Dans l'inscription d'application : **API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**, cherchez `GroupMember.Read.All`, cochez-la et cliquez sur **Ajouter des autorisations**.
-2. Cliquez de nouveau sur **Accorder un consentement d'administrateur pour \<votre organisation\>**. La colonne d'état doit afficher une coche verte en face de `GroupMember.Read.All`.
-3. Ensuite seulement, mettez `ENABLE_GROUP_PICKER: "true"` dans `docker-compose.yml` (étape 2) et lancez `docker compose up -d`. Chacun se reconnecte.
+| Section | Autorisations déléguées (Microsoft Graph) |
+|---|---|
+| Chercher les groupes par leur nom | `GroupMember.Read.All` |
+| [Inventaire des postes](#inventaire-des-postes), [désinstallations](#désinstaller-des-logiciels-des-postes) et [remplacement d'une version antérieure](#remplacer-une-version-antérieure) | `DeviceManagementManagedDevices.Read.All` |
+| [Désinstallation sur un seul poste, à la demande](#sur-un-seul-poste-à-la-demande) | l'inventaire, plus `DeviceManagementScripts.ReadWrite.All` et `DeviceManagementManagedDevices.PrivilegedOperations.All` |
+| [Postes choisis un par un](#choisir-les-postes-un-par-un) | l'inventaire, plus `Group.ReadWrite.All` et `Device.Read.All` |
 
-Pour revenir en arrière, remettez `"false"` et relancez `docker compose up -d`. `GroupMember.Read.All` est en lecture seule (les groupes et leurs membres) et l'outil ne s'en sert que pour cette recherche.
+Pour ouvrir une section : ajoutez ses autorisations comme au point 7, cliquez de nouveau sur **Accorder un consentement d'administrateur** comme au point 8, puis déconnectez-vous de l'outil et reconnectez-vous. Pour la verrouiller de nouveau, retirez l'autorisation de l'inscription d'application et reconnectez-vous. Une autorisation du même nom finissant par `ReadWrite.All` est acceptée à la place d'une autorisation finissant par `Read.All`.
+
+`GroupMember.Read.All` est en lecture seule (les groupes et leurs membres) et l'outil ne s'en sert que pour la recherche de groupes.
+
+Deux conséquences du fait que l'inscription d'application décide. Le premier consentement d'administrateur couvre d'un coup toutes les autorisations listées sur l'inscription. Et une inscription qui accorde déjà certaines de ces autorisations pour un autre usage ouvre les sections correspondantes : donnez à cet outil une inscription d'application à lui, avec seulement les autorisations que vous voulez qu'il utilise.
 
 ## Étape 2 — Installer sur votre PC
 
@@ -285,9 +292,9 @@ Puis vous ajoutez des cibles :
 
 - **Tous les appareils** / **Tous les utilisateurs** : un clic. Chaque appareil inscrit dans Intune, ou chaque utilisateur de votre organisation, sans groupe à créer ni à tenir à jour.
 - **Un groupe…** : ouvre les champs d'un groupe. Collez son **Object ID**. Vous le trouvez dans le centre d'administration Entra, sous **Entra ID → Groupes → Tous les groupes → \<le groupe\> → Vue d'ensemble → ID d'objet**. Le libellé n'est qu'un aide-mémoire pour vous : il s'affiche à la place de l'identifiant, reste dans `config/rollout.json` et n'est pas envoyé à Intune.
-- **Rechercher un groupe par son nom** : avec `ENABLE_GROUP_PICKER: "true"` (voir [étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id)), une zone de recherche trouve les groupes de Microsoft Entra ID par le début de leur nom, 20 au plus. Tant que l'option est désactivée, une ligne sous les champs de l'Object ID indique que la recherche existe et déplie les étapes pour l'activer : personne n'a besoin de quitter l'outil pour le découvrir.
+- **Rechercher un groupe par son nom** : quand l'inscription d'application accorde `GroupMember.Read.All` (voir [étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id)), une zone de recherche trouve les groupes de Microsoft Entra ID par le début de leur nom, 20 au plus. Sinon, une ligne sous les champs de l'Object ID indique que la recherche existe, marquée **Verrouillé**, et déplie ce qu'il faut accorder dans Entra : personne n'a besoin de quitter l'outil pour le découvrir.
 
-<img src="docs/screenshots/fr/14-group-search-setup.png" alt="Bloc Pilote de la page d'une application, les champs d'un groupe ouverts : l'Object ID et le libellé, puis la recherche par nom indiquée comme non activée avec les étapes d'activation dépliées" width="780">
+<img src="docs/screenshots/fr/14-group-search-setup.png" alt="Bloc Pilote de la page d'une application, les champs d'un groupe ouverts : l'Object ID et le libellé, puis la recherche par nom indiquée comme verrouillée avec les étapes pour l'ouvrir dépliées" width="780">
 
 Ces écrans affichent peu de texte : une ligne par bloc, et le choix fait dans une liste dit ce qu'il fait. Les explications complètes sont à un clic, sous **Comment ça marche** dans chaque panneau. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication ou **Passer en production**. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
 
@@ -328,18 +335,13 @@ Cette section facultative montre les logiciels qu'Intune a trouvés sur vos post
 
 Elle est en lecture seule : rien n'est modifié sur les postes ni dans Intune.
 
-### L'activer
+### L'ouvrir
 
-1. Dans l'inscription d'application Entra (**API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**), ajoutez `DeviceManagementManagedDevices.Read.All`, puis cliquez de nouveau sur **Accorder un consentement d'administrateur**.
-2. Dans `docker-compose.yml`, mettez :
+Dans l'inscription d'application Entra (**API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**), ajoutez `DeviceManagementManagedDevices.Read.All`, cliquez de nouveau sur **Accorder un consentement d'administrateur**, puis déconnectez-vous de l'outil et reconnectez-vous. Rien n'est à changer sur le serveur.
 
-   ```yaml
-   ENABLE_DEVICE_INVENTORY: "true"
-   ```
+D'ici là, les onglets **Inventaire des postes** et **Désinstallations** sont présents, marqués **Verrouillé** : en ouvrir un affiche l'autorisation manquante et ces étapes.
 
-3. Lancez `docker compose up -d`, puis déconnectez-vous et reconnectez-vous pour que la nouvelle permission soit prise en compte.
-
-Faites la première étape avant la deuxième : si l'option est activée alors que la permission n'a pas été accordée, la connexion échoue avec `AADSTS65001`.
+<img src="docs/screenshots/fr/16-locked-section.png" alt="Onglet Inventaire des postes marqué comme verrouillé : la page nomme l'autorisation manquante DeviceManagementManagedDevices.Read.All et donne les quatre étapes pour l'accorder dans Microsoft Entra ID" width="780">
 
 ### À savoir
 
@@ -351,7 +353,7 @@ Faites la première étape avant la deuxième : si l'option est activée alors q
 
 ## Désinstaller des logiciels des postes
 
-Depuis l'inventaire des postes, vous pouvez retirer un logiciel des postes, y compris un logiciel qu'Intune n'a pas installé. Il faut l'option [inventaire des postes](#inventaire-des-postes), et aucune autre permission.
+Depuis l'inventaire des postes, vous pouvez retirer un logiciel des postes, y compris un logiciel qu'Intune n'a pas installé. Il faut l'autorisation de l'[inventaire des postes](#inventaire-des-postes), et aucune autre.
 
 ### Comment ça marche
 
@@ -394,13 +396,13 @@ Pour un cas isolé, vous pouvez retirer un logiciel d'un seul poste sans créer 
 
 Cela utilise un autre mécanisme d'Intune, un *script de correction* lancé à la demande : l'outil crée un script de correction qui n'est jamais affecté, et demande à Intune de le lancer sur ce poste uniquement. Le poste l'exécute à son prochain contact, et la page de la règle affiche ensuite ce que le poste a répondu. Les mêmes réglages lancés sur un autre poste réutilisent le même script. Terminer la règle supprime le script.
 
-C'est une option séparée parce qu'elle demande davantage :
+C'est une partie à part parce qu'elle demande davantage :
 
 1. Dans le portail Intune, **Appareils → Scripts et corrections** : les corrections doivent avoir été activées une fois, ce qui inclut la confirmation de la licence Windows (Windows Entreprise E3 ou E5, incluse dans Microsoft 365 E3, E5 et F3). Les postes doivent être joints à Microsoft Entra ou en jonction hybride.
 2. Dans l'inscription d'application Entra, ajoutez les autorisations déléguées `DeviceManagementScripts.ReadWrite.All` et `DeviceManagementManagedDevices.PrivilegedOperations.All`, puis accordez de nouveau le **consentement d'administrateur**.
-3. Dans `docker-compose.yml`, mettez `ENABLE_REMEDIATIONS: "true"` (avec `ENABLE_DEVICE_INVENTORY: "true"`), puis lancez `docker compose up -d` et reconnectez-vous.
+3. Déconnectez-vous de l'outil et reconnectez-vous. Tant que ces autorisations ne sont pas accordées, **Désinstaller sur un seul poste** s'affiche comme verrouillé sur la page d'un poste.
 
-La seconde autorisation permet à l'administrateur connecté de lancer des actions privilégiées sur les postes. Laissez l'option désactivée si les désinstallations par groupe vous suffisent.
+La seconde autorisation permet à l'administrateur connecté de lancer des actions privilégiées sur les postes. N'accordez pas ces autorisations si les désinstallations par groupe vous suffisent.
 
 ### Choisir les postes un par un
 
@@ -408,7 +410,7 @@ Une désinstallation par groupe peut aussi viser des postes que vous cochez. Sur
 
 Intune ne sait cibler que des groupes : l'outil crée donc un groupe de sécurité par règle dans Microsoft Entra ID, nommé *IntuneAppFastDeploy removal - \<logiciel\>*, y ajoute les postes cochés et lui affecte la désinstallation. Le groupe est supprimé quand la règle est terminée. Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre.
 
-C'est une option séparée en raison de ce qu'elle demande : dans l'inscription d'application Entra, ajoutez les autorisations déléguées `Group.ReadWrite.All` et `Device.Read.All`, accordez de nouveau le consentement d'administrateur, puis mettez `ENABLE_DEVICE_GROUPS: "true"` (avec `ENABLE_DEVICE_INVENTORY: "true"`) dans `docker-compose.yml`. `Group.ReadWrite.All` permet à l'administrateur connecté de modifier n'importe quel groupe du tenant : laissez l'option désactivée si cibler des groupes existants vous suffit, ou utilisez la [désinstallation sur un seul poste](#sur-un-seul-poste-à-la-demande) pour les cas isolés.
+C'est une partie à part en raison de ce qu'elle demande : dans l'inscription d'application Entra, ajoutez les autorisations déléguées `Group.ReadWrite.All` et `Device.Read.All`, accordez de nouveau le consentement d'administrateur, puis déconnectez-vous de l'outil et reconnectez-vous. `Group.ReadWrite.All` permet à l'administrateur connecté de modifier n'importe quel groupe du tenant : ne l'accordez pas si cibler des groupes existants vous suffit, ou utilisez la [désinstallation sur un seul poste](#sur-un-seul-poste-à-la-demande) pour les cas isolés.
 
 ### Garde-fous
 
@@ -430,7 +432,7 @@ Sur la page d'une application Intune, **Désinstaller des postes** affecte cette
 
 ## Remplacer une version antérieure
 
-Quand un logiciel est déjà présent sur certains postes — qu'Intune l'ait installé ou non — vous pouvez publier une version plus récente pour ces postes uniquement. Il faut l'option [inventaire des postes](#inventaire-des-postes).
+Quand un logiciel est déjà présent sur certains postes — qu'Intune l'ait installé ou non — vous pouvez publier une version plus récente pour ces postes uniquement. Il faut l'autorisation de l'[inventaire des postes](#inventaire-des-postes).
 
 1. Dans **Inventaire des postes**, ouvrez le logiciel et cliquez sur **Remplacer par une version plus récente**. (Vous pouvez aussi cocher la même option sur l'écran de vérification de n'importe quelle publication.)
 2. Donnez le lien du nouvel installeur, comme pour toute application.
@@ -531,10 +533,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `CLIENT_ID` | — | ID d'application (client). Obligatoire. |
 | `PUBLIC_URL` | `http://localhost:8080` | Adresse saisie dans le navigateur. L'URI de redirection est `PUBLIC_URL` + `/auth/callback`. |
 | `DEFAULT_LANGUAGE` | `en` | Langue utilisée quand celle du navigateur n'est pas disponible. Mettez `fr` pour le français. |
-| `ENABLE_GROUP_PICKER` | `false` | Chercher les groupes par nom (demande `GroupMember.Read.All`). |
-| `ENABLE_DEVICE_INVENTORY` | `false` | Afficher les logiciels trouvés sur les postes (demande `DeviceManagementManagedDevices.Read.All`). Voir [Inventaire des postes](#inventaire-des-postes). |
-| `ENABLE_REMEDIATIONS` | `false` | Désinstaller un logiciel d'un seul poste à la demande (demande l'option d'inventaire et deux autorisations de plus). Voir [Sur un seul poste, à la demande](#sur-un-seul-poste-à-la-demande). |
-| `ENABLE_DEVICE_GROUPS` | `false` | Viser des postes choisis un par un pour une désinstallation (demande l'option d'inventaire, `Group.ReadWrite.All` et `Device.Read.All`). Voir [Choisir les postes un par un](#choisir-les-postes-un-par-un). |
+| *(sections facultatives)* | — | Aucun réglage : chaque section suit les autorisations accordées sur l'inscription d'application. Voir l'[étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id). Les réglages `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` et `ENABLE_DEVICE_GROUPS` des versions précédentes sont ignorés : supprimez-les. |
 | `ALLOWED_USERS` | vide | Identifiants de connexion autorisés, séparés par des virgules. Vide : tout le tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Taille maximale d'un installeur. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
@@ -563,6 +562,8 @@ Pour signaler un problème de sécurité, voyez la [politique de sécurité](SEC
 | `AADSTS50011` (URI de redirection incorrect) | L'adresse du navigateur et `PUBLIC_URL` doivent correspondre exactement à un URI de redirection de l'inscription, `http`/`https` et port compris. |
 | `AADSTS7000218` (secret client requis) | L'URI de redirection a été ajouté sous la plateforme *Web*. Déplacez-le dans **Applications mobiles et de bureau**, ou renseignez `CLIENT_SECRET`. |
 | `AADSTS65001` (consentement requis) | Le consentement administrateur n'a pas été accordé (étape 1, point 8). |
+| *Connexion refusée : l'inscription d'application Entra n'accorde pas l'autorisation DeviceManagementApps.ReadWrite.All* | L'autorisation de l'étape 1, point 7 manque, ou son consentement n'a pas été accordé. Ajoutez-la, accordez le consentement d'administrateur, reconnectez-vous. |
+| Un onglet ou une partie marqués **Verrouillé** | L'inscription d'application n'accorde pas les autorisations de cette section. Ouvrez-la pour voir lesquelles, accordez-les dans Entra, puis déconnectez-vous et reconnectez-vous. Rien n'est à changer sur le serveur. |
 | *La connexion Microsoft est injoignable* | `TENANT_ID` erroné, ou le conteneur n'a pas accès à Internet. |
 | *Votre compte n'a pas les droits pour cette action dans Intune* | La personne connectée a besoin du rôle Administrateur Intune ou Gestionnaire d'applications. |
 | *Le lien ne renvoie pas un fichier MSI ou EXE* | Le lien mène à une page web ou demande une connexion. Téléchargez le fichier vous-même et utilisez **choisir un fichier**. |
@@ -617,7 +618,7 @@ uv run python -m tests.demo
 
 Elle écoute sur le port 8080. Quand ce port est pris (par l'outil lui-même, par exemple), donnez-en un autre avec `PORT` et indiquez l'adresse au script des captures : `PORT=8090 uv run python -m tests.demo`, puis `node docs/screenshots/make.js fr http://localhost:8090`.
 
-La démo démarre avec la recherche des groupes par nom désactivée, comme une installation neuve. Pour la voir activée, avec quelques groupes simulés à trouver : `GROUP_PICKER=true uv run python -m tests.demo`.
+La démo représente une inscription d'application qui accorde toutes les autorisations facultatives sauf la recherche des groupes par nom. `GROUP_PICKER=true uv run python -m tests.demo` accorde aussi celle-là, avec quelques groupes simulés à trouver ; `LOCKED=true uv run python -m tests.demo` n'en accorde aucune, pour voir toutes les sections facultatives verrouillées.
 
 Organisation :
 

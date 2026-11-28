@@ -2,10 +2,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iafd import inventory
-from iafd.config import Settings
-from iafd.web import create_app
+from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS
 
-from .demo import DemoAuth, build
+from .demo import build
+
+(INVENTORY_PERMISSION,) = FEATURE_PERMISSIONS["device_inventory"]
 
 
 @pytest.fixture
@@ -60,16 +61,16 @@ def test_identifiers_that_could_alter_a_graph_url_are_refused(value):
         inventory.safe_id(value)
 
 
-def test_inventory_is_off_unless_enabled(tmp_path):
-    settings = Settings(tenant_id="t", client_id="c", config_dir=tmp_path, work_dir=tmp_path / "w")
-    assert "ManagedDevices" not in " ".join(settings.scopes)
-    with TestClient(create_app(settings, auth=DemoAuth())) as off:
-        assert off.get("/api/config").json()["device_inventory"] is False
-        response = off.get("/api/inventory/apps")
-        assert response.status_code == 404
-        assert response.json()["error"]["code"] == "error.inventory_disabled"
-    enabled = Settings(enable_device_inventory=True)
-    assert enabled.scopes[-1].endswith("/DeviceManagementManagedDevices.Read.All")
+def test_inventory_is_locked_until_its_permission_is_granted():
+    with TestClient(build(permissions=[BASE_PERMISSION])) as locked:
+        state = locked.get("/api/me").json()["features"]["device_inventory"]
+        assert state == {"available": False, "missing": [INVENTORY_PERMISSION]}
+        response = locked.get("/api/inventory/apps")
+        assert response.status_code == 403
+        assert response.json()["error"] == {
+            "code": "error.permission_missing",
+            "detail": INVENTORY_PERMISSION,
+        }
 
 
 def test_software_list_search_and_devices(client):

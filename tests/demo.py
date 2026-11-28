@@ -2,8 +2,10 @@
 
 For development and screenshots only:  uv run python -m tests.demo
 
-It listens on port 8080; set ``PORT`` to use another one. The search of groups by
-name is off, as in a fresh installation; set ``GROUP_PICKER=true`` to see it enabled.
+It listens on port 8080; set ``PORT`` to use another one. The demo stands for an app
+registration that grants every optional permission but the search of groups by name:
+set ``GROUP_PICKER=true`` to grant that one too, or ``LOCKED=true`` to grant none and
+see every optional section locked.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import uvicorn
 
 from iafd import appmodel
 from iafd.auth import Session
-from iafd.config import Settings
+from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, Settings
 from iafd.graph import Graph
 from iafd.web import create_app
 
@@ -27,10 +29,16 @@ from .fake_intune import BASE, FakeIntune
 class DemoAuth:
     redirect_uri = "http://localhost:8080/auth/callback"
 
-    def __init__(self) -> None:
+    def __init__(self, permissions: list[str]) -> None:
         # One session per server: nothing cached leaks from one test to the next.
         self._session = Session(
-            "demo", "demo-user", "Demo Admin", "admin@example.test", "", time.time() + 1e9
+            "demo",
+            "demo-user",
+            "Demo Admin",
+            "admin@example.test",
+            "",
+            time.time() + 1e9,
+            permissions=frozenset(permissions),
         )
 
     def session(self, _):
@@ -175,7 +183,17 @@ def seed_directory(intune: FakeIntune) -> None:
         intune.directory[f"55555555-5555-5555-5555-{number:012d}"] = name
 
 
-def build(group_picker: bool = False):
+def demo_permissions(group_picker: bool = False) -> list[str]:
+    """What the app registration of the demo grants: everything but the search of groups."""
+    granted = [BASE_PERMISSION]
+    for feature, permissions in FEATURE_PERMISSIONS.items():
+        if feature != "group_picker" or group_picker:
+            granted.extend(permissions)
+    return granted
+
+
+def build(group_picker: bool = False, permissions: list[str] | None = None):
+    """The demo application. ``permissions`` stands for what Entra grants the person."""
     intune = FakeIntune()
     seed(intune)
     seed_devices(intune)
@@ -189,17 +207,13 @@ def build(group_picker: bool = False):
         config_dir=root / "config",
         work_dir=root / "work",
         default_language="fr",
-        enable_group_picker=group_picker,
-        enable_device_inventory=True,
-        enable_remediations=True,
-        enable_device_groups=True,
     )
     app = create_app(
         settings,
         graph_factory=lambda token: Graph(
             token, BASE, transport=intune.transport(), sleep=lambda _: None
         ),
-        auth=DemoAuth(),
+        auth=DemoAuth(demo_permissions(group_picker) if permissions is None else permissions),
     )
     # Tests and the screenshot script reach the simulated tenant through these.
     app.state.intune = intune
@@ -219,7 +233,12 @@ def build(group_picker: bool = False):
 
 if __name__ == "__main__":
     uvicorn.run(
-        build(group_picker=os.environ.get("GROUP_PICKER", "").lower() in ("1", "true")),
+        build(
+            group_picker=os.environ.get("GROUP_PICKER", "").lower() in ("1", "true"),
+            permissions=[BASE_PERMISSION]
+            if os.environ.get("LOCKED", "").lower() in ("1", "true")
+            else None,
+        ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),
         log_level="warning",

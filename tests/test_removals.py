@@ -13,8 +13,11 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi.testclient import TestClient
 
 from iafd import appmodel, protected, removal
+from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, missing_permissions
 
 from .demo import build
+
+(INVENTORY_PERMISSION,) = FEATURE_PERMISSIONS["device_inventory"]
 
 GROUP = "33333333-3333-3333-3333-333333333333"
 
@@ -343,17 +346,12 @@ def test_an_intune_app_can_be_removed_from_a_group_and_the_removal_withdrawn(cli
     assert [item["intent"] for item in withdrawn["assignments"]] == ["required"]
 
 
-def test_removals_need_the_inventory_option(tmp_path):
-    from iafd.config import Settings
-    from iafd.web import create_app
-
-    from .demo import DemoAuth
-
-    settings = Settings(tenant_id="t", client_id="c", config_dir=tmp_path, work_dir=tmp_path / "w")
-    with TestClient(create_app(settings, auth=DemoAuth())) as off:
-        off.headers["X-IAFD"] = "1"
-        assert off.get("/api/removals").status_code == 404
-        assert off.post("/api/removals", json={}).status_code == 404
+def test_removals_need_the_permission_of_the_inventory():
+    with TestClient(build(permissions=[BASE_PERMISSION])) as locked:
+        locked.headers["X-IAFD"] = "1"
+        for refused in (locked.get("/api/removals"), locked.post("/api/removals", json={})):
+            assert refused.status_code == 403
+            assert refused.json()["error"]["code"] == "error.permission_missing"
 
 
 # --------------------------------------------------------------------------- older versions
@@ -562,7 +560,7 @@ def device_id(client, name):
 
 def test_on_demand_removal_on_one_device(client):
     intune = client.app.state.intune
-    assert client.get("/api/config").json()["remediations"] is True
+    assert client.get("/api/me").json()["features"]["remediations"]["available"] is True
     target = device_id(client, "PC-COMPTA-03")
     name = "Java 8 Update 201 (64-bit)"
     refused = client.post(
@@ -662,12 +660,7 @@ def test_on_demand_leaves_nothing_behind_when_intune_refuses(client):
     assert intune.health_scripts == {} and client.get("/api/removals").json()["rules"] == []
 
 
-def test_on_demand_respects_the_protected_list_and_the_option(client, tmp_path):
-    from iafd.config import Settings
-    from iafd.web import create_app
-
-    from .demo import DemoAuth
-
+def test_on_demand_respects_the_protected_list_and_its_permissions(client):
     refused = client.post(
         "/api/removals/ondemand",
         json={
@@ -686,24 +679,17 @@ def test_on_demand_respects_the_protected_list_and_the_option(client, tmp_path):
     assert protected_flags["Microsoft Edge WebView2 Runtime"] is True
     assert protected_flags["TeamViewer"] is False
 
-    only_inventory = Settings(
-        tenant_id="t",
-        client_id="c",
-        config_dir=tmp_path,
-        work_dir=tmp_path / "w",
-        enable_device_inventory=True,
-    )
-    assert not any("Scripts" in scope for scope in only_inventory.scopes)
-    with_option = Settings(enable_device_inventory=True, enable_remediations=True)
-    assert [scope.rsplit("/", 1)[1] for scope in with_option.scopes[-2:]] == [
-        "DeviceManagementScripts.ReadWrite.All",
-        "DeviceManagementManagedDevices.PrivilegedOperations.All",
+    # With the inventory alone, the removal on one device stays locked.
+    with TestClient(build(permissions=[BASE_PERMISSION, INVENTORY_PERMISSION])) as locked:
+        locked.headers["X-IAFD"] = "1"
+        state = locked.get("/api/me").json()["features"]["remediations"]
+        assert state == {"available": False, "missing": list(FEATURE_PERMISSIONS["remediations"])}
+        assert locked.post("/api/removals/ondemand", json={}).status_code == 403
+    # Without the inventory there is no device to pick: its permission is asked first.
+    assert missing_permissions("remediations", [BASE_PERMISSION]) == [
+        INVENTORY_PERMISSION,
+        *FEATURE_PERMISSIONS["remediations"],
     ]
-    # Without the inventory there is no device to pick: the option alone does nothing.
-    assert not Settings(enable_remediations=True).remediations
-    with TestClient(create_app(only_inventory, auth=DemoAuth())) as off:
-        off.headers["X-IAFD"] = "1"
-        assert off.get("/api/config").json()["remediations"] is False
 
 
 # --------------------------------------------------------------------------- devices one by one
@@ -711,7 +697,7 @@ def test_on_demand_respects_the_protected_list_and_the_option(client, tmp_path):
 
 def test_devices_picked_one_by_one_go_into_a_group_of_the_rule(client):
     intune = client.app.state.intune
-    assert client.get("/api/config").json()["device_groups"] is True
+    assert client.get("/api/me").json()["features"]["device_groups"]["available"] is True
     name = "Google Chrome"
     job = wait(
         client,
@@ -794,29 +780,19 @@ def test_a_device_without_an_entra_object_is_reported_not_guessed(client):
     assert [d["name"] for d in picked["rule"]["device_group"]["devices"]] == ["PC-IT-01"]
 
 
-def test_device_groups_option_and_its_permissions(client, tmp_path):
-    from iafd.config import Settings
+def test_device_groups_need_their_own_permissions(client):
     from iafd.graph import Graph
-    from iafd.web import create_app
 
-    from .demo import DemoAuth
-
-    assert not Settings(enable_device_groups=True).device_groups  # needs the inventory
-    scopes = Settings(enable_device_inventory=True, enable_device_groups=True).scopes
-    assert [scope.rsplit("/", 1)[1] for scope in scopes[-2:]] == [
+    assert missing_permissions("device_groups", [BASE_PERMISSION]) == [
+        INVENTORY_PERMISSION,
         "Group.ReadWrite.All",
         "Device.Read.All",
     ]
-    off = Settings(
-        tenant_id="t",
-        client_id="c",
-        config_dir=tmp_path,
-        work_dir=tmp_path / "w",
-        enable_device_inventory=True,
-    )
-    with TestClient(create_app(off, auth=DemoAuth())) as without:
+    with TestClient(build(permissions=[BASE_PERMISSION, INVENTORY_PERMISSION])) as without:
         without.headers["X-IAFD"] = "1"
-        assert without.get("/api/removals/x/devices").status_code == 404
+        refused = without.get("/api/removals/x/devices")
+        assert refused.status_code == 403
+        assert refused.json()["error"]["detail"] == "Group.ReadWrite.All, Device.Read.All"
     # Text that is not an identifier never reaches a directory filter.
     graph = Graph(lambda: "t", "https://graph.test/beta")
     assert graph.entra_device_object_id("x' or deviceId ne '") is None

@@ -459,6 +459,11 @@ button.tab.current {
 .ge-group { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 .ge-group .ge-guide { background: var(--panel); }
 .ge-off .badge { margin-left: 4px; font-weight: 400; }
+/* A section the Entra app registration does not grant: in its place, marked, explained. */
+button.tab.locked { color: var(--muted); }
+button.tab .badge { margin-left: 2px; font-size: 11px; font-weight: 400; }
+.locked-list { margin: 0 0 12px; padding-left: 20px; }
+.locked-list li + li { margin-top: 4px; }
 /* The long explanations of a panel, folded under one line. */
 .ge-how { margin: -4px 0 12px; }
 .ge-how > summary { margin-top: 0; }

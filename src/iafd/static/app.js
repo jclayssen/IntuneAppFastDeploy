@@ -61,6 +61,8 @@ let replaceRoute = false;
 // Counts the screens opened. A background loop remembers the number it started under and
 // stops once it has changed, instead of drawing over the screen the person moved to.
 let screenNumber = 0;
+// Whether someone is signed in: the sections a person may open come with their profile.
+let signedIn = false;
 
 function setRoute(hash) {
   screenNumber += 1;
@@ -85,11 +87,11 @@ function openRoute() {
   replaceRoute = true;
   try {
     if (area === "apps" && SAFE_ID.test(first)) return showApp(first);
-    if (area === "inventory" && config.device_inventory) {
+    if (area === "inventory") {
       if (first === "devices" && SAFE_ID.test(second)) return showDevice(second);
       return showInventory(first === "devices" ? "devices" : "software");
     }
-    if (area === "removals" && config.device_inventory) return SAFE_ID.test(first) ? showRemoval(first) : showRemovals();
+    if (area === "removals") return SAFE_ID.test(first) ? showRemoval(first) : showRemovals();
     return showApps();
   } finally {
     replaceRoute = false;
@@ -245,6 +247,9 @@ function preferredLanguage() {
 
 function showLogin(reason) {
   screenNumber += 1;
+  signedIn = false;
+  config.features = {};
+  for (const name of ["group_picker", "device_inventory", "remediations", "device_groups"]) config[name] = false;
   document.getElementById("nav").replaceChildren();
   document.getElementById("logout").hidden = true;
   document.getElementById("user").textContent = "";
@@ -274,20 +279,67 @@ function showLogin(reason) {
 
 // ---------------------------------------------------------------- app list
 
-// The two sections of the tool. Only shown when the device inventory is enabled.
+// The sections of the tool. One whose permissions the Entra app registration does not
+// grant stays in place, marked as locked: opening it says why.
 function drawNav(current) {
   if (current) section = current;
-  const nav = document.getElementById("nav");
-  if (!config.device_inventory) {
-    nav.replaceChildren();
-    return;
-  }
-  const tab = (key, label, open) =>
-    h("button", { type: "button", class: `tab ${section === key ? "current" : ""}`, "aria-current": section === key ? "page" : null, onclick: open }, label);
-  nav.replaceChildren(
+  const locked = !config.device_inventory;
+  const tab = (key, label, open, isLocked = false) =>
+    h(
+      "button",
+      { type: "button", class: `tab ${section === key ? "current" : ""} ${isLocked ? "locked" : ""}`, "aria-current": section === key ? "page" : null, onclick: open },
+      label,
+      isLocked ? [" ", h("span", { class: "badge" }, t("nav.locked"))] : null,
+    );
+  document.getElementById("nav").replaceChildren(
     tab("apps", t("nav.apps"), showApps),
-    tab("inventory", t("nav.inventory"), () => showInventory("software")),
-    tab("removals", t("nav.removals"), showRemovals),
+    tab("inventory", t("nav.inventory"), () => showInventory("software"), locked),
+    tab("removals", t("nav.removals"), showRemovals, locked),
+  );
+}
+
+// ---------------------------------------------------------------- locked sections
+
+const LOCKED_STEPS = ["locked.step1", "locked.step2", "locked.step3", "locked.step4"];
+const LOCKED_ABOUT = {
+  group_picker: "groups.search_teaser",
+  device_inventory: "locked.about_device_inventory",
+  remediations: "locked.about_remediations",
+  device_groups: "locked.about_device_groups",
+};
+const LOCKED_TITLES = {
+  group_picker: "groups.setup_show",
+  remediations: "locked.title_remediations",
+  device_groups: "locked.title_device_groups",
+};
+
+// Why a section cannot be used and what to grant in Entra: the app registration decides,
+// nothing is to be changed on the server.
+function lockedGuide(feature) {
+  const missing = config.features?.[feature]?.missing || [];
+  return h(
+    "div",
+    { class: "ge-guide" },
+    h("p", {}, rich(t(LOCKED_ABOUT[feature]))),
+    h("p", {}, t("locked.missing")),
+    h("ul", { class: "locked-list" }, missing.map((name) => h("li", {}, h("code", { class: "ge-code" }, name)))),
+    h("ol", {}, LOCKED_STEPS.map((key) => h("li", {}, rich(t(key))))),
+    feature === "group_picker" ? h("p", { class: "ge-help" }, rich(t("groups.setup_scope"))) : null,
+  );
+}
+
+// The same, folded under one line, where a locked part sits inside a screen that works.
+function lockedNote(feature) {
+  return h("details", { class: "ge-more ge-off" }, h("summary", {}, t(LOCKED_TITLES[feature]), " ", h("span", { class: "badge" }, t("nav.locked"))), lockedGuide(feature));
+}
+
+// A whole section that is locked: its tab opens this instead.
+function showLocked(feature, tab) {
+  setRoute(tab === "removals" ? "#/removals" : "#/inventory/software");
+  drawNav(tab);
+  show(
+    h("div", { class: "head" }, h("h1", {}, t(tab === "removals" ? "nav.removals" : "nav.inventory"), " ", h("span", { class: "badge" }, t("nav.locked")))),
+    h("div", { class: "panel" }, lockedGuide(feature)),
   );
 }
 
@@ -407,29 +459,14 @@ function explained(control, textFor, id) {
   return hint;
 }
 
-// Enabling the search of groups by name, in the order that keeps sign-in working.
-const GROUP_SETUP_STEPS = ["groups.setup_step1", "groups.setup_step2", "groups.setup_step3", "groups.setup_step4", "groups.setup_step5"];
 const GROUP_ID_SHAPE = "00000000-0000-0000-0000-000000000000";
 const INTENT_HINTS = { required: "groups.intent_required_short", available: "groups.intent_available_short" };
 let groupEditors = 0;
 
-// Shown under the Object ID fields when ENABLE_GROUP_PICKER is off: one line saying that the
-// search by name exists, and how to enable it behind that line.
+// Shown under the Object ID fields when the search of groups is locked: one line saying
+// that it exists, and how to unlock it behind that line.
 function groupSearchOff() {
-  return h(
-    "details",
-    { class: "ge-more ge-off" },
-    h("summary", {}, t("groups.setup_show"), " ", h("span", { class: "badge" }, t("groups.search_off"))),
-    h(
-      "div",
-      { class: "ge-guide" },
-      h("p", {}, t("groups.search_teaser")),
-      h("p", {}, t("groups.setup_intro")),
-      h("ol", {}, GROUP_SETUP_STEPS.map((key) => h("li", {}, rich(t(key))))),
-      h("p", { class: "notice" }, rich(t("groups.setup_order"))),
-      h("p", { class: "ge-help" }, rich(t("groups.setup_scope"))),
-    ),
-  );
+  return lockedNote("group_picker");
 }
 
 function groupSearch(uid, add) {
@@ -1348,6 +1385,7 @@ function deviceHeaders() {
 
 // Software found on the devices (tab "software") or the devices themselves (tab "devices").
 function showInventory(tab = "software", query = "") {
+  if (!config.device_inventory) return showLocked("device_inventory", "inventory");
   setRoute(`#/inventory/${tab === "devices" ? "devices" : "software"}`);
   drawNav("inventory");
   const bySoftware = tab === "software";
@@ -1463,6 +1501,7 @@ function showSoftware(item, query) {
 
 // One device and everything Intune found on it.
 async function showDevice(deviceId) {
+  if (!config.device_inventory) return showLocked("device_inventory", "inventory");
   setRoute(`#/inventory/devices/${encodeURIComponent(deviceId)}`);
   drawNav("inventory");
   const mine = screenNumber;
@@ -1509,6 +1548,7 @@ async function showDevice(deviceId) {
             ),
           )
         : h("p", { class: "muted" }, t("inventory.no_software")),
+      config.remediations ? null : lockedNote("remediations"),
     ),
   );
 }
@@ -1553,6 +1593,7 @@ function describeVersions(rule) {
 }
 
 async function showRemovals() {
+  if (!config.device_inventory) return showLocked("device_inventory", "removals");
   setRoute("#/removals");
   drawNav("removals");
   const body = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
@@ -1894,6 +1935,7 @@ function devicePicker(rule) {
 }
 
 async function showRemoval(ruleId) {
+  if (!config.device_inventory) return showLocked("device_inventory", "removals");
   setRoute(`#/removals/${encodeURIComponent(ruleId)}`);
   drawNav("removals");
   const mine = screenNumber;
@@ -1979,7 +2021,7 @@ async function showRemoval(ruleId) {
       detail.portal_url ? h("p", {}, h("a", { href: detail.portal_url, target: "_blank", rel: "noopener noreferrer" }, t("removal.open_portal"))) : h("p", { class: "hint" }, t("removal.on_demand_hint")),
     ),
     onDemand ? null : h("div", { class: "panel" }, h("h2", {}, t("removal.where")), howItWorks(...targetHelp(false)), targets.node, h("div", { class: "row end" }, button(t("removal.save_targets"), saveTargets, "ghost")), notes(t("removal.save_targets_hint"))),
-    !onDemand && config.device_groups ? devicePicker(rule) : null,
+    onDemand ? null : config.device_groups ? devicePicker(rule) : h("div", { class: "panel" }, lockedNote("device_groups")),
   );
 }
 
@@ -2013,7 +2055,8 @@ async function start() {
     event.preventDefault();
     main.focus();
   });
-  window.addEventListener("popstate", openRoute);
+  // Before sign-in there is nothing to open: a section would show itself as locked.
+  window.addEventListener("popstate", () => (signedIn ? openRoute() : boot()));
   await setLanguage(preferredLanguage());
   boot();
 }
@@ -2033,6 +2076,10 @@ async function boot() {
   } catch {
     return showLogin("error.network");
   }
+  // The optional sections this person can use: the Entra app registration decides.
+  signedIn = true;
+  config.features = me.features || {};
+  for (const [name, state] of Object.entries(config.features)) config[name] = !!state.available;
   document.getElementById("user").textContent = me.name;
   document.getElementById("logout").title = `${me.name} (${me.login})`;
   document.getElementById("logout").hidden = false;
