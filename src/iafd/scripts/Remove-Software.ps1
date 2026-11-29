@@ -284,6 +284,30 @@ $TrustedSids = @(
     'S-1-5-32-544', # Administrators
     'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
 )
+$script:Trusted = $null
+
+function Get-TrustedSids {
+    # The accounts above plus the direct members of the local Administrators group: an
+    # administrator who installed a program by hand often keeps rights on its files,
+    # and a change by them gains nothing. Members of nested groups are not trusted.
+    if ($null -ne $script:Trusted) { return $script:Trusted }
+    $sids = @($TrustedSids)
+    try {
+        # The name of the group depends on the language of Windows: find it by its SID.
+        $account = (New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')).Translate([System.Security.Principal.NTAccount])
+        $group = [ADSI]('WinNT://./' + $account.Value.Split('\')[-1] + ',group')
+        foreach ($member in @($group.Invoke('Members'))) {
+            try {
+                $bytes = $member.GetType().InvokeMember('objectSid', 'GetProperty', $null, $member, $null)
+                $sids += (New-Object System.Security.Principal.SecurityIdentifier($bytes, 0)).Value
+            }
+            catch { Write-Log ('A member of Administrators could not be read: ' + $_.Exception.Message) }
+        }
+    }
+    catch { Write-Log ('The members of Administrators could not be listed: ' + $_.Exception.Message) }
+    $script:Trusted = $sids
+    return $sids
+}
 
 function Test-Elevated {
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -295,9 +319,10 @@ function Get-WriteRisk {
     # Who, besides the trusted accounts, could change this file, or put a file in this
     # folder (a DLL loaded by the uninstaller): a short reason, or $null when nobody.
     param([string]$Path, [switch]$Folder)
+    $trusted = Get-TrustedSids
     $acl = Get-Acl -LiteralPath $Path
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    if ($TrustedSids -notcontains $owner) { return ($Path + ' is owned by ' + $owner) }
+    if ($trusted -notcontains $owner) { return ($Path + ' is owned by ' + $owner) }
     $rights = [System.Security.AccessControl.FileSystemRights]
     if ($Folder) {
         $mask = [long]($rights::WriteData -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
@@ -312,7 +337,7 @@ function Get-WriteRisk {
         # An entry that only applies to what will be created inside does not apply here.
         if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
         $sid = $rule.IdentityReference.Value
-        if ($TrustedSids -contains $sid) { continue }
+        if ($trusted -contains $sid) { continue }
         if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return ($sid + ' can change ' + $Path) }
     }
     return $null
