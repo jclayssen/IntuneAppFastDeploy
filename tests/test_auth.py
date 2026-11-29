@@ -315,3 +315,12 @@ def test_the_sign_in_routes_bind_the_callback_to_the_browser_cookie(tmp_path):
         assert finished.headers["location"] == "/"
         assert finished.cookies.get(COOKIE)
         assert FLOW_COOKIE not in browser.cookies  # cleared once used
+
+
+def test_a_sign_in_never_reuses_a_binding_the_browser_sent(tmp_path):
+    auth = make(config_dir=tmp_path, work_dir=tmp_path / "work")
+    with TestClient(create_app(auth.settings, auth=auth), follow_redirects=False) as browser:
+        browser.cookies.set(FLOW_COOKIE, "planted-by-someone-else")
+        started = browser.get("/auth/login")
+        assert "planted-by-someone-else" not in started.headers["set-cookie"]
+        assert auth._flows["s1"][2] != "planted-by-someone-else"

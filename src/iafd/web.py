@@ -194,8 +194,11 @@ def create_app(
         }
 
     @app.get("/auth/login")
-    def login(request: Request) -> Response:
-        browser_binding = request.cookies.get(FLOW_COOKIE) or secrets.token_urlsafe(32)
+    def login() -> Response:
+        # Always a new value, never one the browser sent: a value planted in the browser
+        # (cookie injection) would let someone else know what the callback is bound to.
+        # A second sign-in started in another tab replaces the first one.
+        browser_binding = secrets.token_urlsafe(32)
         try:
             response = RedirectResponse(auth.begin_login(browser_binding), status_code=302)
         except AuthError as exc:
