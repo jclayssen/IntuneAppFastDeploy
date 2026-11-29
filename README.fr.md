@@ -129,23 +129,24 @@ Cela déclare à Microsoft que l'outil existe dans *votre* tenant. Comptez cinq 
 6. Sur la page **Vue d'ensemble**, copiez les deux valeurs nécessaires à l'étape 2 :
    - **ID d'application (client)** → `CLIENT_ID`
    - **ID de l'annuaire (locataire)** → `TENANT_ID`
-7. Allez dans **API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**, cherchez `DeviceManagementApps.ReadWrite.All`, cochez-la et cliquez sur **Ajouter des autorisations**.
-8. Cliquez sur **Accorder un consentement d'administrateur pour \<votre organisation\>** et confirmez. La colonne d'état doit afficher une coche verte.
+7. Allez dans **API autorisées → Ajouter une autorisation → Microsoft Graph → Autorisations déléguées**. Ajoutez `DeviceManagementApps.ReadWrite.All` (obligatoire), plus les autorisations facultatives du tableau ci-dessous pour les sections que vous voulez, puis cliquez sur **Ajouter des autorisations**.
+8. Cliquez sur **Accorder un consentement d'administrateur pour \<votre organisation\>** et confirmez. La colonne d'état doit afficher une coche verte sur chaque ligne.
 
 Aucun secret client n'est nécessaire : l'inscription est un *client public* et chacun se connecte avec son propre compte.
 
 **Sections facultatives : c'est l'inscription d'application qui décide.** L'outil a des sections facultatives. Aucune n'a de réglage sur le serveur : une section s'ouvre quand ses autorisations déléguées sont accordées sur cette inscription d'application, et s'affiche **Verrouillé** sinon, avec les autorisations manquantes et la façon de les accorder. La connexion ne demande jamais une autorisation par son nom : une autorisation que vous n'avez pas accordée ne peut donc pas faire échouer la connexion.
 
-| Section | Autorisations déléguées (Microsoft Graph) |
-|---|---|
-| Chercher les groupes par leur nom | `GroupMember.Read.All` |
-| [Inventaire des postes](#inventaire-des-postes), [désinstallations](#désinstaller-des-logiciels-des-postes) et [remplacement d'une version antérieure](#remplacer-une-version-antérieure) | `DeviceManagementManagedDevices.Read.All` |
-| [Désinstallation sur un seul poste, à la demande](#sur-un-seul-poste-à-la-demande) | l'inventaire, plus `DeviceManagementScripts.ReadWrite.All` et `DeviceManagementManagedDevices.PrivilegedOperations.All` |
-| [Postes choisis un par un](#choisir-les-postes-un-par-un) | l'inventaire, plus `Group.ReadWrite.All` et `Device.Read.All` |
+**Toutes les autorisations que l'outil peut utiliser**, toutes des autorisations *déléguées* de *Microsoft Graph*. L'outil agit en tant que la personne connectée : une autorisation ne lui permet jamais de faire plus que ce que cette personne peut faire dans le portail Intune ou Entra.
+
+| Autorisation | Besoin | Ce qu'elle ouvre | Ce que l'outil en fait |
+|---|---|---|---|
+| `DeviceManagementApps.ReadWrite.All` | **Obligatoire** | L'outil lui-même : liste des applications, publication, mises à jour, groupes pilotes et de production, désinstallations | Lit, crée, modifie, affecte et supprime les applications Win32 et envoie leur contenu. Une désinstallation est aussi une application Intune. |
+| `GroupMember.Read.All` | Facultative | Chercher les groupes par leur nom, pour choisir les cibles pilotes, de production ou d'une désinstallation | Lit le nom des groupes. Lecture seule. Sans elle, un groupe se choisit en collant son ID d'objet. |
+| `DeviceManagementManagedDevices.Read.All` | Facultative | [Inventaire des postes](#inventaire-des-postes), [désinstallations](#désinstaller-des-logiciels-des-postes), [remplacement d'une version antérieure](#remplacer-une-version-antérieure) | Lit les appareils gérés et les logiciels qu'Intune y a trouvés. Lecture seule. |
+| `Group.ReadWrite.All` | Facultative, avec l'inventaire | [Postes choisis un par un](#choisir-les-postes-un-par-un) pour une désinstallation | Crée un groupe de sécurité par règle de désinstallation, y ajoute les postes cochés, le supprime à la fin de la règle. Elle permet de modifier **n'importe quel** groupe du tenant : ne l'accordez que si vous en avez besoin. Sans elle, une désinstallation vise des groupes existants. |
+| `Device.Read.All` | Facultative, avec `Group.ReadWrite.All` | Postes choisis un par un | Trouve l'objet Microsoft Entra d'un poste, qui est ce qu'un groupe contient. Lecture seule. |
 
 Pour ouvrir une section : ajoutez ses autorisations comme au point 7, cliquez de nouveau sur **Accorder un consentement d'administrateur** comme au point 8, puis déconnectez-vous de l'outil et reconnectez-vous. Pour la verrouiller de nouveau, retirez l'autorisation de l'inscription d'application et reconnectez-vous. Une autorisation du même nom finissant par `ReadWrite.All` est acceptée à la place d'une autorisation finissant par `Read.All`.
-
-`GroupMember.Read.All` est en lecture seule (les groupes et leurs membres) et l'outil ne s'en sert que pour la recherche de groupes.
 
 Deux conséquences du fait que l'inscription d'application décide. Le premier consentement d'administrateur couvre d'un coup toutes les autorisations listées sur l'inscription. Et une inscription qui accorde déjà certaines de ces autorisations pour un autre usage ouvre les sections correspondantes : donnez à cet outil une inscription d'application à lui, avec seulement les autorisations que vous voulez qu'il utilise.
 
@@ -192,7 +193,7 @@ Un seul fichier suffit : `docker-compose.yml`. Il n'y a rien à cloner ni à con
 
 5. Ouvrez <http://localhost:8080> et cliquez sur **Se connecter avec Microsoft**.
 
-Le dossier `config` à côté de `docker-compose.yml` contient les groupes pilote/production (`config/rollout.json`). C'est un simple dossier sur votre disque, pas un volume Docker : sauvegardez-le comme n'importe quel fichier.
+Le dossier `config` à côté de `docker-compose.yml` contient les groupes pilote/production (`config/rollout.json`), les règles de désinstallation (`config/removals.json`) et le thème clair ou sombre choisi par chacun (`config/preferences.json`, par compte Entra). C'est un simple dossier sur votre disque, pas un volume Docker : sauvegardez-le comme n'importe quel fichier.
 
 Après avoir changé un réglage dans `docker-compose.yml`, relancez `docker compose up -d`. Pour arrêter l'outil :
 
@@ -396,27 +397,13 @@ Un poste n'agit qu'à son prochain contact avec Intune, et l'inventaire est actu
 
 Sur un poste, le script écrit `IAFD-Remove-<logiciel>.log` dans le dossier des journaux de l'extension de gestion Intune (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), que l'action *Collecter les diagnostics* du portail récupère.
 
-### Sur un seul poste, à la demande
-
-Pour un cas isolé, vous pouvez retirer un logiciel d'un seul poste sans créer de règle pour un groupe. Ouvrez le poste dans **Inventaire des postes → Par poste** et cliquez sur **Désinstaller ici** à côté du logiciel.
-
-Cela utilise un autre mécanisme d'Intune, un *script de correction* lancé à la demande : l'outil crée un script de correction qui n'est jamais affecté, et demande à Intune de le lancer sur ce poste uniquement. Le poste l'exécute à son prochain contact, et la page de la règle affiche ensuite ce que le poste a répondu. Les mêmes réglages lancés sur un autre poste réutilisent le même script. Terminer la règle supprime le script.
-
-C'est une partie à part parce qu'elle demande davantage :
-
-1. Dans le portail Intune, **Appareils → Scripts et corrections** : les corrections doivent avoir été activées une fois, ce qui inclut la confirmation de la licence Windows (Windows Entreprise E3 ou E5, incluse dans Microsoft 365 E3, E5 et F3). Les postes doivent être joints à Microsoft Entra ou en jonction hybride.
-2. Dans l'inscription d'application Entra, ajoutez les autorisations déléguées `DeviceManagementScripts.ReadWrite.All` et `DeviceManagementManagedDevices.PrivilegedOperations.All`, puis accordez de nouveau le **consentement d'administrateur**.
-3. Déconnectez-vous de l'outil et reconnectez-vous. Tant que ces autorisations ne sont pas accordées, **Désinstaller sur un seul poste** s'affiche comme verrouillé sur la page d'un poste.
-
-La seconde autorisation permet à l'administrateur connecté de lancer des actions privilégiées sur les postes. N'accordez pas ces autorisations si les désinstallations par groupe vous suffisent.
-
 ### Choisir les postes un par un
 
 Une désinstallation par groupe peut aussi viser des postes que vous cochez, dès sa création ou ensuite. Sur la page d'une règle, **Postes choisis un par un** liste les postes qui ont le logiciel d'après l'inventaire ; cochez-en et cliquez sur **Désinstaller des postes cochés**.
 
 Intune ne sait cibler que des groupes : l'outil crée donc un groupe de sécurité par règle dans Microsoft Entra ID, nommé *IntuneAppFastDeploy removal - \<logiciel\>*, y ajoute les postes cochés et lui affecte la désinstallation. Le groupe est supprimé quand la règle est terminée. Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre.
 
-C'est une partie à part en raison de ce qu'elle demande : dans l'inscription d'application Entra, ajoutez les autorisations déléguées `Group.ReadWrite.All` et `Device.Read.All`, accordez de nouveau le consentement d'administrateur, puis déconnectez-vous de l'outil et reconnectez-vous. `Group.ReadWrite.All` permet à l'administrateur connecté de modifier n'importe quel groupe du tenant : ne l'accordez pas si cibler des groupes existants vous suffit, ou utilisez la [désinstallation sur un seul poste](#sur-un-seul-poste-à-la-demande) pour les cas isolés.
+C'est une partie à part en raison de ce qu'elle demande : dans l'inscription d'application Entra, ajoutez les autorisations déléguées `Group.ReadWrite.All` et `Device.Read.All`, accordez de nouveau le consentement d'administrateur, puis déconnectez-vous de l'outil et reconnectez-vous. `Group.ReadWrite.All` permet à l'administrateur connecté de modifier n'importe quel groupe du tenant : ne l'accordez pas si cibler des groupes existants vous suffit.
 
 ### Garde-fous
 
@@ -539,7 +526,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `CLIENT_ID` | — | ID d'application (client). Obligatoire. |
 | `PUBLIC_URL` | `http://localhost:8080` | Adresse saisie dans le navigateur. L'URI de redirection est `PUBLIC_URL` + `/auth/callback`. |
 | `DEFAULT_LANGUAGE` | `en` | Langue utilisée quand celle du navigateur n'est pas disponible. Mettez `fr` pour le français. |
-| *(sections facultatives)* | — | Aucun réglage : chaque section suit les autorisations accordées sur l'inscription d'application. Voir l'[étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id). Les réglages `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` et `ENABLE_DEVICE_GROUPS` des versions précédentes sont ignorés : supprimez-les. |
+| *(sections facultatives)* | — | Aucun réglage : chaque section suit les autorisations accordées sur l'inscription d'application. Voir l'[étape 1](#étape-1--créer-linscription-dapplication-dans-microsoft-entra-id). Les réglages `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` et `ENABLE_DEVICE_GROUPS` des versions précédentes sont ignorés : supprimez-les. La désinstallation sur un seul poste, à la demande, n'existe plus : `DeviceManagementScripts.ReadWrite.All` et `DeviceManagementManagedDevices.PrivilegedOperations.All` peuvent être retirées de l'inscription d'application. |
 | `ALLOWED_USERS` | vide | Identifiants de connexion autorisés, séparés par des virgules. Vide : tout le tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Taille maximale d'un installeur. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
@@ -652,7 +639,7 @@ node docs/screenshots/make.js fr
 
 ### Référence Microsoft Graph
 
-L'outil utilise le point d'accès bêta de Microsoft Graph. Pages par rapport auxquelles le code a été vérifié : [deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscript?view=graph-rest-beta), [initiateOnDemandProactiveRemediation](https://learn.microsoft.com/en-us/graph/api/intune-devices-manageddevice-initiateondemandproactiveremediation?view=graph-rest-beta), [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta).
+L'outil utilise le point d'accès bêta de Microsoft Graph. Pages par rapport auxquelles le code a été vérifié : [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta).
 
 ## Ajouter une langue
 

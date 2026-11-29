@@ -127,12 +127,6 @@ Describe 'Detection' {
         (Invoke-Removal -Mode Requirement -Config @{ names = @('IAFD Nobody Has This') }).Output | Should -Be 'absent'
     }
 
-    It 'exits 1 for a remediation when the program is present, 0 when it is absent' {
-        New-FakeSoftware -Name 'IAFD Remediation App' | Out-Null
-        (Invoke-Removal -Mode RemediationDetect -Config @{ names = @('IAFD Remediation App') }).ExitCode | Should -Be 1
-        (Invoke-Removal -Mode RemediationDetect -Config @{ names = @('IAFD Nobody Has This') }).ExitCode | Should -Be 0
-    }
-
     It 'sees 32-bit programs and per-user programs' {
         New-FakeSoftware -Name 'IAFD Wow App' -Where HKLM32 | Out-Null
         New-FakeSoftware -Name 'IAFD User App' -Where HKCU | Out-Null

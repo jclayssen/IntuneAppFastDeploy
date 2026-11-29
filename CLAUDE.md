@@ -43,7 +43,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 - **Texts**: every string shown to a person lives in `src/iafd/locales/en.json` and `fr.json`, same keys in both. `tests/test_locales.py` fails when a key is missing. Errors raised by the server carry a translation key (`error.…`), not a sentence.
 - **Documentation**: `README.md` (English) and `README.fr.md` (French) are kept in step, as detailed as possible. `SECURITY.md` is bilingual in one file. Update the screenshots when a screen changes.
-- **No tenant data in the repository.** Settings go in the `environment:` block of `docker-compose.yml`; local state goes in `./config` (a bind-mounted folder, not a Docker volume): `rollout.json`, `removals.json`, `protected.txt`. Nothing is written in the Notes field of Intune applications.
+- **No tenant data in the repository.** Settings go in the `environment:` block of `docker-compose.yml`; local state goes in `./config` (a bind-mounted folder, not a Docker volume): `rollout.json`, `removals.json`, `preferences.json` (theme per Entra account), `protected.txt`. Nothing is written in the Notes field of Intune applications.
 - **The Entra app registration decides what is optional.** Sign-in asks for `.default`, never for a permission by name, so a permission that was not granted cannot break sign-in. Each optional section names its delegated permissions in `config.FEATURE_PERMISSIONS`; the permissions a token carries are read from the answer of Entra, and a section that lacks one is shown as **Locked** with what to grant. There is no `ENABLE_*` setting any more. A new optional section adds its permissions there and its checks with `allowed(session, feature)`.
 - **Delegated access only**: the tool acts as the signed-in administrator, stores no secret, keeps tokens in memory.
 - **Scripts for the devices** target Windows PowerShell 5.1 (no `??`, `?.`, ternary, `&&`). Settings are embedded as base64-encoded JSON: nothing typed by a person is ever assembled into code. Every branch has a Pester test.
@@ -71,6 +71,6 @@ Suggested order for the next trials, each on something unimportant:
 2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer. Then changing its advanced settings from its page (**Edit** under **Advanced settings**): a PATCH of the application with only the settings that changed.
 3. The device inventory alone: are the names what the registry of the devices shows?
 4. One removal on one or two devices: how Intune handles an Uninstall assignment with a script detection rule, and whether `deviceStatuses` still answers (the interface falls back to a link to the portal).
-5. The on-demand removal and the device groups, which need more permissions.
+5. The device groups (devices picked one by one), which need more permissions.
 
 Known open point: the portal URL built for a removal rule.

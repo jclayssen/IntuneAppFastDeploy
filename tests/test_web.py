@@ -407,3 +407,27 @@ def test_a_target_already_assigned_by_the_pilot_leaves_nothing_to_apply(client):
     assert detail["stage"] == "production"
     assert detail["can_apply"] is False
     assert detail["can_promote"] is False
+
+
+def test_the_theme_is_kept_on_the_account_and_validated(client):
+    assert client.get("/api/me").json()["preferences"] == {}
+    saved = client.put("/api/me/preferences", json={"theme": "dark"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"theme": "dark"}
+    assert client.get("/api/me").json()["preferences"] == {"theme": "dark"}
+
+    refused = client.put("/api/me/preferences", json={"theme": "pink"})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "error.bad_theme"
+    assert client.get("/api/me").json()["preferences"] == {"theme": "dark"}
+
+
+def test_preferences_are_kept_per_account(tmp_path):
+    from iafd.store import PreferencesStore
+
+    store = PreferencesStore(tmp_path)
+    store.set_theme("user-a", "dark")
+    store.set_theme("user-b", "light")
+    assert PreferencesStore(tmp_path).get("user-a") == {"theme": "dark"}
+    assert PreferencesStore(tmp_path).get("user-b") == {"theme": "light"}
+    assert PreferencesStore(tmp_path).get("nobody") == {}

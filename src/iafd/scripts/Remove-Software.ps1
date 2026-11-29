@@ -8,8 +8,6 @@
     Detect             Intune Win32 detection rule: writes a line when the software is
                        present, writes nothing when it is absent. Always exits 0.
     Requirement        Intune Win32 requirement rule: writes "present" or "absent".
-    RemediationDetect  Remediation detection script: exits 1 when the software is
-                       present (a remediation is needed), 0 when it is absent.
     Uninstall          Removes the software. Exits 0 when nothing is left, 3010 when
                        a restart is needed, 1 when something could not be removed.
     Library            Defines the functions and does nothing (used by the tests).
@@ -17,7 +15,7 @@
   Only software whose display name is exactly one of the configured names is touched.
 #>
 param(
-    [ValidateSet('Detect', 'Requirement', 'RemediationDetect', 'Uninstall', 'Library')]
+    [ValidateSet('Detect', 'Requirement', 'Uninstall', 'Library')]
     [string]$Mode = '@@MODE@@'
 )
 
@@ -388,14 +386,6 @@ function Invoke-Main {
         }
         'Requirement' {
             if ($entries.Count -gt 0) { Write-Output 'present' } else { Write-Output 'absent' }
-            return 0
-        }
-        'RemediationDetect' {
-            if ($entries.Count -gt 0) {
-                Write-Output ('Found: ' + $summary)
-                return 1
-            }
-            Write-Output 'Not found'
             return 0
         }
         'Uninstall' {

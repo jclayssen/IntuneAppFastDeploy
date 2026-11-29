@@ -23,7 +23,7 @@ from .graph import Graph, GraphError
 from .jobs import Job, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
-from .store import RemovalStore, RolloutStore, StoreError
+from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -53,6 +53,7 @@ def create_app(
     auth = auth or Auth(settings)
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
+    preferences = PreferencesStore(settings.config_dir)
     jobs = JobManager(settings.work_dir)
     app = FastAPI(title="IntuneAppFastDeploy", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -195,7 +196,14 @@ def create_app(
             "login": session.login,
             # The optional sections this person can use, and what the others lack.
             "features": features(session.permissions),
+            # Kept on the account, so the choice follows the person to another browser.
+            "preferences": preferences.get(session.user_id),
         }
+
+    @app.put("/api/me/preferences")
+    def save_preferences(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
+        session = current(request)
+        return preferences.set_theme(session.user_id, body.get("theme"))
 
     @app.get("/api/apps")
     def list_apps(request: Request) -> dict:
@@ -544,28 +552,6 @@ def create_app(
         jobs.run(job, work, final_state="done", busy_state="running")
         return job.public()
 
-    @app.post("/api/removals/ondemand")
-    def removals_on_demand(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Remove software from one device now (Intune remediation, run on demand)."""
-        session = allowed(inventory_session(request), "remediations")
-        raw = body.get("config") or {}
-        config = publish.check_removal(raw, settings.config_dir)
-        if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
-            raise RemovalError("error.removal_confirm")
-        graph = make_graph(session)
-        try:
-            rule = publish.remove_on_device(
-                graph,
-                removals,
-                raw,
-                identifier(str(body.get("device_id", ""))),
-                session.login,
-                settings.config_dir,
-            )
-        finally:
-            graph.close()
-        return {"rule": rule}
-
     @app.get("/api/removals/{rule_id}")
     def removals_detail(request: Request, rule_id: str) -> dict:
         session = inventory_session(request)
@@ -574,8 +560,8 @@ def create_app(
         graph = make_graph(session)
         try:
             if on_demand:
-                states = graph.health_script_states(rule["script_id"])
-                results = {"available": True, **removal.run_rows(states, rule.get("devices", []))}
+                # Left by an older version: its results are no longer read.
+                results = {"available": False, "detail": ""}
             else:
                 statuses = graph.device_statuses(rule["app_id"])
                 results = {"available": True, **removal.status_rows(statuses)}

@@ -129,23 +129,24 @@ This tells Microsoft that the tool exists in *your* tenant. It takes about five 
 6. On the **Overview** page, copy the two values you will need in step 2:
    - **Application (client) ID** → `CLIENT_ID`
    - **Directory (tenant) ID** → `TENANT_ID`
-7. Go to **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, search for `DeviceManagementApps.ReadWrite.All`, tick it and click **Add permissions**.
-8. Click **Grant admin consent for \<your organization\>** and confirm. The status column must show a green tick.
+7. Go to **API permissions → Add a permission → Microsoft Graph → Delegated permissions**. Add `DeviceManagementApps.ReadWrite.All` (required), plus the optional permissions of the table below for the sections you want, then click **Add permissions**.
+8. Click **Grant admin consent for \<your organization\>** and confirm. The status column must show a green tick on every line.
 
 No client secret is needed: the registration is a *public client* and each person signs in with their own account.
 
 **Optional sections: the app registration decides.** The tool has optional sections. None has a setting on the server: a section opens when its delegated permissions are granted on this app registration, and is shown as **Locked** otherwise, with the missing permissions and how to grant them. Sign-in never asks for a permission by name, so a permission you did not grant cannot make sign-in fail.
 
-| Section | Delegated permissions (Microsoft Graph) |
-|---|---|
-| Search groups by name | `GroupMember.Read.All` |
-| [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices) and [replacing an older version](#replacing-an-older-version) | `DeviceManagementManagedDevices.Read.All` |
-| [Removal on one device, on demand](#on-one-device-on-demand) | the inventory, plus `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All` |
-| [Devices picked one by one](#picking-devices-one-by-one) | the inventory, plus `Group.ReadWrite.All` and `Device.Read.All` |
+**Every permission the tool can use**, all *Delegated* permissions of *Microsoft Graph*. The tool acts as the signed-in person: a permission never lets it do more than that person can do in the Intune or Entra portal.
+
+| Permission | Needed | What it opens | What the tool does with it |
+|---|---|---|---|
+| `DeviceManagementApps.ReadWrite.All` | **Required** | The tool itself: the list of applications, publishing, updates, pilot and production groups, removals | Reads, creates, updates, assigns and deletes Win32 applications and uploads their content. A removal is also an Intune application. |
+| `GroupMember.Read.All` | Optional | Search groups by name, when choosing pilot, production or removal targets | Reads the names of the groups. Read-only. Without it, a group is chosen by pasting its Object ID. |
+| `DeviceManagementManagedDevices.Read.All` | Optional | [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices), [replacing an older version](#replacing-an-older-version) | Reads the managed devices and the software Intune found on them. Read-only. |
+| `Group.ReadWrite.All` | Optional, with the inventory | [Devices picked one by one](#picking-devices-one-by-one) for a removal | Creates one security group per removal rule, adds the ticked devices to it, deletes it when the rule ends. It allows changing **any** group of the tenant: grant it only if you need this. Without it, a removal aims at existing groups. |
+| `Device.Read.All` | Optional, with `Group.ReadWrite.All` | Devices picked one by one | Finds the Microsoft Entra object of a device, which is what a group holds. Read-only. |
 
 To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
-
-`GroupMember.Read.All` is read-only (groups and their members) and the tool only uses it for the search of groups.
 
 Two things follow from the app registration deciding. The first admin consent covers every permission listed on the registration at once. And a registration that already grants some of these permissions for another purpose opens the matching sections: give this tool an app registration of its own, with only the permissions you want it to use.
 
@@ -190,7 +191,7 @@ One file is enough: `docker-compose.yml`. There is nothing to clone or build.
 
 5. Open <http://localhost:8080> and click **Sign in with Microsoft**.
 
-The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
+The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
 
 After changing a setting in `docker-compose.yml`, run `docker compose up -d` again. To stop the tool:
 
@@ -394,27 +395,13 @@ A device only acts when it next checks in with Intune, and the inventory is refr
 
 On a device, the script writes `IAFD-Remove-<program>.log` in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), which the portal's *Collect diagnostics* action retrieves.
 
-### On one device, on demand
-
-For an isolated case you can remove a program from a single device without creating a rule for a group. Open the device in **Device inventory → By device** and click **Remove here** next to the program.
-
-This uses another Intune mechanism, a *remediation* run on demand: the tool creates a remediation script that is never assigned, and asks Intune to run it on that device only. The device runs it at its next check-in, and the rule page then shows what the device answered. The same settings started on another device reuse the same script. Ending the rule deletes the script.
-
-It is a part of its own because it needs more:
-
-1. In the Intune portal, **Devices → Scripts and remediations**: remediations must have been enabled once, which includes confirming the Windows licence (Windows Enterprise E3 or E5, included in Microsoft 365 E3, E5 and F3). Devices must be Microsoft Entra joined or hybrid joined.
-2. In the Entra app registration, add the delegated permissions `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All`, then **Grant admin consent** again.
-3. Sign out of the tool and sign in again. Until these permissions are granted, **Remove from one device** is shown as locked on the page of a device.
-
-The second permission lets the signed-in administrator start privileged actions on devices. Do not grant these permissions if you only need removals by group.
-
 ### Picking devices one by one
 
 A removal by group can also be aimed at devices you tick, when it is created or later. On the page of a rule, **Devices picked one by one** lists the devices that have the software according to the inventory; tick some and click **Remove from the ticked devices**.
 
 Intune only targets groups, so the tool creates one security group per rule in Microsoft Entra ID, named *IntuneAppFastDeploy removal - \<program\>*, adds the ticked devices to it and assigns the removal to it. The group is deleted when the rule ends. Intune can take up to an hour to take a new member into account.
 
-It is a part of its own because of what it needs: in the Entra app registration, add the delegated permissions `Group.ReadWrite.All` and `Device.Read.All`, grant admin consent again, then sign out of the tool and sign in again. `Group.ReadWrite.All` lets the signed-in administrator change any group of the tenant: do not grant it if targeting existing groups is enough, or use [removal on one device](#on-one-device-on-demand) for isolated cases.
+It is a part of its own because of what it needs: in the Entra app registration, add the delegated permissions `Group.ReadWrite.All` and `Device.Read.All`, grant admin consent again, then sign out of the tool and sign in again. `Group.ReadWrite.All` lets the signed-in administrator change any group of the tenant: do not grant it if targeting existing groups is enough.
 
 ### Guardrails
 
@@ -537,7 +524,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `CLIENT_ID` | — | Application (client) ID. Required. |
 | `PUBLIC_URL` | `http://localhost:8080` | Address typed in the browser. The redirect URI is `PUBLIC_URL` + `/auth/callback`. |
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
-| *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. |
+| *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration. |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
@@ -650,7 +637,7 @@ node docs/screenshots/make.js fr
 
 ### Microsoft Graph reference
 
-The tool uses the beta endpoint of Microsoft Graph. Pages the code was checked against: [deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscript?view=graph-rest-beta), [initiateOnDemandProactiveRemediation](https://learn.microsoft.com/en-us/graph/api/intune-devices-manageddevice-initiateondemandproactiveremediation?view=graph-rest-beta), [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta).
+The tool uses the beta endpoint of Microsoft Graph. Pages the code was checked against: [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta).
 
 ## Adding a language
 
