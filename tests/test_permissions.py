@@ -12,6 +12,8 @@ from .demo import build
 
 BASE = "DeviceManagementApps.ReadWrite.All"
 INVENTORY = "DeviceManagementManagedDevices.Read.All"
+SCRIPTS = "DeviceManagementScripts.Read.All"
+SCRIPTS_WRITE = "DeviceManagementScripts.ReadWrite.All"
 
 
 def test_nothing_optional_is_asked_for_by_name():
@@ -37,6 +39,9 @@ def test_each_section_names_the_permissions_it_needs():
             "available": False,
             "missing": [INVENTORY, "Group.ReadWrite.All", "Device.Read.All"],
         },
+        "scripts": {"available": False, "missing": [SCRIPTS]},
+        # Writing scripts needs reading them too.
+        "scripts_write": {"available": False, "missing": [SCRIPTS, SCRIPTS_WRITE]},
     }
 
 
@@ -106,9 +111,9 @@ def test_a_locked_section_answers_with_the_permission_it_lacks(method, path, mis
 
 
 def test_the_removal_on_one_device_is_gone_and_asks_for_no_permission():
+    """Starting a script on one device needs a privileged permission: it stays out."""
     assert "remediations" not in config.FEATURE_PERMISSIONS
     granted = {p.casefold() for perms in config.FEATURE_PERMISSIONS.values() for p in perms}
-    assert "devicemanagementscripts.readwrite.all" not in granted
     assert "devicemanagementmanageddevices.privilegedoperations.all" not in granted
     with client_with() as client:
         assert client.post("/api/removals/ondemand", json={}).status_code in (404, 405)
@@ -154,6 +159,39 @@ def test_every_route_of_a_locked_section_is_refused_including_the_ones_added_lat
     routes = refused_everywhere([BASE], ("/api/inventory", "/api/removals"), INVENTORY)
     assert len(routes) >= 14
     refused_everywhere([BASE], ("/api/groups",), "GroupMember.Read.All")
+    app = build(permissions=[BASE])
+    routes = routes_of(app, "/api/scripts")
+    assert len(routes) >= 10
+    with TestClient(app) as client:
+        client.headers["X-IAFD"] = "1"
+        for method, path in routes:
+            answer = client.request(method, path, json={} if method != "GET" else None)
+            assert answer.status_code == 403, (method, path)
+            # Reading is enough to look; changing needs both permissions.
+            detail = answer.json()["error"]["detail"]
+            assert detail in (SCRIPTS, f"{SCRIPTS}, {SCRIPTS_WRITE}"), (method, path)
+        assert not app.state.intune.calls, "nothing is asked of Intune"
+
+
+def test_the_scripts_can_be_read_without_being_changed():
+    app = build(permissions=[BASE, SCRIPTS])
+    writes = [route for route in routes_of(app, "/api/scripts") if route[0] != "GET"]
+    writes = [route for route in writes if not route[1].startswith("/api/scripts/templates")]
+    assert len(writes) == 4  # create, change, assign, delete
+    with TestClient(app) as client:
+        client.headers["X-IAFD"] = "1"
+        assert client.get("/api/scripts").status_code == 200
+        calls = len(app.state.intune.calls)
+        for method, path in writes:
+            answer = client.request(method, path, json={})
+            assert answer.status_code == 403, (method, path)
+            assert answer.json()["error"]["detail"] == SCRIPTS_WRITE
+        assert len(app.state.intune.calls) == calls, "nothing is asked of Intune"
+
+
+def test_the_read_write_scripts_permission_opens_both_sections():
+    features = config.features([BASE, SCRIPTS_WRITE])
+    assert features["scripts"]["available"] and features["scripts_write"]["available"]
 
 
 def test_the_routes_of_the_devices_picked_one_by_one_need_their_own_permissions():

@@ -13,7 +13,16 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, appmodel, intunewin, inventory, protected, publish, removal
+from . import (
+    __version__,
+    appmodel,
+    intunewin,
+    inventory,
+    protected,
+    publish,
+    removal,
+    scriptsweb,
+)
 from .accesslog import log_config
 from .analyze import analyze
 from .appmodel import FormError
@@ -532,6 +541,10 @@ def create_app(
                 {**app, "protected": protected.is_protected(app["name"], extra)} for app in apps
             ],
         }
+
+    # ------------------------------------------------------------------ scripts
+
+    scriptsweb.register(app, current, allowed, identifier, make_graph)
 
     # ------------------------------------------------------------------ removals
 

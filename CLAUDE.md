@@ -35,6 +35,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py` | Removal settings, script rendering, protected software |
 | `src/iafd/scripts/*.ps1` | Scripts run on the devices by Intune |
+| `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `static/scripts.js`, `scripts/detections/*.ps1` | Scripts tab: detection / remediation scripts (deviceHealthScripts), their outputs in columns, ready-made models |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py`, `config.py` | Sign-in, HTTP API, background jobs, local JSON stores, settings |
 | `src/iafd/static/`, `src/iafd/locales/` | Single-page interface (vanilla JS, no build step) and its texts |
 | `tests/demo.py`, `tests/fake_intune.py` | Demo server and the fake tenant used by tests and screenshots |
@@ -72,5 +73,6 @@ Suggested order for the next trials, each on something unimportant:
 3. The device inventory alone: are the names what the registry of the devices shows?
 4. One removal on one or two devices: how Intune handles an Uninstall assignment with a script detection rule, and whether `deviceStatuses` still answers (the interface falls back to a link to the portal).
 5. The device groups (devices picked one by one), which need more permissions.
+6. The Scripts tab: the exact permissions (`DeviceManagementScripts.*`), whether `$expand=managedDevice` on `deviceRunStates` answers with that permission alone, the format Intune accepts for the run schedules (time, date), the real length of the outputs, then creating one detection from a model on a test group.
 
 Known open point: the portal URL built for a removal rule.

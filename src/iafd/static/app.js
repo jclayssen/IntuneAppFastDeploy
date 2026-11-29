@@ -1,22 +1,25 @@
 // IntuneAppFastDeploy - single page interface, no build step, no dependency.
 // All texts come from /locales/<language>.json: adding a language = adding a file.
+// The Scripts section lives in scripts.js and uses the helpers exported here.
+
+import { showScript, showScripts } from "./scripts.js";
 
 const main = document.getElementById("main");
-let config = {};
+export let config = {};
 let section = "apps";
 let strings = {};
 let fallback = {};
 
 // ---------------------------------------------------------------- helpers
 
-function t(key, vars = {}) {
+export function t(key, vars = {}) {
   let text = strings[key] ?? fallback[key] ?? key;
   // A function as replacement: "$&" or "$1" in a device or app name stays as typed.
   for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, () => String(value));
   return text;
 }
 
-function h(tag, attrs = {}, ...children) {
+export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === false || value == null) continue;
@@ -37,7 +40,7 @@ const APP_NAME = "IntuneAppFastDeploy";
 // not when the same screen is drawn again (a progress screen is redrawn every second).
 let shownTitle = null;
 
-function show(...nodes) {
+export function show(...nodes) {
   main.replaceChildren(...nodes.flat().filter(Boolean));
   window.scrollTo(0, 0);
   const heading = main.querySelector("h1");
@@ -55,7 +58,7 @@ function show(...nodes) {
 // Each screen that can be found again has an address ("#/apps/<id>"), so that the Back
 // button of the browser, a reload and a bookmark all work. Forms in progress share
 // "#/work": they cannot be rebuilt from an address, going back to one opens the list.
-const WORK = "#/work";
+export const WORK = "#/work";
 // Same shape as the server accepts (inventory.safe_id), minus "." and ".." which a URL would resolve.
 const SAFE_ID = /^(?!\.+$)[A-Za-z0-9_.-]{1,128}$/;
 let replaceRoute = false;
@@ -65,7 +68,7 @@ let screenNumber = 0;
 // Whether someone is signed in: the sections a person may open come with their profile.
 let signedIn = false;
 
-function setRoute(hash) {
+export function setRoute(hash) {
   screenNumber += 1;
   if (location.hash === hash) return;
   // A form that is left cannot be reopened: its entry is replaced, so that Back skips it.
@@ -93,6 +96,11 @@ function openRoute() {
       return showInventory(first === "devices" ? "devices" : "software");
     }
     if (area === "removals") return SAFE_ID.test(first) ? showRemoval(first) : showRemovals();
+    if (area === "scripts") {
+      if (first === "detections" || first === "remediations" || !first) return showScripts(first || "detections");
+      if (SAFE_ID.test(first)) return showScript(first);
+      return showScripts("detections");
+    }
     return showApps();
   } finally {
     replaceRoute = false;
@@ -113,11 +121,11 @@ function errorText(error) {
   return detail ? `${t(code)} — ${detail}` : t(code);
 }
 
-function errorBox(error) {
+export function errorBox(error) {
   return h("div", { class: "notice error", role: "alert" }, errorText(error));
 }
 
-async function api(method, url, body) {
+export async function api(method, url, body) {
   const options = { method, headers: { "X-IAFD": "1" } };
   if (body instanceof FormData) options.body = body;
   else if (body !== undefined) {
@@ -158,18 +166,18 @@ function bytes(value) {
   return `${value.toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 
-function field(label, control, hint) {
+export function field(label, control, hint) {
   return [
     h("label", { class: "field" }, h("span", {}, label), control),
     hint ? h("p", { class: "hint" }, hint) : null,
   ];
 }
 
-function input(value, attrs = {}) {
+export function input(value, attrs = {}) {
   return h("input", { type: "text", value: value ?? "", spellcheck: false, ...attrs });
 }
 
-function select(options, value, attrs = {}) {
+export function select(options, value, attrs = {}) {
   const node = h(
     "select",
     attrs,
@@ -179,11 +187,11 @@ function select(options, value, attrs = {}) {
   return node;
 }
 
-function button(label, onclick, cls = "") {
+export function button(label, onclick, cls = "") {
   return h("button", { type: "button", class: cls, onclick }, label);
 }
 
-async function busy(node, action) {
+export async function busy(node, action) {
   if (node) {
     node.disabled = true;
     node.setAttribute("aria-busy", "true");
@@ -337,7 +345,7 @@ function namedCell(name, publisher, open) {
 
 // The sections of the tool. One whose permissions the Entra app registration does not
 // grant stays in place, marked as locked: opening it says why.
-function drawNav(current) {
+export function drawNav(current) {
   if (current) section = current;
   // Each section has its own accent color (style.css).
   document.documentElement.dataset.section = section;
@@ -353,6 +361,7 @@ function drawNav(current) {
     tab("apps", t("nav.apps"), showApps),
     tab("inventory", t("nav.inventory"), () => showInventory("software"), locked),
     tab("removals", t("nav.removals"), showRemovals, locked),
+    tab("scripts", t("nav.scripts"), () => showScripts("detections"), !config.scripts),
   );
 }
 
@@ -363,10 +372,13 @@ const LOCKED_ABOUT = {
   group_picker: "groups.search_teaser",
   device_inventory: "locked.about_device_inventory",
   device_groups: "locked.about_device_groups",
+  scripts: "locked.about_scripts",
+  scripts_write: "locked.about_scripts_write",
 };
 const LOCKED_TITLES = {
   group_picker: "groups.setup_show",
   device_groups: "locked.title_device_groups",
+  scripts_write: "locked.title_scripts_write",
 };
 
 // Why a section cannot be used and what to grant in Entra: the app registration decides,
@@ -390,16 +402,23 @@ function hasFeature(feature) {
   return !!config[feature];
 }
 
-function lockedNote(feature) {
+export function lockedNote(feature) {
   return h("details", { class: "ge-more ge-off" }, h("summary", {}, t(LOCKED_TITLES[feature]), " ", h("span", { class: "badge" }, t("nav.locked"))), lockedGuide(feature));
 }
 
 // A whole section that is locked: its tab opens this instead.
-function showLocked(feature, tab) {
-  setRoute(tab === "removals" ? "#/removals" : "#/inventory/software");
+const LOCKED_TABS = {
+  inventory: ["#/inventory/software", "nav.inventory"],
+  removals: ["#/removals", "nav.removals"],
+  scripts: ["#/scripts/detections", "nav.scripts"],
+};
+
+export function showLocked(feature, tab) {
+  const [route, title] = LOCKED_TABS[tab] || LOCKED_TABS.inventory;
+  setRoute(route);
   drawNav(tab);
   show(
-    h("div", { class: "head" }, h("h1", {}, t(tab === "removals" ? "nav.removals" : "nav.inventory"), " ", h("span", { class: "badge" }, t("nav.locked")))),
+    h("div", { class: "head" }, h("h1", {}, t(title), " ", h("span", { class: "badge" }, t("nav.locked")))),
     h("div", { class: "panel" }, lockedGuide(feature)),
   );
 }
@@ -480,7 +499,7 @@ function rich(text) {
 }
 
 // Short explanations, one per line; what is absent is skipped.
-function notes(...texts) {
+export function notes(...texts) {
   return h("ul", { class: "ge-notes" }, texts.filter(Boolean).map((text) => h("li", {}, rich(text))));
 }
 
@@ -589,7 +608,7 @@ function groupSearch(uid, add, isChosen) {
   return { node, refresh };
 }
 
-function stageEditor(title, hint, stage, options = {}) {
+export function stageEditor(title, hint, stage, options = {}) {
   const uid = `ge-${++groupEditors}`;
   const state = { intent: stage?.intent || "required", targets: [...(stage?.targets || [])] };
   const chips = h("div", { class: "chips", role: "group", tabIndex: -1, "aria-labelledby": `${uid}-chosen` });
@@ -908,7 +927,7 @@ function advancedSection(appId, advanced) {
 
 // A question asked inside the page, in the language of the interface, in place of the
 // browser's own dialog (whose buttons follow the browser's language, not ours).
-function confirmInline(host, content, confirmLabel, run) {
+export function confirmInline(host, content, confirmLabel, run) {
   const cancel = button(t("action.cancel"), () => host.replaceChildren(), "ghost");
   const ok = button(confirmLabel, async (event) => {
     host.replaceChildren();
@@ -1447,7 +1466,7 @@ function showDone(job) {
 
 // ---------------------------------------------------------------- device inventory
 
-function when(value) {
+export function when(value) {
   if (!value) return "—";
   const date = typeof value === "number" ? new Date(value * 1000) : new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(document.documentElement.lang, { dateStyle: "short", timeStyle: "short" });
@@ -1475,7 +1494,7 @@ function table(headers, rows) {
   );
 }
 
-function pager(result, go) {
+export function pager(result, go) {
   if (result.pages <= 1) return null;
   return h(
     "div",

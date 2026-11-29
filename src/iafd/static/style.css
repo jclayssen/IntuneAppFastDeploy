@@ -794,3 +794,93 @@ button.ge-result:active { background: var(--line); }
   .ge-more[open] > summary::before { content: "\25BE"; }
   .ge .chip button { min-width: 44px; min-height: 44px; }
 }
+
+/* ================================================================ scripts
+   Detection and remediation scripts: what each device wrote, whole. */
+:root[data-section="scripts"] {
+  --accent: #6a3fb5;
+  --accent-hover: #55318f;
+  --accent-soft: #efe8fa;
+}
+:root[data-theme="dark"][data-section="scripts"] {
+  --accent: #b9a0f2;
+  --accent-hover: #cdbaf6;
+  --accent-soft: #2a2145;
+  --accent-text: #140b26;
+}
+.sc-intro { margin: -8px 0 16px; max-width: 80ch; }
+.sc-tab-count { margin-left: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sc-desc { font-size: 13px; margin-top: 2px; max-width: 60ch; }
+.sc-summary { display: grid; gap: 6px; min-width: 180px; }
+.sc-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--hover); }
+.sc-seg { min-width: 3px; }
+.sc-seg.sc-ok { background: var(--ok-mark); }
+.sc-seg.sc-fixed { background: var(--info); }
+.sc-seg.sc-issue { background: var(--pilot-mark); }
+.sc-seg.sc-error { background: var(--danger); }
+.sc-seg.sc-pending { background: var(--idle); }
+.sc-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+.sc-count::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: currentColor; vertical-align: 0; }
+.sc-count.sc-ok::before { background: var(--ok-mark); }
+.sc-count.sc-fixed::before { background: var(--info); }
+.sc-count.sc-issue::before { background: var(--pilot-mark); }
+.sc-count.sc-error::before { background: var(--danger); }
+.sc-count.sc-pending::before { background: var(--idle); }
+.sc-facts p { margin-top: 0; }
+.sc-dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; margin: 0; align-items: center; }
+.sc-dl dt { color: var(--muted); font-size: 13px; }
+.sc-dl dd { margin: 0; }
+.sc-parts { margin: 4px 0 12px; }
+.sc-parts .tabs { padding: 4px; border-radius: var(--radius); background: var(--hover); border: 1px solid var(--line); }
+.sc-sort { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+.sc-sort.active { color: var(--accent); font-weight: 600; }
+/* Values are shown whole: they wrap instead of being cut. */
+td.sc-value { white-space: pre-wrap; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+td.sc-text { min-width: 20ch; max-width: 70ch; }
+td.sc-nowrap { white-space: nowrap; }
+tr.sc-detail > td { background: var(--sunken); padding: 16px; }
+tr.sc-detail:hover { background: transparent; }
+.sc-outputs { display: grid; gap: 12px; }
+.sc-output .row { margin-bottom: 6px; }
+.sc-pre {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 480px;
+  overflow: auto;
+}
+.sc-code { margin-bottom: 16px; }
+.sc-area { margin-bottom: 16px; }
+.sc-editor { width: 100%; min-height: 240px; font-family: var(--font-mono); font-size: 13px; tab-size: 4; }
+.sc-schedule { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: flex-end; margin-top: 12px; }
+.sc-schedule .check { align-self: center; }
+input[type="number"], input[type="time"], input[type="date"] {
+  min-height: var(--control);
+  padding: 6px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+.sc-small { width: 160px; }
+@media (max-width: 720px) {
+  .sc-dl { grid-template-columns: 1fr; gap: 2px; }
+  .sc-dl dd { margin-bottom: 8px; }
+}
+td.sc-error { color: var(--danger); }
+.sc-sub { font-size: 12px; margin-top: 4px; }
+.sc-badges { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+/* Four sections, the theme, the language and sign-out: tighter before the header wraps. */
+@media (max-width: 1250px) {
+  .topbar { gap: 8px; }
+  .topbar .tabs { gap: 2px; }
+  .topbar button.tab { padding: 4px 8px; }
+  .brand { margin-right: 4px; }
+}
