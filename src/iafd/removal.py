@@ -11,6 +11,7 @@ import base64
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 TEMPLATE = Path(__file__).parent / "scripts" / "Remove-Software.ps1"
@@ -33,6 +34,16 @@ def slug(text: str) -> str:
     return cleaned[:40] or "software"
 
 
+def plain_name(name: str) -> bool:
+    """A name made of visible characters and ordinary spaces only.
+
+    Invisible characters (soft hyphen, zero-width space, direction marks) can make
+    two names compare as different in Python and as equal in Windows PowerShell,
+    whose comparison depends on the culture: a protected program could slip through.
+    """
+    return all(char == " " or unicodedata.category(char)[0] not in "CZ" for char in name)
+
+
 def clean_config(raw: dict) -> dict:
     """Validate what the UI sends and return exactly what the script needs."""
     names: list[str] = []
@@ -42,7 +53,7 @@ def clean_config(raw: dict) -> dict:
             names.append(name)
     if not names:
         raise RemovalError("error.removal_no_name")
-    if len(names) > MAX_NAMES or any(len(name) > 300 or "\x00" in name for name in names):
+    if len(names) > MAX_NAMES or any(len(name) > 300 or not plain_name(name) for name in names):
         raise RemovalError("error.removal_bad_name")
 
     kind = raw.get("kind") or "auto"

@@ -38,13 +38,14 @@ def analyze(result: DownloadResult) -> Analysis:
     )
     if kind == "msi":
         properties = msi.read_properties(path)
-        product_code = properties.get("ProductCode", "")
+        product_code = msi.product_code(properties.get("ProductCode", ""))
         analysis.product_name = properties.get("ProductName", "")
         analysis.publisher = properties.get("Manufacturer", "")
         analysis.version = properties.get("ProductVersion", "")
         analysis.architecture = msi.architecture_from_template(properties.get("_Template", ""))
         analysis.install_command = f'msiexec /i "{result.file_name}" /qn /norestart'
-        analysis.uninstall_command = f'msiexec /x "{product_code}" /qn /norestart'
+        if product_code:
+            analysis.uninstall_command = f'msiexec /x "{product_code}" /qn /norestart'
         analysis.installer_label = "Windows Installer (MSI)"
         analysis.msi = {
             "product_code": product_code,

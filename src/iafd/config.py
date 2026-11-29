@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .download import parse_networks
+
 # Delegated Microsoft Graph permissions. The Entra app registration decides what the
 # tool may do: sign-in asks for what was granted there, and never for a permission by
 # name. A section whose permissions are not granted is shown as locked, with the reason.
@@ -60,6 +62,8 @@ class Settings:
     allowed_users: list[str] = field(default_factory=list)
     session_hours: int = 12
     keep_versions: int = 2
+    # Private networks a download link may reach anyway (a software share), as CIDR.
+    download_allowed_networks: tuple[str, ...] = ()
     authority_host: str = "https://login.microsoftonline.com"
     graph_url: str = "https://graph.microsoft.com/beta"
 
@@ -79,6 +83,9 @@ class Settings:
                 user.strip().lower() for user in env("ALLOWED_USERS", "").split(",") if user.strip()
             ],
             session_hours=int(env("SESSION_HOURS", "12")),
+            download_allowed_networks=tuple(
+                str(network) for network in parse_networks(env("DOWNLOAD_ALLOWED_NETWORKS", ""))
+            ),
             authority_host=env("AUTHORITY_HOST", "https://login.microsoftonline.com").rstrip("/"),
             graph_url=env("GRAPH_URL", "https://graph.microsoft.com/beta").rstrip("/"),
         )
