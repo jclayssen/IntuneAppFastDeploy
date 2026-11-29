@@ -9,7 +9,7 @@ requires-python = ">=3.12"
 # regenerated automatically (Renovate). Nothing here needs manual edits.
 dependencies = [
     "cryptography>=44",
-    "fastapi>=0.115",
+    "fastapi>=0.165",
     "httpx>=0.28",
     "msal>=1.31",
     "olefile>=0.47",
