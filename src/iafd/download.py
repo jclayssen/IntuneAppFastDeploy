@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,8 @@ USER_AGENT = "Mozilla/5.0 (compatible; IntuneAppFastDeploy)"
 CHUNK = 1024 * 1024
 MSI_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 EXE_MAGIC = b"MZ"
+# A server that sends a byte now and then would hold a job and its disk forever.
+DEADLINE_SECONDS = 4 * 3600
 
 
 class DownloadError(Exception):
@@ -179,6 +182,7 @@ def download(
     digest = hashlib.sha256()
     size = 0
     kind: str | None = None
+    deadline = time.monotonic() + DEADLINE_SECONDS
     try:
         with (
             httpx.Client(
@@ -209,6 +213,8 @@ def download(
                     size += len(chunk)
                     if size > max_bytes:
                         raise DownloadError("error.too_large")
+                    if time.monotonic() > deadline:
+                        raise DownloadError("error.download_slow")
                     digest.update(chunk)
                     out.write(chunk)
                     if progress:

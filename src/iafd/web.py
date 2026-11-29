@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -20,7 +19,7 @@ from .auth import COOKIE, Auth, AuthError, Session
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
-from .jobs import Job, JobManager, describe_error
+from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
 from .store import RemovalStore, RolloutStore, StoreError
@@ -106,6 +105,8 @@ def create_app(
         status = 400
         if error["code"] == "error.session_expired":
             status = 401
+        elif isinstance(exc, JobLimitError):
+            status = 429 if error["code"] == "error.too_many_jobs" else 507
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
         return JSONResponse({"error": error}, status_code=status)
@@ -118,6 +119,7 @@ def create_app(
         GraphError,
         MsiError,
         RemovalError,
+        JobLimitError,
     ):
         app.add_exception_handler(known, known_error)
 
@@ -128,7 +130,8 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
+            "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'none'"
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -816,9 +819,15 @@ def create_app(
 
         def save(job: Job) -> None:
             temp = job.work_dir / "upload.part"
+            written = 0
             with temp.open("wb") as out:
-                shutil.copyfileobj(file.file, out, 1024 * 1024)
-            if temp.stat().st_size > limit:
+                while chunk := file.file.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > limit:
+                        break
+                    out.write(chunk)
+            if written > limit:
+                temp.unlink(missing_ok=True)
                 raise DownloadError("error.too_large")
 
         def fetch(job: Job):
@@ -911,6 +920,9 @@ def create_app(
         if mode != "inplace":
             publish.check_rollout(form, new_app=mode == "new")
         replacement(form)
+        # Two clicks, or a request sent again by a proxy, must not publish twice.
+        if not jobs.claim(job, "ready", "publishing"):
+            raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
 
         def work(job: Job) -> None:
             job.set_step("step.package")

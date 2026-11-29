@@ -41,7 +41,9 @@ def test_unauthenticated_requests_are_refused(tmp_path):
             anonymous.post("/api/analyze", json={"url": "https://x.test/a.exe"}).status_code == 401
         )
         assert anonymous.get("/").status_code == 200
-        assert "frame-ancestors" in anonymous.get("/").headers["content-security-policy"]
+        policy = anonymous.get("/").headers["content-security-policy"]
+        for part in ("frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'"):
+            assert part in policy
 
 
 def test_writes_need_the_anti_csrf_header(client):

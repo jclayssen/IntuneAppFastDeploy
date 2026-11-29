@@ -11,7 +11,8 @@ let fallback = {};
 
 function t(key, vars = {}) {
   let text = strings[key] ?? fallback[key] ?? key;
-  for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, value);
+  // A function as replacement: "$&" or "$1" in a device or app name stays as typed.
+  for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, () => String(value));
   return text;
 }
 
