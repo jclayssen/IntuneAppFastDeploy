@@ -11,6 +11,7 @@ comments. The built-in entries cannot be switched off.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 BUILT_IN = [
@@ -71,7 +72,8 @@ def load_extra(config_dir: Path) -> list[re.Pattern]:
 
 
 def is_protected(name: str, extra: list[re.Pattern] | None = None) -> bool:
-    name = name.strip()
+    # Full-width letters and other compatibility forms are read as the plain name.
+    name = unicodedata.normalize("NFKC", name).strip()
     return any(pattern.search(name) for pattern in [*_BUILT_IN, *(extra or [])])
 
 

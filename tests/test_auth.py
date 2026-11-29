@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from iafd.auth import Auth, AuthError
@@ -195,3 +197,66 @@ def test_signing_out_takes_the_kept_token_away():
     # A job that still holds the session gets nothing: the account is gone from MSAL too.
     with pytest.raises(AuthError, match="error.session_expired"):
         auth.token(session)
+
+
+def test_an_expired_session_leaves_no_refresh_token_behind(monkeypatch):
+    """MSAL keeps the refresh token of an account until it is removed: a session that
+    simply runs out must not leave it in memory until the next restart."""
+    auth = make(session_hours=1)
+    auth.begin_login()
+    session = auth.finish_login({"state": "s1", "code": "good"})
+    now = time.time()
+    monkeypatch.setattr("iafd.auth.time.time", lambda: now + 7200)
+    assert auth.session(session.id) is None
+    assert auth._client.accounts == []
+    assert session.access_token == ""
+
+
+def test_expired_sessions_are_swept_even_if_never_used_again(monkeypatch):
+    auth = make(session_hours=1)
+    auth.begin_login()
+    old = auth.finish_login({"state": "s1", "code": "good"})
+    now = time.time()
+    monkeypatch.setattr("iafd.auth.time.time", lambda: now + 7200)
+    auth.session("someone-else")
+    assert old.id not in auth._sessions
+    assert auth._client.accounts == []
+
+
+def test_a_refused_renewal_forgets_the_account():
+    auth = make()
+    auth.begin_login()
+    session = auth.finish_login({"state": "s1", "code": "good"})
+    session.token_expires = 0
+    auth._client.silent = {"error": "invalid_grant"}
+    with pytest.raises(AuthError, match="error.session_expired"):
+        auth.token(session)
+    assert auth._client.accounts == []
+
+
+def test_a_sign_in_without_an_object_id_is_refused():
+    auth = make()
+    original = auth._client.acquire_token_by_auth_code_flow
+
+    def no_oid(flow, query):
+        answer = original(flow, query)
+        answer["id_token_claims"].pop("oid")
+        return answer
+
+    auth._client.acquire_token_by_auth_code_flow = no_oid
+    auth.begin_login()
+    with pytest.raises(AuthError, match="error.login_failed"):
+        auth.finish_login({"state": "s1", "code": "good"})
+
+
+def test_signing_out_of_one_browser_keeps_the_other_session_working():
+    auth = make()
+    auth.begin_login()
+    first = auth.finish_login({"state": "s1", "code": "good"})
+    auth.begin_login()
+    second = auth.finish_login({"state": "s1", "code": "good"})
+    auth.logout(first.id)
+    second.token_expires = 0
+    assert auth.token(second) == "token-1"
+    auth.logout(second.id)
+    assert auth._client.accounts == []

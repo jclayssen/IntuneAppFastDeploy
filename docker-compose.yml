@@ -35,7 +35,13 @@ services:
       # autorisation est accordée sur l'inscription d'application Entra (README).
       # ALLOWED_USERS: "first@example.com,second@example.com"
       # MAX_DOWNLOAD_MB: "8192"
+      # Private networks a download link may reach (software share), CIDR, comma-separated.
+      # Réseaux privés autorisés pour les liens de téléchargement (partage de logiciels).
+      # DOWNLOAD_ALLOWED_NETWORKS: "10.0.5.0/24"
       # SESSION_HOURS: "12"
+      # Proxy addresses whose X-Forwarded-* headers are believed (access log only).
+      # Adresses du proxy dont les en-têtes X-Forwarded-* sont crus (journal seulement).
+      # FORWARDED_ALLOW_IPS: "172.16.0.0/12"
       # CLIENT_SECRET: ""             # only for a "Web" app registration
     # Owner of the ./config folder (Linux: the output of `id -u` and `id -g`).
     # Propriétaire du dossier ./config (Linux : résultat de `id -u` et `id -g`).
@@ -58,6 +64,9 @@ services:
     image: caddy:2-alpine
     profiles: [https]
     restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
     depends_on: [app]
     environment:
       # Name colleagues type in their browser / Nom saisi par les collègues

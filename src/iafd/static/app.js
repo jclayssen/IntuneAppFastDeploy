@@ -11,7 +11,8 @@ let fallback = {};
 
 function t(key, vars = {}) {
   let text = strings[key] ?? fallback[key] ?? key;
-  for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, value);
+  // A function as replacement: "$&" or "$1" in a device or app name stays as typed.
+  for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, () => String(value));
   return text;
 }
 
@@ -140,7 +141,8 @@ async function api(method, url, body) {
     if (response.status === 401) {
       showLogin(error.code === "error.session_expired" ? error.code : null);
     }
-    throw new ApiError(error.code || "error.http", error.detail);
+    const fallback = response.status === 413 ? "error.too_large" : "error.http";
+    throw new ApiError(error.code || fallback, error.detail);
   }
   return data;
 }

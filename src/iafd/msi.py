@@ -7,6 +7,7 @@ table and the summary information are needed here.
 
 from __future__ import annotations
 
+import re
 import struct
 from pathlib import Path
 
@@ -18,6 +19,19 @@ _CODEPAGES = {0: "cp1252", 65001: "utf-8", 932: "cp932", 936: "gbk", 949: "cp949
 
 class MsiError(Exception):
     pass
+
+
+_PRODUCT_CODE = re.compile(r"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}")
+
+
+def product_code(value: str) -> str:
+    """The ProductCode of a package if it is a GUID, else "".
+
+    It is read from a file anyone may have built and ends up in a command that
+    Intune runs as SYSTEM: anything but a GUID is dropped.
+    """
+    value = (value or "").strip()
+    return value if _PRODUCT_CODE.fullmatch(value) else ""
 
 
 def decode_stream_name(name: str) -> str:

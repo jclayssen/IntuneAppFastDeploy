@@ -4,7 +4,7 @@ import pytest
 
 from iafd import exe, msi
 from iafd.analyze import analyze
-from iafd.download import adopt_upload
+from iafd.download import DownloadResult, adopt_upload
 
 
 def adopt(sample, name, tmp_path):
@@ -65,3 +65,28 @@ def test_real_exe(sample, tmp_path):
     assert analysis.version == "24.08"
     assert analysis.architecture == "any"
     assert analysis.install_command == '"7z.exe"'
+
+
+@pytest.mark.parametrize(
+    "code",
+    ['{12345678-1234-1234-1234-1234567890AB}" & calc.exe & "', "not-a-guid", ""],
+)
+def test_a_product_code_that_is_not_a_guid_never_reaches_a_command(tmp_path, monkeypatch, code):
+    """The uninstall command runs as SYSTEM on every device: a hostile MSI must not
+    write into it through its Property table."""
+    path = tmp_path / "evil.msi"
+    path.write_bytes(b"MSI")
+    properties = {"ProductCode": code, "ProductName": "Evil", "ProductVersion": "1.0"}
+    monkeypatch.setattr(msi, "read_properties", lambda _: properties)
+    analysis = analyze(DownloadResult(path, "evil.msi", 3, "0" * 64, "test"))
+    assert analysis.uninstall_command == ""
+    assert analysis.msi["product_code"] == ""
+
+
+def test_a_valid_product_code_is_kept(tmp_path, monkeypatch):
+    path = tmp_path / "ok.msi"
+    path.write_bytes(b"MSI")
+    code = "{23170F69-40C1-2702-2409-000001000000}"
+    monkeypatch.setattr(msi, "read_properties", lambda _: {"ProductCode": code})
+    analysis = analyze(DownloadResult(path, "ok.msi", 3, "0" * 64, "test"))
+    assert analysis.uninstall_command == f'msiexec /x "{code}" /qn /norestart'

@@ -41,7 +41,9 @@ def test_unauthenticated_requests_are_refused(tmp_path):
             anonymous.post("/api/analyze", json={"url": "https://x.test/a.exe"}).status_code == 401
         )
         assert anonymous.get("/").status_code == 200
-        assert "frame-ancestors" in anonymous.get("/").headers["content-security-policy"]
+        policy = anonymous.get("/").headers["content-security-policy"]
+        for part in ("frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'"):
+            assert part in policy
 
 
 def test_writes_need_the_anti_csrf_header(client):
@@ -65,6 +67,20 @@ def test_rollout_groups_are_validated(client):
     response = client.put("/api/apps/app-2/rollout", json=bad)
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "error.bad_group_id"
+
+
+def test_rollout_groups_are_only_saved_for_an_app_the_caller_can_read(client):
+    """The groups saved here are assigned later with another admin's token: the
+    caller must reach the app in Intune with their own rights first."""
+    body = {"name": "Ghost"}
+    refused = client.put("/api/apps/no-such-app/rollout", json=body)
+    assert refused.status_code == 502
+    assert client.put("/api/apps/bad%3F%24x/rollout", json=body).json()["error"]["code"] == (
+        "error.bad_id"
+    )
+    detail = client.get("/api/apps/app-2").json()
+    assert detail["rollout"]["name"] != "Ghost"
+    assert client.put("/api/apps/app-2/rollout", json={"name": "7-Zip"}).status_code == 200
 
 
 def test_upload_review_and_publish(client, tmp_path):
@@ -110,7 +126,7 @@ def test_incomplete_form_is_refused_with_a_translatable_error(client):
 def test_a_web_page_is_not_an_installer(client, monkeypatch):
     from iafd import web
 
-    def fake_download(url, dest, limit, progress=None):
+    def fake_download(url, dest, limit, progress=None, allowed_networks=()):
         from iafd.download import download
 
         transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"<html>"))

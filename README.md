@@ -22,6 +22,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Replacing an older version](#replacing-an-older-version)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
+- [Securing your installation](#securing-your-installation)
 - [Keeping the tool up to date](#keeping-the-tool-up-to-date)
 - [Settings reference](#settings-reference)
 - [Privacy and security](#privacy-and-security)
@@ -133,6 +134,8 @@ This tells Microsoft that the tool exists in *your* tenant. It takes about five 
 8. Click **Grant admin consent for \<your organization\>** and confirm. The status column must show a green tick on every line.
 
 No client secret is needed: the registration is a *public client* and each person signs in with their own account.
+
+**Before going further**, read [Securing your installation](#securing-your-installation): a few settings of this registration (assignment required, no public client flows, Conditional Access) are what keeps it from being used outside the tool.
 
 **Optional sections: the app registration decides.** The tool has optional sections. None has a setting on the server: a section opens when its delegated permissions are granted on this app registration, and is shown as **Locked** otherwise, with the missing permissions and how to grant them. Sign-in never asks for a permission by name, so a permission you did not grant cannot make sign-in fail.
 
@@ -373,6 +376,8 @@ On each device the script looks for the program by its **exact name** and remove
 | None of these | The device reports a failure and nothing is run. You then add the vendor's silent command to the rule. |
 | Microsoft Store app | Removed for every user of the device. |
 
+The script runs as SYSTEM. Before it starts an uninstaller, it checks who can change it: if an account other than SYSTEM, TrustedInstaller, the Administrators group or one of its direct members owns it, can modify it, or can add a file to its folder (where a planted DLL would be loaded), it is **not run** and the device reports *not run, its uninstaller can be changed by a standard account*. Otherwise a standard user could replace it and have their own program run as SYSTEM. This happens with programs installed for the whole machine in a folder users can write to (`C:\ProgramData\…`, `C:\Tools\…`); programs in *Program Files* are not affected. Remove such a program by hand, or fix the rights of its folder first.
+
 You do not have to say how the program was installed: by default (**Automatic**) the script looks in *Programs and features*, then in the Store, and recognises the installer from what it left on the device. Switches only come from the installer it recognised, never from trying at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
 
 ### Creating a removal
@@ -486,12 +491,72 @@ No other file is needed: the configuration of the HTTPS front door is inside `do
 
 ## Who can sign in
 
-Only accounts of your tenant can sign in, and Intune enforces each person's own rights. To restrict further, either:
+Only accounts of your tenant can sign in, and Intune enforces each person's own rights. Restrict it to the people who manage Intune, in this order:
 
-- set `ALLOWED_USERS: "first@example.com,second@example.com"` in `docker-compose.yml`, or
-- in the Entra admin center, open **Enterprise applications → IntuneAppFastDeploy → Properties**, set **Assignment required?** to **Yes**, then add the allowed people under **Users and groups**.
+1. **In Microsoft Entra ID (required for real protection).** Open **Enterprise applications → IntuneAppFastDeploy → Properties**, set **Assignment required?** to **Yes**, then under **Users and groups** add a group that holds only your Intune administrators. Without this, anyone in the tenant can get a token for this client ID, with the permissions consented on it, using their own script instead of the tool: the tool cannot stop that.
+2. **In the tool, as a second list.** Set `ALLOWED_USERS: "first@example.com,second@example.com"` in `docker-compose.yml`. It only guards the interface of the tool, not the app registration.
 
 Sessions live in the memory of the container: restarting it signs everyone out.
+
+## Securing your installation
+
+The tool lets whoever signs in run programs as SYSTEM on the devices of your organization: install it like an administration tool, not like a convenience. The points below are in the order you meet them while installing. Those marked **(required)** should not be skipped.
+
+### Microsoft Entra ID
+
+- **Assignment required (required).** See [Who can sign in](#who-can-sign-in).
+- **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. Permissions that were needed by older versions (`DeviceManagementScripts.ReadWrite.All`, `DeviceManagementManagedDevices.PrivilegedOperations.All`) are no longer used: remove them. After any change, click **Grant admin consent** again and sign in to the tool again.
+- **Delegated permissions only, no secret.** The registration must show only *Delegated* permissions, never *Application* ones, and **Certificates & secrets** must stay empty. A secret with application permissions would give the whole tenant to whoever reads it, with no sign-in and no MFA.
+- **No public client flows.** Under **Authentication → Advanced settings**, keep **Allow public client flows** set to **No**: it blocks the device code flow, often used for phishing, with this client ID.
+- **One app registration for this tool alone**, with a redirect URI that is exactly `<PUBLIC_URL>/auth/callback`. Remove the redirect URIs you no longer use.
+- **Conditional Access.** Create a policy for your Intune administrators that targets this application (and, while you are at it, the Intune admin center): phishing-resistant MFA (*Require authentication strength*), a compliant device, and a short sign-in frequency (8 to 12 hours, like `SESSION_HOURS`). Turn it on in *Report-only* mode first, check you do not lock yourself out, then turn it on.
+- **Optional, recommended.** Make the *Intune Administrator* role eligible rather than permanent with Privileged Identity Management (Entra ID P2). In Intune, **Tenant administration → Multi Admin Approval** can require a second administrator to approve each app or script: one stolen session is then not enough to reach the devices. Publications made from the tool would then wait for that approval too; this has not been tried with the tool yet.
+
+### The machine and Docker
+
+- **A machine for this, or one few people share.** Whoever has Docker rights on it can read the memory of the container, where the tokens of the signed-in administrators live. On Linux the `docker` group is as good as root: put only yourself in it.
+- Keep the system and Docker up to date, with the firewall on and no other service exposed.
+- **On a cloud VM**, also block the container's access to the metadata service `169.254.169.254` in the network rules. The tool already refuses download links to it (see `DOWNLOAD_ALLOWED_NETWORKS`), this is a second barrier.
+
+### The `docker-compose.yml`
+
+- **Keep** what it already sets: `ports: "127.0.0.1:8080:8080"` (reachable from this machine only), `cap_drop: [ALL]`, `no-new-privileges:true`, and `user:` set to your own user, never `0:0`.
+- **`ALLOWED_USERS`**: fill it in, as a second list after the Entra assignment.
+- **`SESSION_HOURS`**: 8 to 12, not more.
+- **`DOWNLOAD_ALLOWED_NETWORKS`**: leave it empty, unless you have a software share; then list only its own network, not all of `10.0.0.0/8`.
+- **`CLIENT_SECRET`**: leave it empty.
+- **`MAX_DOWNLOAD_MB`**: lower it if your installers are small (for example `2048`).
+- **The image**: `latest` follows the security fixes. For an installation that only changes when you decide, pin its digest (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) and move it forward yourself.
+
+### HTTPS and the network
+
+- As soon as anyone else uses the tool, start the [HTTPS front door](#running-on-a-server-with-https) and set `PUBLIC_URL` to `https://…`: this is also what makes the session cookie `Secure`.
+- **Certificate**: your own (internal PKI) in `./certs`, or Let's Encrypt if a public DNS name is wanted. With `internal`, install Caddy's root certificate on the administrators' machines; otherwise people learn to click through certificate warnings.
+- Open ports 443 and 80 only from the network of the administrators, never the whole network, and never port 8080.
+- Behind Caddy, set `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (the Docker network) if you want the real address of each visitor in the log. Never `*`.
+- **Never on the Internet.** For remote access, use a VPN or Microsoft Entra application proxy, with the Conditional Access policy above.
+
+### The `config` folder
+
+It holds `rollout.json` (the groups each application goes to), `removals.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection or change the groups that get an application. On Linux:
+
+```bash
+chown -R 1000:1000 config && chmod 700 config && chmod 600 config/*.json
+```
+
+Add your critical software to `protected.txt` (antivirus or EDR, VPN client, management agents), and back the folder up: nothing in it is secret, but it holds the state of your deployments.
+
+### Using it
+
+- Sign in only from an administration workstation (a dedicated one if you can, a compliant one at least).
+- Before publishing, **compare the SHA-256 fingerprint** shown on the review screen with the one the vendor publishes: the tool publishes what it is given, and a tampered installer would run as SYSTEM everywhere.
+- Start every new version with the **pilot** groups, not *Production directly*.
+
+### Keeping watch
+
+- Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): the image is rebuilt every week with the fixes of its base system.
+- Look at `docker compose logs app` now and then, and at the **Intune and Entra audit logs**: new applications, assignments, changes to groups. Every action of the tool appears there under the name of the person who made it.
+- Restarting the container signs everyone out and drops every token. It is meant to: do it if you suspect a problem.
 
 ## Keeping the tool up to date
 
@@ -526,8 +591,10 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
 | *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration. |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
-| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. |
+| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), a download is stopped after 4 hours, and nothing starts when less than 1 GB is free on the server. |
+| `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed (comma-separated, CIDR allowed). Only the access log uses them. Behind the HTTPS front door, set the address of its network (for example `172.16.0.0/12`) to log the real address of each visitor; never `*` when the port can be reached by others. |
 | `CLIENT_SECRET` | empty | Only for a registration of type *Web* with a secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | Microsoft public cloud | For national clouds. Not tested. |
 
@@ -540,7 +607,7 @@ Outside `environment:`, three other lines of `docker-compose.yml` can be adapted
 - **No password or secret is stored.** Sign-in uses the authorization code flow with PKCE; tokens stay in memory.
 - **The server's log holds no sign-in data.** Each request is logged with its method, path and response status, never with its query string: the authorization code and the account identifiers Microsoft sends back at sign-in are not written to `docker compose logs`.
 - **Delegated rights only.** Every action is done as the signed-in person and appears under their name in the Intune audit logs.
-- **Installers are downloaded by the server.** Anyone who can sign in can make the server fetch a URL, including internal ones: keep access limited to administrators.
+- **Installers are downloaded by the server**, from public addresses only: a link or a redirect to a private, local or cloud metadata address is refused unless its network is listed in `DOWNLOAD_ALLOWED_NETWORKS`. Keep access limited to administrators all the same.
 - The container runs as an unprivileged user with all Linux capabilities dropped.
 
 To report a security problem, see the [security policy](SECURITY.md): use the repository's **Security → Report a vulnerability** page rather than a public issue.
