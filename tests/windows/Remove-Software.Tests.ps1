@@ -508,6 +508,17 @@ Describe 'Who can change an uninstaller' {
         Get-UnsafeUninstaller -Plan $msiexec | Should -BeNullOrEmpty
     }
 
+    It 'accepts an uninstaller an administrator named in the Administrators group can change' {
+        # The account running the tests is a direct member of Administrators, like an
+        # administrator who installed a program by hand and kept rights on its files.
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Get-TrustedSids | Should -Contain $me
+        $file = New-Uninstaller
+        & icacls.exe $file /grant ('*' + $me + ':(M)') /Q | Out-Null
+        & icacls.exe $file /setowner ('*' + $me) /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+    }
+
     It 'refuses an uninstaller a standard account can write' {
         $file = New-Uninstaller
         & icacls.exe $file /grant '*S-1-5-32-545:(M)' /Q | Out-Null
