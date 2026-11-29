@@ -20,6 +20,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Device inventory](#device-inventory)
 - [Removing software from the devices](#removing-software-from-the-devices)
 - [Replacing an older version](#replacing-an-older-version)
+- [Detection and remediation scripts](#detection-and-remediation-scripts)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
 - [Securing your installation](#securing-your-installation)
@@ -58,6 +59,10 @@ These screens come from the built-in demo, which runs against a simulated Intune
 **Device inventory** (optional): the software Intune found on the devices, whether or not Intune installed it.
 
 <img src="docs/screenshots/en/09-inventory.png" alt="Inventory of the software found on the devices, with publisher, version and number of installations" width="780">
+
+**Detection and remediation scripts** (optional): what each device wrote, whole, in columns you can sort.
+
+<img src="docs/screenshots/en/18-script-results.png" alt="Results of an uptime detection script: one row per device with its state and the columns UptimeDays, LastBoot and FastStartup, sorted by uptime, one row opened on the whole output" width="780">
 
 <details>
 <summary>More screens: sign-in, an application in production, a new application</summary>
@@ -148,6 +153,8 @@ No client secret is needed: the registration is a *public client* and each perso
 | `DeviceManagementManagedDevices.Read.All` | Optional | [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices), [replacing an older version](#replacing-an-older-version) | Reads the managed devices and the software Intune found on them. Read-only. |
 | `Group.ReadWrite.All` | Optional, with the inventory | [Devices picked one by one](#picking-devices-one-by-one) for a removal | Creates one security group per removal rule, adds the ticked devices to it, deletes it when the rule ends. It allows changing **any** group of the tenant: grant it only if you need this. Without it, a removal aims at existing groups. |
 | `Device.Read.All` | Optional, with `Group.ReadWrite.All` | Devices picked one by one | Finds the Microsoft Entra object of a device, which is what a group holds. Read-only. |
+| `DeviceManagementScripts.Read.All` | Optional | [Detection and remediation scripts](#detection-and-remediation-scripts) | Reads the scripts, what each device wrote and their assignments. Read-only. |
+| `DeviceManagementScripts.ReadWrite.All` | Optional | Creating, changing, assigning and deleting [scripts](#creating-a-script) | Creates, changes, assigns and deletes detection and remediation scripts. It lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices. Covers the Read permission. |
 
 To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
 
@@ -446,6 +453,64 @@ Either way, Intune only offers the application to the devices where an older ver
 
 With "remove first", the same rules as for a removal apply: MSI and programs declaring a silent uninstall are removed automatically, others need the vendor's command, and protected software is refused.
 
+## Detection and remediation scripts
+
+The **Scripts** tab shows the detection and remediation scripts of Intune (*Devices → Scripts and remediations* in the portal) and, for each one, **everything each device wrote, whole**: the portal cuts that output short and has to be opened row by row.
+
+- **Detections** lists the scripts that only report (no remediation script): uptime, installed programs, space used, BIOS version... **Remediations** lists the scripts that also fix: the detection finds an issue (exit 1), Intune runs the remediation, then the detection again.
+- Each script shows how many devices are OK, have an issue, were fixed, failed or have not answered yet, and when it last ran. Microsoft's own scripts are shown, read-only.
+
+<img src="docs/screenshots/en/17-scripts.png" alt="Scripts tab with the Detections and Remediations sub-tabs: each script with its publisher, a bar of the device states and its last run" width="780">
+
+### Reading the results
+
+Open a script, **Results**: one row per device, with its user, its state and the time of its answer. What the script wrote becomes columns when it is:
+
+- **JSON**, an object: one column per key (`{"UptimeDays":12.4,"LastBoot":"2026-11-17T08:02:00"}` gives the columns *UptimeDays* and *LastBoot*; nested keys are joined with a dot);
+- **a JSON list of objects**: **One row per item** then shows one row per element with its device, so that "which devices have Zoom 6.2?" is a search away;
+- **key=value pairs**, separated by `;`, `|` or new lines (`C:\Users=34.2 GB; C:\Windows\Temp=812 MB`), or several `Key: value` lines;
+- anything else stays **text**, shown whole in an *Output* column, never cut.
+
+<img src="docs/screenshots/en/18-script-results.png" alt="Results of an uptime detection script, one row per device, columns you can sort" width="780">
+
+<img src="docs/screenshots/en/19-script-items.png" alt="Installed programs shown one row per program, searched for chrome: the devices that have it with its version" width="780">
+
+Click a column to sort it: numbers, sizes (`812 MB` < `1.4 GB`) and dates sort by value, empty cells last. The search looks in the devices, the users and every value. **Show all** opens what the device wrote, whole (JSON indented), with the errors, and a button to copy it. For a remediation the table shows, side by side, what the detection found **before** and **after** the remediation and the **error of the remediation**.
+
+<img src="docs/screenshots/en/20-remediation-results.png" alt="Results of a remediation script: per device the detection and remediation states, what the detection found before and after, and the error of the remediation" width="780">
+
+**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`) is written as text.
+
+The results are read from Intune and kept a few minutes; **Refresh** reads them again. A device answers at its next check-in, following the schedule of the script.
+
+### Creating a script
+
+**New script** (needs `DeviceManagementScripts.ReadWrite.All`):
+
+1. Start from a model, or from an empty script (paste it, or import a `.ps1` file). The models write compact JSON, run on Windows PowerShell 5.1 and always exit 0 (they report, they find no issue):
+   - **Uptime of the devices**: days since the last real start, the date of that start, and whether fast startup is on (with it, a shutdown does not reset the count);
+   - **Installed programs**: name and version of the 64-bit and 32-bit programs of the machine, optionally only those whose name contains one of the parts you type;
+   - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`.
+   What you type in a model is embedded as data (base64-encoded JSON), never as code. The script is shown before it is sent and can be changed.
+2. Name, description, the detection script and, if wanted, a remediation script; run as *System* or as the signed-in user, 32-bit or 64-bit, signature check.
+3. Who runs it (groups, all devices, all users) and when: once, every N hours or every N days at a time. Without a target the script is created but runs nowhere.
+
+<img src="docs/screenshots/en/21-script-new.png" alt="New script form started from the Space used by folders model, with the folders to measure and the generated detection script" width="780">
+
+Intune keeps about **2048 characters** of output per device: write one short line, ideally JSON (`ConvertTo-Json -Compress`).
+
+### Changing, assigning, deleting
+
+On the page of a script: **Edit** (under **Script**) sends only what changed. **Change the assignments** replaces the targets and applies one schedule to all of them; exclusions and assignment filters already set on the script are kept. **Delete** asks for the name of the script, checked again on the server. Scripts published by Microsoft cannot be changed.
+
+### What to know
+
+- Reading needs `DeviceManagementScripts.Read.All`; creating, changing, assigning and deleting need `DeviceManagementScripts.ReadWrite.All`. With the Read permission only, the tab opens and the buttons that change something are not shown.
+- The names of the devices come with the results when Graph lets the tool read them (it may ask for `DeviceManagementManagedDevices.Read.All`, the permission of the [device inventory](#device-inventory)); otherwise the identifier of each device is shown.
+- Remediations need a Windows Enterprise E3/E5 (or equivalent) licence on the Intune side, as in the portal.
+- `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices, like `DeviceManagementApps.ReadWrite.All` already does with an application. Grant it only if you create scripts from the tool.
+- **Not yet tried on a real tenant**: the scripts, their results and their assignments are only tested against the simulated Intune of the tests, and the models on real Windows. Make your first script on a test group.
+
 ## Running on a server with HTTPS
 
 Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile starts a small web server (Caddy) in front of the tool.
@@ -505,7 +570,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 ### Microsoft Entra ID
 
 - **Assignment required (required).** See [Who can sign in](#who-can-sign-in).
-- **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. Permissions that were needed by older versions (`DeviceManagementScripts.ReadWrite.All`, `DeviceManagementManagedDevices.PrivilegedOperations.All`) are no longer used: remove them. After any change, click **Grant admin consent** again and sign in to the tool again.
+- **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the devices it targets: grant `DeviceManagementScripts.Read.All` instead if you only read results. `DeviceManagementManagedDevices.PrivilegedOperations.All`, needed by an older version, is no longer used: remove it. After any change, click **Grant admin consent** again and sign in to the tool again.
 - **Delegated permissions only, no secret.** The registration must show only *Delegated* permissions, never *Application* ones, and **Certificates & secrets** must stay empty. A secret with application permissions would give the whole tenant to whoever reads it, with no sign-in and no MFA.
 - **No public client flows.** Under **Authentication → Advanced settings**, keep **Allow public client flows** set to **No**: it blocks the device code flow, often used for phishing, with this client ID.
 - **One app registration for this tool alone**, with a redirect URI that is exactly `<PUBLIC_URL>/auth/callback`. Remove the redirect URIs you no longer use.
@@ -589,7 +654,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `CLIENT_ID` | — | Application (client) ID. Required. |
 | `PUBLIC_URL` | `http://localhost:8080` | Address typed in the browser. The redirect URI is `PUBLIC_URL` + `/auth/callback`. |
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
-| *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementScripts.ReadWrite.All` and `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration. |
+| *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration (`DeviceManagementScripts.*` now opens the [Scripts](#detection-and-remediation-scripts) tab). |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
 | `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours, and each download books three times the size of its installer on the disk (the file, its zip and its encrypted copy): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB. The MSI tables read during the analysis are also capped, so a crafted package cannot fill the memory. |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
@@ -691,6 +756,7 @@ Layout:
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Removal rules, the protected list and the script that runs on the devices |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Sign-in, HTTP API, background tasks, local configuration |
 | `src/iafd/accesslog.py` | Access log of the server, without query strings |
+| `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes |
 | `src/iafd/static/`, `src/iafd/locales/` | Interface and its texts |
 
 Regenerate the README screenshots after an interface change (needs Node.js and Playwright; restart the demo before each language so it starts from the same data):
@@ -705,7 +771,7 @@ node docs/screenshots/make.js fr
 
 ### Microsoft Graph reference
 
-The tool uses the beta endpoint of Microsoft Graph. Pages the code was checked against: [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta).
+The tool uses the beta endpoint of Microsoft Graph. Pages the code was checked against: [win32LobAppPowerShellScriptRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapppowershellscriptrule?view=graph-rest-beta), [mobileAppInstallStatus](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappinstallstatus?view=graph-rest-beta), [detectedApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-detectedapp?view=graph-rest-beta), [win32LobApp](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapp?view=graph-rest-beta), [win32LobAppFileSystemRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappfilesystemrule?view=graph-rest-beta), [win32LobAppRegistryRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappregistryrule?view=graph-rest-beta), [win32LobAppProductCodeRule](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappproductcoderule?view=graph-rest-beta), [mobileAppContentFile](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappcontentfile?view=graph-rest-beta), [commit](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-commit?view=graph-rest-beta), [renewUpload](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileappcontentfile-renewupload?view=graph-rest-beta), [assign](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-assign?view=graph-rest-beta), [win32LobAppAssignmentSettings](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappassignmentsettings?view=graph-rest-beta), [mobileAppSupersedence](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-mobileappsupersedence?view=graph-rest-beta), [updateRelationships](https://learn.microsoft.com/en-us/graph/api/intune-apps-mobileapp-updaterelationships?view=graph-rest-beta), [win32LobAppInstallExperience](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobappinstallexperience?view=graph-rest-beta), [runAsAccountType](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-runasaccounttype?view=graph-rest-beta), [win32LobAppNotification](https://learn.microsoft.com/en-us/graph/api/resources/intune-shared-win32lobappnotification?view=graph-rest-beta), [update win32LobApp](https://learn.microsoft.com/en-us/graph/api/intune-apps-win32lobapp-update?view=graph-rest-beta), [win32LobAppRestartBehavior](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-win32lobapprestartbehavior?view=graph-rest-beta), [deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscript?view=graph-rest-beta), [list deviceHealthScripts](https://learn.microsoft.com/en-us/graph/api/intune-devices-devicehealthscript-list?view=graph-rest-beta), [create deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/intune-devices-devicehealthscript-create?view=graph-rest-beta), [update deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/intune-devices-devicehealthscript-update?view=graph-rest-beta), [delete deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/intune-devices-devicehealthscript-delete?view=graph-rest-beta), [assign deviceHealthScript](https://learn.microsoft.com/en-us/graph/api/intune-devices-devicehealthscript-assign?view=graph-rest-beta), [deviceHealthScriptAssignment](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscriptassignment?view=graph-rest-beta), [deviceHealthScriptRunOnceSchedule](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscriptrunonceschedule?view=graph-rest-beta), [deviceHealthScriptHourlySchedule](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscripthourlyschedule?view=graph-rest-beta), [deviceHealthScriptDailySchedule](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscriptdailyschedule?view=graph-rest-beta), [deviceHealthScriptDeviceState](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscriptdevicestate?view=graph-rest-beta), [deviceHealthScriptRunSummary](https://learn.microsoft.com/en-us/graph/api/resources/intune-devices-devicehealthscriptrunsummary?view=graph-rest-beta).
 
 ## Adding a language
 

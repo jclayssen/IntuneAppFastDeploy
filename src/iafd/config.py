@@ -17,9 +17,11 @@ FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "group_picker": ("GroupMember.Read.All",),
     "device_inventory": ("DeviceManagementManagedDevices.Read.All",),
     "device_groups": ("Group.ReadWrite.All", "Device.Read.All"),
+    "scripts": ("DeviceManagementScripts.Read.All",),
+    "scripts_write": ("DeviceManagementScripts.ReadWrite.All",),
 }
 # Sections that only make sense with another one: they need its permissions too.
-FEATURE_NEEDS = {"device_groups": "device_inventory"}
+FEATURE_NEEDS = {"device_groups": "device_inventory", "scripts_write": "scripts"}
 
 
 def is_granted(permission: str, held: Iterable[str]) -> bool:

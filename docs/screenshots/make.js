@@ -172,6 +172,49 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForSelector(".badge.failed");
   await shot("12-removal-results");
 
+  // 17. Detection and remediation scripts: the list, with how the devices answered.
+  const openScript = async (name) => {
+    await page.locator(`main tbody button.linkish:has-text("${name}")`).click();
+    await page.waitForSelector("main .sc-facts");
+    await page.waitForSelector("main tbody tr");
+  };
+  await page.locator(`#nav button:has-text("${t("nav.scripts")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await shot("17-scripts");
+
+  // 18. One detection: what each device wrote, in columns, sorted by uptime, one row opened.
+  await openScript("Uptime des postes");
+  await page.locator("main button.sc-sort", { hasText: "UptimeDays" }).click();
+  await page.waitForFunction(() => document.querySelector("main button.sc-sort.active"));
+  await page.locator("main button.sc-sort", { hasText: "UptimeDays" }).click();
+  await page.waitForFunction(() => document.querySelector('main button.sc-sort[aria-sort="descending"]'));
+  await page.locator(`main tbody button:has-text("${t("scripts.show_all")}")`).first().click();
+  await shot("18-script-results");
+
+  // 19. One row per program of a list output, found by name across the devices.
+  await page.locator(`#nav button:has-text("${t("nav.scripts")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await openScript("Applications installées");
+  await page.locator(`main button.tab:has-text("${t("scripts.view_items")}")`).click();
+  await page.fill("main input[type=search]", "chrome");
+  await page.waitForFunction(() => document.querySelectorAll("main tbody tr:not(.sc-detail)").length === 7);
+  await shot("19-script-items");
+
+  // 20. A remediation: what the detection found before and after, and the error.
+  await page.locator(`#nav button:has-text("${t("nav.scripts")}")`).click();
+  await page.locator(`main .head button.tab:has-text("${t("scripts.tab_remediation")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await openScript("Nettoyage du dossier Temp");
+  await shot("20-remediation-results");
+
+  // 21. A new script from a model.
+  await page.locator(`#nav button:has-text("${t("nav.scripts")}")`).click();
+  await button("scripts.new").click();
+  await page.selectOption("main select >> nth=0", "folder_size");
+  await button("template.generate").click();
+  await page.waitForFunction(() => document.querySelector("textarea.sc-editor").value.includes("Get-FolderReport"));
+  await shot("21-script-new");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);

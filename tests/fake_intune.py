@@ -36,6 +36,13 @@ class FakeIntune:
         self.groups: dict[str, dict] = {}  # group id -> {name, members: set of object ids}
         self.directory: dict[str, str] = {}  # groups of the tenant found by the search: id -> name
         self.unregistered: set[str] = set()  # device ids without an Entra object
+        self.health_scripts: dict[str, dict] = {}  # detection / remediation scripts
+        self.health_states: dict[str, list[dict]] = {}  # script id -> device run states
+        self.health_assignments: dict[str, list[dict]] = {}
+        self.refuse_device_expand = False  # Graph refuses to expand the devices
+        self.list_without_content = False  # the list leaves the script content out
+        self.refuse_health_assign = False
+        self.refuse_summaries = False
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -100,6 +107,176 @@ class FakeIntune:
         }
         self.installed[device_id] = software
         return self.devices[device_id]
+
+    # ----------------------------------------------------------------- scheduled scripts
+
+    def add_health_script(
+        self,
+        name: str,
+        detection: str,
+        remediation: str = "",
+        states: list[dict] | None = None,
+        **fields,
+    ) -> dict:
+        """A script and what each device reported: each state names its ``device`` (an id)
+        next to the deviceHealthScriptDeviceState properties."""
+        script_id = f"{next(self._ids):08d}-1111-2222-3333-444444444444"
+
+        def encode(text: str) -> str:
+            return base64.b64encode(text.encode("utf-8-sig")).decode() if text else ""
+
+        script = {
+            "@odata.type": "#microsoft.graph.deviceHealthScript",
+            "id": script_id,
+            "displayName": name,
+            "description": "",
+            "publisher": "Contoso IT",
+            "version": "1",
+            "runAsAccount": "system",
+            "runAs32Bit": False,
+            "enforceSignatureCheck": False,
+            "isGlobalScript": False,
+            "deviceHealthScriptType": "deviceHealthScript",
+            "lastModifiedDateTime": "2026-11-20T09:00:00Z",
+            "detectionScriptContent": encode(detection),
+            "remediationScriptContent": encode(remediation),
+            **fields,
+        }
+        self.health_scripts[script_id] = script
+        self.health_assignments[script_id] = []
+        self.health_states[script_id] = []
+        for state in states or []:
+            state = dict(state)
+            device_id = state.pop("device")
+            self.health_states[script_id].append(
+                {
+                    "id": f"{script_id}:{device_id}",
+                    "detectionState": "success",
+                    "remediationState": "unknown",
+                    "lastStateUpdateDateTime": "2026-11-28T07:30:00Z",
+                    "lastSyncDateTime": "2026-11-28T07:29:00Z",
+                    "_device": device_id,
+                    **state,
+                }
+            )
+        return script
+
+    def _summary(self, script_id: str) -> dict:
+        states = self.health_states[script_id]
+
+        def count(key: str, value: str) -> int:
+            return sum(1 for state in states if state.get(key) == value)
+
+        return {
+            "id": script_id,
+            "noIssueDetectedDeviceCount": count("detectionState", "success"),
+            "issueDetectedDeviceCount": count("detectionState", "fail"),
+            "detectionScriptErrorDeviceCount": count("detectionState", "scriptError"),
+            "detectionScriptPendingDeviceCount": count("detectionState", "pending"),
+            "issueRemediatedDeviceCount": count("remediationState", "success"),
+            "remediationScriptErrorDeviceCount": count("remediationState", "scriptError"),
+            "issueReoccurredDeviceCount": 0,
+            "lastScriptRunDateTime": max(
+                (state["lastStateUpdateDateTime"] for state in states), default=None
+            ),
+        }
+
+    @staticmethod
+    def _check_health_assignment(item: dict) -> None:
+        """Shapes the reference gives for deviceHealthScriptAssignment and its schedules."""
+        assert item["@odata.type"] == "#microsoft.graph.deviceHealthScriptAssignment", item
+        assert isinstance(item["runRemediationScript"], bool), item
+        target = item["target"]
+        assert target["@odata.type"] in (
+            "#microsoft.graph.groupAssignmentTarget",
+            "#microsoft.graph.exclusionGroupAssignmentTarget",
+            "#microsoft.graph.allDevicesAssignmentTarget",
+            "#microsoft.graph.allLicensedUsersAssignmentTarget",
+        ), target
+        if "Group" in target["@odata.type"]:
+            assert re.fullmatch(r"[0-9a-fA-F-]{36}", target["groupId"]), target
+        if target["@odata.type"].endswith("exclusionGroupAssignmentTarget"):
+            return
+        schedule = item["runSchedule"]
+        kind = schedule["@odata.type"].removeprefix("#microsoft.graph.deviceHealthScript")
+        assert kind in ("RunOnceSchedule", "HourlySchedule", "DailySchedule"), schedule
+        assert type(schedule["interval"]) is int and 1 <= schedule["interval"] <= 23
+        if kind != "HourlySchedule":
+            # TimeOfDay: Graph answers with fractions of a second ("11:58:36.2550000").
+            assert re.fullmatch(r"\d{2}:\d{2}:\d{2}(\.\d{1,7})?", schedule["time"]), schedule
+            assert isinstance(schedule["useUtc"], bool)
+        if kind == "RunOnceSchedule":
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", schedule["date"]), schedule
+
+    def _health(self, request: httpx.Request, path: str) -> httpx.Response:
+        method = request.method
+        body = json.loads(request.content) if request.content else {}
+        missing = httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
+        if path == "":
+            if method == "GET":
+                scripts = list(self.health_scripts.values())
+                if self.list_without_content:
+                    scripts = [
+                        {k: v for k, v in item.items() if not k.endswith("ScriptContent")}
+                        for item in scripts
+                    ]
+                return httpx.Response(200, json={"value": scripts})
+            assert method == "POST"
+            for forbidden in ("id", "isGlobalScript", "createdDateTime"):
+                assert forbidden not in body, forbidden
+            assert body["displayName"] and body["runAsAccount"] in ("system", "user")
+            assert base64.b64decode(body["detectionScriptContent"]).strip()
+            script = self.add_health_script(body["displayName"], "x")
+            script.update(body)
+            return httpx.Response(201, json=script)
+        match = re.fullmatch(r"/([^/]+)(/.*)?", path)
+        script_id, rest = match.group(1), match.group(2) or ""
+        script = self.health_scripts.get(script_id)
+        if script is None:
+            return missing
+        if rest == "" and method == "GET":
+            return httpx.Response(200, json=script)
+        if rest == "" and method == "PATCH":
+            assert body and not script["isGlobalScript"]
+            for forbidden in ("id", "isGlobalScript"):
+                assert forbidden not in body, forbidden
+            script.update(body)
+            return httpx.Response(200, json=script)
+        if rest == "" and method == "DELETE":
+            del self.health_scripts[script_id]
+            return httpx.Response(204)
+        if rest == "/runSummary":
+            if self.refuse_summaries:
+                return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
+            return httpx.Response(200, json=self._summary(script_id))
+        if rest == "/assignments":
+            return httpx.Response(200, json={"value": self.health_assignments[script_id]})
+        if rest == "/assign":
+            assert method == "POST"
+            if self.refuse_health_assign:
+                return httpx.Response(400, json={"error": {"code": "BadRequest", "message": "x"}})
+            items = body["deviceHealthScriptAssignments"]
+            for item in items:
+                self._check_health_assignment(item)
+            self.health_assignments[script_id] = [
+                {**item, "id": f"{script_id}:{number}"} for number, item in enumerate(items)
+            ]
+            return httpx.Response(204)
+        if rest == "/deviceRunStates":
+            expand = request.url.params.get("$expand", "")
+            if expand and self.refuse_device_expand:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": ""}})
+            rows = []
+            for state in self.health_states[script_id]:
+                row = {key: value for key, value in state.items() if not key.startswith("_")}
+                if expand.startswith("managedDevice"):
+                    device = self.devices.get(state["_device"], {"id": state["_device"]})
+                    row["managedDevice"] = {
+                        key: device.get(key) for key in ("id", "deviceName", "userPrincipalName")
+                    }
+                rows.append(row)
+            return httpx.Response(200, json={"value": rows})
+        return missing
 
     # ----------------------------------------------------------------- removals
 
@@ -276,6 +453,8 @@ class FakeIntune:
 
     def _inventory(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/beta/deviceManagement")
+        if path.startswith("/deviceHealthScripts"):
+            return self._health(request, path.removeprefix("/deviceHealthScripts"))
         assert request.method == "GET", "the inventory is read-only"
         public = lambda row: {k: v for k, v in row.items() if not k.startswith("_")}  # noqa: E731
         if path == "/detectedApps":

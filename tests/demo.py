@@ -10,6 +10,7 @@ see every optional section locked.
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
-from iafd import appmodel
+from iafd import appmodel, scripttemplates
 from iafd.auth import Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, Settings
 from iafd.graph import Graph
@@ -169,6 +170,149 @@ def seed_devices(intune: FakeIntune) -> None:
         intune.add_device(name, user, software)
 
 
+def seed_scripts(intune: FakeIntune) -> None:
+    """Detection and remediation scripts, with what the devices of the fleet answered."""
+    devices = list(intune.devices)
+    uptime = [12.4, 3.1, 41.7, 0.6, 27.0, 1.2, 8.9, 63.5]
+    boots = ["2026-11-16", "2026-11-25", "2026-10-18", "2026-11-28", "2026-11-01", "2026-11-27"]
+    states = []
+    for number, device in enumerate(devices):
+        if number == 6:
+            states.append({"device": device, "detectionState": "pending"})
+            continue
+        if number == 7:
+            states.append(
+                {
+                    "device": device,
+                    "detectionState": "scriptError",
+                    "preRemediationDetectionScriptError": "Get-CimInstance : Access denied",
+                }
+            )
+            continue
+        output = (
+            f'{{"UptimeDays":{uptime[number]},"LastBoot":"{boots[number]}T08:02:00",'
+            f'"FastStartup":{"true" if number % 2 else "false"}}}'
+        )
+        states.append({"device": device, "preRemediationDetectionScriptOutput": output})
+    script = intune.add_health_script(
+        "Uptime des postes",
+        scripttemplates.render("uptime"),
+        states=states,
+        description="Days since the last real start of Windows.",
+    )
+    intune.health_assignments[script["id"]] = [
+        {
+            "id": "u1",
+            "@odata.type": "#microsoft.graph.deviceHealthScriptAssignment",
+            "target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"},
+            "runRemediationScript": False,
+            "runSchedule": {
+                "@odata.type": "#microsoft.graph.deviceHealthScriptDailySchedule",
+                "interval": 1,
+                "time": "08:00:00.0000000",
+                "useUtc": False,
+            },
+        }
+    ]
+
+    states = []
+    for device in devices:
+        software = intune.installed[device]
+        output = json.dumps(
+            [{"Name": name, "Version": version} for name, version, _ in software],
+            separators=(",", ":"),
+        )
+        states.append({"device": device, "preRemediationDetectionScriptOutput": output})
+    intune.add_health_script(
+        "Applications installées",
+        scripttemplates.render("installed_apps", {"names": []}),
+        states=states,
+    )
+
+    sizes = ["34.2 GB", "12.8 GB", "51.0 GB", "8.4 GB", "22.7 GB", "96.3 GB", "40.1 GB", "17.5 GB"]
+    temps = ["812.0 MB", "1.4 GB", "96.0 MB", "3.2 GB", "540.5 MB", "12.0 MB", "2.1 GB", "77.3 MB"]
+    states = [
+        {
+            "device": device,
+            "preRemediationDetectionScriptOutput": (
+                f"C:\\Users={sizes[n]}; C:\\Windows\\Temp={temps[n]}; "
+                f"D:\\Data={'absent' if n % 3 else '120.4 GB'}"
+            ),
+        }
+        for n, device in enumerate(devices)
+    ]
+    intune.add_health_script(
+        "Espace disque - dossiers",
+        scripttemplates.render("folder_size", {"paths": ["C:\\Users", "C:\\Windows\\Temp"]}),
+        states=states,
+    )
+
+    bios = (
+        "Fabricant : Contoso, version du BIOS 1.24.0 du 12/09/2026, démarrage sécurisé activé, "
+        "TPM 2.0 prêt, BitLocker actif sur C: (XTS-AES 128), mise à jour du microprogramme "
+        "disponible : 1.26.1 (correctif de sécurité, redémarrage nécessaire)."
+    )
+    intune.add_health_script(
+        "Version du BIOS",
+        "Write-Output 'BIOS'; exit 0",
+        states=[
+            {"device": device, "preRemediationDetectionScriptOutput": bios} for device in devices
+        ],
+    )
+
+    states = []
+    for number, device in enumerate(devices):
+        if number % 3 == 0:
+            states.append(
+                {
+                    "device": device,
+                    "detectionState": "success",
+                    "remediationState": "skipped",
+                    "preRemediationDetectionScriptOutput": "Temp=0.2 GB; Seuil=2 GB",
+                }
+            )
+        elif number == 4:
+            states.append(
+                {
+                    "device": device,
+                    "detectionState": "fail",
+                    "remediationState": "scriptError",
+                    "preRemediationDetectionScriptOutput": "Temp=3.2 GB; Seuil=2 GB",
+                    "remediationScriptError": (
+                        "Remove-Item : The process cannot access the file "
+                        "'C:\\Windows\\Temp\\setup.log' because it is being used "
+                        "by another process."
+                    ),
+                    "postRemediationDetectionScriptOutput": "Temp=3.1 GB; Seuil=2 GB",
+                }
+            )
+        else:
+            states.append(
+                {
+                    "device": device,
+                    "detectionState": "fail",
+                    "remediationState": "success",
+                    "preRemediationDetectionScriptOutput": f"Temp={2 + number / 2} GB; Seuil=2 GB",
+                    "postRemediationDetectionScriptOutput": "Temp=0.1 GB; Seuil=2 GB",
+                }
+            )
+    intune.add_health_script(
+        "Nettoyage du dossier Temp",
+        "# detection\nexit 0",
+        "# remediation\nexit 0",
+        states=states,
+        description="Empties C:\\Windows\\Temp past 2 GB.",
+    )
+    intune.add_health_script(
+        "Restart stopped Office C2R svc",
+        "# Microsoft detection",
+        "# Microsoft remediation",
+        states=[],
+        publisher="Microsoft",
+        isGlobalScript=True,
+    )
+
+
 def seed_directory(intune: FakeIntune) -> None:
     """Groups of the simulated tenant, found by the search of groups by name."""
     names = [
@@ -197,6 +341,7 @@ def build(group_picker: bool = False, permissions: list[str] | None = None):
     intune = FakeIntune()
     seed(intune)
     seed_devices(intune)
+    seed_scripts(intune)
     seed_directory(intune)
     # WinRAR stands for an EXE whose uninstaller has no silent mode declared.
     intune.no_silent = {"WinRAR 5.91 (64-bit)"}

@@ -193,6 +193,51 @@ class Graph:
         """Per-device install state of an app (used for removal results)."""
         return self.get_all(f"/deviceAppManagement/mobileApps/{app_id}/deviceStatuses")
 
+    # ----------------------------------------------------------------- scheduled scripts
+
+    def health_scripts(self) -> list[dict]:
+        """Every script Intune runs on a schedule (detection, with or without remediation)."""
+        return self.get_all("/deviceManagement/deviceHealthScripts")
+
+    def health_script(self, script_id: str) -> dict:
+        return self.request("GET", f"/deviceManagement/deviceHealthScripts/{script_id}")
+
+    def health_script_summary(self, script_id: str) -> dict:
+        return self.request("GET", f"/deviceManagement/deviceHealthScripts/{script_id}/runSummary")
+
+    def health_script_states(self, script_id: str) -> list[dict]:
+        """What each device last reported, with its name when Graph lets the device be read."""
+        path = f"/deviceManagement/deviceHealthScripts/{script_id}/deviceRunStates"
+        try:
+            return self.get_all(
+                path, {"$expand": "managedDevice($select=id,deviceName,userPrincipalName)"}
+            )
+        except GraphError as exc:
+            # Reading the devices may need a permission the scripts do not: go without names.
+            if exc.status not in (400, 403):
+                raise
+            return self.get_all(path)
+
+    def health_script_assignments(self, script_id: str) -> list[dict]:
+        return self.get_all(f"/deviceManagement/deviceHealthScripts/{script_id}/assignments")
+
+    def create_health_script(self, body: dict) -> dict:
+        return self.request("POST", "/deviceManagement/deviceHealthScripts", json=body)
+
+    def patch_health_script(self, script_id: str, body: dict) -> None:
+        self.request("PATCH", f"/deviceManagement/deviceHealthScripts/{script_id}", json=body)
+
+    def delete_health_script(self, script_id: str) -> None:
+        self.request("DELETE", f"/deviceManagement/deviceHealthScripts/{script_id}")
+
+    def assign_health_script(self, script_id: str, assignments: list[dict]) -> None:
+        """Replace all the assignments of a script."""
+        self.request(
+            "POST",
+            f"/deviceManagement/deviceHealthScripts/{script_id}/assign",
+            json={"deviceHealthScriptAssignments": assignments},
+        )
+
     # ----------------------------------------------------------------- Entra groups of devices
 
     def entra_device_object_id(self, azure_ad_device_id: str) -> str | None:
