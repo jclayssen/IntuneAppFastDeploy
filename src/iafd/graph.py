@@ -10,8 +10,9 @@ import base64
 import re
 import time
 from collections.abc import Callable
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -22,6 +23,29 @@ BLOCK_SIZE = 6 * 1024 * 1024
 SAS_RENEW_SECONDS = 7 * 60
 WIN32_FILTER = "isof('microsoft.graph.win32LobApp')"
 CONTENT = "microsoft.graph.win32LobApp/contentVersions"
+# Azure Storage, where Intune hands out the upload address of a package.
+STORAGE_SUFFIXES = (
+    ".blob.core.windows.net",
+    ".blob.core.usgovcloudapi.net",
+    ".blob.core.chinacloudapi.cn",
+)
+# Asking again is safe for these: the server did nothing, or doing it twice changes nothing.
+IDEMPOTENT = {"GET", "HEAD", "PUT", "DELETE"}
+MAX_WAIT = 60
+
+
+def _retry_delay(value: str | None, attempt: int) -> float:
+    """Seconds to wait, from a Retry-After header in seconds or as an HTTP date."""
+    delay = 2.0 * (attempt + 1)
+    if value:
+        try:
+            delay = float(value)
+        except ValueError:
+            try:
+                delay = parsedate_to_datetime(value).timestamp() - time.time()
+            except (TypeError, ValueError):
+                pass
+    return min(max(delay, 1.0), MAX_WAIT)
 
 
 class GraphError(Exception):
@@ -61,7 +85,13 @@ class Graph:
         params=None,
         headers: dict | None = None,
     ) -> dict:
-        url = path if path.startswith("https://") else f"{self._base}{path}"
+        if path.startswith("https://"):
+            # Only Graph receives the token, whatever a link in an answer says.
+            if not path.startswith(f"{self._base}/"):
+                raise GraphError(0, "unexpected_link", urlsplit(path).netloc)
+            url = path
+        else:
+            url = f"{self._base}{path}"
         for attempt in range(5):
             response = self._client.request(
                 method,
@@ -70,9 +100,13 @@ class Graph:
                 params=params,
                 headers={**(headers or {}), "Authorization": f"Bearer {self._token()}"},
             )
-            if response.status_code in (429, 502, 503, 504) and attempt < 4:
-                delay = float(response.headers.get("retry-after") or 2 * (attempt + 1))
-                self._sleep(min(delay, 60))
+            # A 5xx after a POST may come once the app was made: sending it again
+            # would make a second one. A 429 means Graph did nothing yet.
+            retry = response.status_code == 429 or (
+                response.status_code in (502, 503, 504) and method.upper() in IDEMPOTENT
+            )
+            if retry and attempt < 4:
+                self._sleep(_retry_delay(response.headers.get("retry-after"), attempt))
                 continue
             break
         if response.status_code >= 400:
@@ -277,6 +311,7 @@ class Graph:
         )
         file_url = f"{base}/{version}/files/{file_entry['id']}"
         sas_uri = self._wait_file(file_url, "azureStorageUriRequest")["azureStorageUri"]
+        self.check_storage_uri(sas_uri)
         self._upload_blocks(package.encrypted_path, sas_uri, file_url, progress)
         self.request(
             "POST",
@@ -308,6 +343,7 @@ class Graph:
                 if time.monotonic() - started > SAS_RENEW_SECONDS:
                     self.request("POST", f"{file_url}/renewUpload", json={})
                     sas_uri = self._wait_file(file_url, "azureStorageUriRenewal")["azureStorageUri"]
+                    self.check_storage_uri(sas_uri)
                     started = time.monotonic()
                 block_id = base64.b64encode(f"{index:06d}".encode()).decode()
                 self._put_storage(
@@ -328,6 +364,14 @@ class Graph:
         self._put_storage(
             f"{sas_uri}&comp=blocklist", body.encode(), {"Content-Type": "application/xml"}
         )
+
+    @staticmethod
+    def check_storage_uri(uri: str) -> None:
+        """The package goes to Azure Storage over HTTPS, and nowhere else."""
+        parts = urlsplit(str(uri or ""))
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not host.endswith(STORAGE_SUFFIXES) or not parts.query:
+            raise GraphError(0, "unexpected_storage", host)
 
     def _put_storage(self, url: str, content: bytes, headers: dict) -> None:
         for attempt in range(4):

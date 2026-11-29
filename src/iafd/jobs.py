@@ -20,6 +20,19 @@ from .removal import RemovalError
 from .store import StoreError
 
 JOB_TTL = 6 * 3600
+# Each job can hold several copies of an installer on disk (file, zip, encrypted copy).
+MAX_JOBS_PER_USER = 3
+MIN_FREE_BYTES = 1024**3
+BUSY = ("running", "publishing")
+
+
+class JobLimitError(Exception):
+    """Too many jobs at once for one person, or too little room left on the disk."""
+
+    def __init__(self, code: str = "error.too_many_jobs") -> None:
+        super().__init__(code)
+        self.code = code
+        self.detail = ""
 
 
 @dataclass
@@ -60,7 +73,7 @@ class Job:
 
 def describe_error(exc: Exception) -> dict:
     """Map an exception to a translation key plus technical detail."""
-    if isinstance(exc, DownloadError | AuthError):
+    if isinstance(exc, DownloadError | AuthError | JobLimitError):
         return {"code": exc.code, "detail": exc.detail}
     if isinstance(exc, RemovalError):
         return {"code": str(exc), "detail": exc.detail}
@@ -73,7 +86,8 @@ def describe_error(exc: Exception) -> dict:
     if isinstance(exc, GraphError):
         code = "error.graph_forbidden" if exc.status in (401, 403) else "error.graph"
         return {"code": code, "detail": f"{exc.code}: {exc.message}"}
-    return {"code": "error.unexpected", "detail": f"{type(exc).__name__}: {exc}"}
+    # The message may name internal paths: it goes to the server log, not the browser.
+    return {"code": "error.unexpected", "detail": type(exc).__name__}
 
 
 class JobManager:
@@ -86,12 +100,36 @@ class JobManager:
 
     def create(self, owner: str) -> Job:
         self.purge()
-        job_id = secrets.token_urlsafe(12)
-        job = Job(id=job_id, owner=owner, work_dir=self.work_dir / job_id)
-        job.work_dir.mkdir(parents=True)
+        if shutil.disk_usage(self.work_dir).free < MIN_FREE_BYTES:
+            raise JobLimitError("error.disk_full")
         with self._lock:
+            mine = sorted(
+                (job for job in self._jobs.values() if job.owner == owner and job.state != "done"),
+                key=lambda job: job.created,
+            )
+            waiting = [job for job in mine if job.state not in BUSY]
+            extra = len(mine) - MAX_JOBS_PER_USER + 1
+            if extra > len(waiting):
+                raise JobLimitError()
+            # Beyond the limit, the oldest jobs nobody is waiting on make room.
+            evicted = waiting[: max(extra, 0)]
+            for job in evicted:
+                self._jobs.pop(job.id, None)
+            job_id = secrets.token_urlsafe(12)
+            job = Job(id=job_id, owner=owner, work_dir=self.work_dir / job_id)
             self._jobs[job_id] = job
+        for old in evicted:
+            shutil.rmtree(old.work_dir, ignore_errors=True)
+        job.work_dir.mkdir(parents=True)
         return job
+
+    def claim(self, job: Job, expected: str, state: str) -> bool:
+        """Move a job from ``expected`` to ``state``; only one of two callers wins."""
+        with self._lock:
+            if job.state != expected:
+                return False
+            job.state = state
+            return True
 
     def get(self, job_id: str, owner: str) -> Job | None:
         with self._lock:
@@ -108,7 +146,7 @@ class JobManager:
         with self._lock:
             old = [job for job in self._jobs.values() if job.created < limit]
         for job in old:
-            if job.state not in ("running", "publishing"):
+            if job.state not in BUSY:
                 self.remove(job)
 
     def run(self, job: Job, work: Callable[[Job], None], final_state: str, busy_state: str) -> None:

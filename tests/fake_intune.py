@@ -14,7 +14,7 @@ import re
 import httpx
 
 BASE = "https://graph.test/beta"
-STORAGE = "https://storage.test/container/blob?sig=abc"
+STORAGE = "https://fakeaccount.blob.core.windows.net/container/blob?sig=abc"
 
 
 class FakeIntune:
@@ -331,7 +331,7 @@ class FakeIntune:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.startswith("https://storage.test/"):
+        if url.startswith("https://fakeaccount.blob.core.windows.net/"):
             assert "authorization" not in request.headers
             if "comp=blocklist" in url:
                 ids = re.findall(r"<Latest>([^<]+)</Latest>", request.content.decode())

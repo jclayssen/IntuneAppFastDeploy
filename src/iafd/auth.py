@@ -122,6 +122,9 @@ class Auth:
             if "access_token" not in result:
                 raise AuthError("error.login_failed", str(result.get("error_description", "")))
             claims = result.get("id_token_claims") or {}
+            if not claims.get("oid"):
+                # Jobs and sessions belong to this identifier: never share an empty one.
+                raise AuthError("error.login_failed", "no object id")
             login = str(claims.get("preferred_username", "")).lower()
             allowed = self.settings.allowed_users
             if allowed and login not in allowed:
@@ -150,29 +153,42 @@ class Auth:
                 access_token=result["access_token"],
                 token_expires=time.time() + _lifetime(result),
             )
+            self._sweep()
             self._sessions[session.id] = session
             return session
 
     def session(self, session_id: str | None) -> Session | None:
-        if not session_id:
-            return None
         with self._lock:
-            session = self._sessions.get(session_id)
-            if session and session.expires < time.time():
-                self._sessions.pop(session_id, None)
-                return None
-            return session
+            self._sweep()
+            return self._sessions.get(session_id) if session_id else None
 
     def logout(self, session_id: str | None) -> None:
         with self._lock:
-            session = self._sessions.pop(session_id or "", None)
+            session = self._sessions.get(session_id or "")
             if session:
-                # Whoever still holds this session cannot use its token any more.
-                session.access_token, session.token_expires = "", 0.0
-            if session and self._client is not None:
-                for account in self._client.get_accounts():
-                    if account.get("home_account_id") == session.home_account_id:
-                        self._client.remove_account(account)
+                self._forget(session)
+
+    def _sweep(self) -> None:
+        """Forget every session that ran out, used again or not."""
+        now = time.time()
+        for session in [item for item in self._sessions.values() if item.expires < now]:
+            self._forget(session)
+
+    def _forget(self, session: Session) -> None:
+        """End a session and drop its tokens, the refresh token in MSAL's cache included.
+
+        The account stays in the cache while another session of the same person lives.
+        """
+        self._sessions.pop(session.id, None)
+        # Whoever still holds this session cannot use its token any more.
+        session.access_token, session.token_expires = "", 0.0
+        if self._client is None or not session.home_account_id:
+            return
+        if any(item.home_account_id == session.home_account_id for item in self._sessions.values()):
+            return
+        for account in self._client.get_accounts():
+            if account.get("home_account_id") == session.home_account_id:
+                self._client.remove_account(account)
 
     def token(self, session: Session) -> str:
         """A valid Graph token for this session, refreshed when needed."""
@@ -193,7 +209,7 @@ class Auth:
                 else None
             )
             if not result or "access_token" not in result:
-                self._sessions.pop(session.id, None)
+                self._forget(session)
                 raise AuthError("error.session_expired")
             session.access_token = result["access_token"]
             session.token_expires = time.time() + _lifetime(result)
