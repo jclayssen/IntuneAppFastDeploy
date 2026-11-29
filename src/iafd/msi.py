@@ -15,6 +15,15 @@ import olefile
 
 _B64 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
 _CODEPAGES = {0: "cp1252", 65001: "utf-8", 932: "cp932", 936: "gbk", 949: "cp949", 950: "big5"}
+# olefile reads a whole stream into memory when it opens it, and the package may have
+# been built by anyone: streams larger than any real MSI needs are refused unread.
+# The largest real packages (Office, Visual Studio) stay well under a tenth of these.
+MAX_STREAM_BYTES = {
+    "!_StringPool": 8 * 1024**2,  # 4 bytes per string: two million strings
+    "!_StringData": 64 * 1024**2,
+    "!Property": 4 * 1024**2,
+}
+MAX_SUMMARY_BYTES = 1024**2
 
 
 class MsiError(Exception):
@@ -86,6 +95,15 @@ def _read_ref(buffer: bytes, position: int, ref_size: int) -> int:
     return buffer[position] | (buffer[position + 1] << 8) | (buffer[position + 2] << 16)
 
 
+def _read_stream(ole: olefile.OleFileIO, streams: dict[str, list[str]], name: str) -> bytes:
+    """Read one table stream, refusing it unread when it is larger than its limit."""
+    if name not in streams:
+        raise MsiError(f"missing MSI stream {name!r}")
+    if ole.get_size(streams[name]) > MAX_STREAM_BYTES[name]:
+        raise MsiError(f"MSI stream {name!r} too large")
+    return ole.openstream(streams[name]).read()
+
+
 def read_properties(path: Path) -> dict[str, str]:
     """Return the ``Property`` table of an MSI as a dictionary."""
     if not olefile.isOleFile(str(path)):
@@ -94,12 +112,9 @@ def read_properties(path: Path) -> dict[str, str]:
         streams = {
             decode_stream_name(entry[0]): entry for entry in ole.listdir() if len(entry) == 1
         }
-        try:
-            pool = ole.openstream(streams["!_StringPool"]).read()
-            data = ole.openstream(streams["!_StringData"]).read()
-            table = ole.openstream(streams["!Property"]).read()
-        except KeyError as exc:
-            raise MsiError(f"missing MSI stream {exc}") from exc
+        pool = _read_stream(ole, streams, "!_StringPool")
+        data = _read_stream(ole, streams, "!_StringData")
+        table = _read_stream(ole, streams, "!Property")
         strings, ref_size = _read_string_pool(pool, data)
         rows = len(table) // (2 * ref_size)
         properties: dict[str, str] = {}
@@ -110,6 +125,8 @@ def read_properties(path: Path) -> dict[str, str]:
                 properties[strings[key]] = strings[value]
         template = ""
         try:
+            if ole.get_size("\x05SummaryInformation") > MAX_SUMMARY_BYTES:
+                raise MsiError("summary information too large")
             summary = ole.getproperties("\x05SummaryInformation")
             raw = summary.get(7, "")
             template = raw.decode("latin-1") if isinstance(raw, bytes) else str(raw)

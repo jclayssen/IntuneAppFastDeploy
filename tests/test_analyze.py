@@ -1,3 +1,4 @@
+import io
 import shutil
 
 import pytest
@@ -90,3 +91,43 @@ def test_a_valid_product_code_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(msi, "read_properties", lambda _: {"ProductCode": code})
     analysis = analyze(DownloadResult(path, "ok.msi", 3, "0" * 64, "test"))
     assert analysis.uninstall_command == f'msiexec /x "{code}" /qn /norestart'
+
+
+class FakeOle:
+    """An OLE file whose streams only have a declared size; reading one is a failure."""
+
+    def __init__(self, sizes):
+        self.sizes = sizes
+        self.opened = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def listdir(self):
+        return [[name] for name in self.sizes]
+
+    def get_size(self, entry):
+        return self.sizes[entry[0] if isinstance(entry, list) else entry]
+
+    def openstream(self, entry):
+        self.opened.append(entry[0])
+        raise AssertionError("an oversized stream was read")
+
+
+@pytest.mark.parametrize("name", ["!_StringPool", "!_StringData", "!Property"])
+def test_an_oversized_msi_table_is_refused_unread(tmp_path, monkeypatch, name):
+    sizes = {"!_StringPool": 16, "!_StringData": 16, "!Property": 16}
+    sizes[name] = msi.MAX_STREAM_BYTES[name] + 1
+    ole = FakeOle(sizes)
+    # Only streams before the oversized one may be opened; make those reads succeed.
+    ole.openstream = lambda entry: ole.opened.append(entry[0]) or io.BytesIO(b"")
+    monkeypatch.setattr(msi.olefile, "isOleFile", lambda _: True)
+    monkeypatch.setattr(msi.olefile, "OleFileIO", lambda _: ole)
+    monkeypatch.setattr(msi, "decode_stream_name", lambda value: value)
+
+    with pytest.raises(msi.MsiError, match="too large"):
+        msi.read_properties(tmp_path / "big.msi")
+    assert name not in ole.opened
