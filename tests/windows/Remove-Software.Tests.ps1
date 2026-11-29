@@ -11,6 +11,10 @@ BeforeAll {
     $script:Python = Join-Path $script:Repo '.venv\Scripts\python.exe'
     $script:Work = Join-Path $env:TEMP ('iafd-tests-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:Work -Force | Out-Null
+    # The script refuses an uninstaller a standard account could change: give the fake
+    # programs the rights of a real one in Program Files (administrators and SYSTEM only).
+    & icacls.exe $script:Work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
+    & icacls.exe $script:Work /setowner '*S-1-5-32-544' /Q | Out-Null
     $script:Counter = 0
     $script:Created = @()
 
@@ -73,6 +77,7 @@ BeforeAll {
             default { $lines += $delete; $lines += "del `"$marker`""; $lines += 'exit /b 0' }
         }
         Set-Content -LiteralPath $uninstaller -Value $lines -Encoding ASCII
+        & icacls.exe $folder /setowner '*S-1-5-32-544' /T /Q | Out-Null
 
         $psKey = Join-Path $root.Ps $keyName
         New-Item -Path $psKey -Force | Out-Null
@@ -161,6 +166,17 @@ Describe 'Removal' {
         (Get-Content -LiteralPath $wanted.Arguments -Raw).Trim() | Should -Be '/quiet'
         Test-Path $other.Key | Should -BeTrue
         Test-Path $other.Marker | Should -BeTrue
+    }
+
+    It 'does not run, as an administrator, an uninstaller that a standard account can change' {
+        $program = New-FakeSoftware -Name 'IAFD Writable App'
+        # Users may change the folder: they could replace the uninstaller before it runs.
+        & icacls.exe $program.Folder /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Writable App'); settle_seconds = 2 }
+        $result.ExitCode | Should -Be 1
+        $result.Output | Should -Match 'can be changed by a standard account'
+        Test-Path $program.Key | Should -BeTrue
+        Test-Path $program.Arguments | Should -BeFalse   # the uninstaller was never started
     }
 
     It 'refuses to guess: without a silent method nothing is run and the exit code is 1' {
@@ -460,6 +476,77 @@ Describe 'Store apps and helpers' {
         $entries = @([pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
         $result = @(Remove-StoreSoftware -Entries $entries)
         $result[-1] | Should -Be 1
+    }
+}
+
+Describe 'Who can change an uninstaller' {
+    BeforeAll {
+        $configPath = Join-Path $script:Work 'rights.json'
+        $script:RightsScript = Join-Path $script:Work 'rights.ps1'
+        @{ names = @('IAFD Rights') } | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & $script:Python -m iafd.removal Uninstall $configPath $script:RightsScript
+        . $script:RightsScript -Mode Library
+        $script:RightsCounter = 0
+        function New-Uninstaller {
+            $script:RightsCounter++
+            $folder = Join-Path $script:Work ("rights $($script:RightsCounter)")
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            $file = Join-Path $folder 'unins000.exe'
+            Set-Content -LiteralPath $file -Value 'not a program'
+            & icacls.exe $folder /setowner '*S-1-5-32-544' /T /Q | Out-Null
+            return $file
+        }
+        function New-Plan {
+            param([string]$Path)
+            return [pscustomobject]@{ File = $null; Line = '"' + $Path + '" /VERYSILENT' }
+        }
+    }
+
+    It 'accepts an uninstaller only administrators and SYSTEM can change' {
+        Get-UnsafeUninstaller -Plan (New-Plan -Path (New-Uninstaller)) | Should -BeNullOrEmpty
+        $msiexec = [pscustomobject]@{ File = (Join-Path $env:SystemRoot 'System32\msiexec.exe'); Line = '/x' }
+        Get-UnsafeUninstaller -Plan $msiexec | Should -BeNullOrEmpty
+    }
+
+    It 'accepts an uninstaller an administrator named in the Administrators group can change' {
+        # The account running the tests is a direct member of Administrators, like an
+        # administrator who installed a program by hand and kept rights on its files.
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Get-TrustedSids | Should -Contain $me
+        $file = New-Uninstaller
+        & icacls.exe $file /grant ('*' + $me + ':(M)') /Q | Out-Null
+        & icacls.exe $file /setowner ('*' + $me) /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+    }
+
+    It 'refuses an uninstaller a standard account can write' {
+        $file = New-Uninstaller
+        & icacls.exe $file /grant '*S-1-5-32-545:(M)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -Match 'S-1-5-32-545 can change'
+    }
+
+    It 'refuses a folder where a standard account can add a file next to the uninstaller' {
+        $file = New-Uninstaller
+        & icacls.exe (Split-Path -Parent $file) /grant '*S-1-5-32-545:(WD)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -Match 'S-1-5-32-545 can change'
+    }
+
+    It 'refuses an uninstaller owned by a standard account' {
+        $file = New-Uninstaller
+        & icacls.exe $file /setowner '*S-1-5-32-545' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -Match 'is owned by S-1-5-32-545'
+    }
+
+    It 'ignores rights that only apply to what will be created inside the folder' {
+        $file = New-Uninstaller
+        & icacls.exe (Split-Path -Parent $file) /grant '*S-1-5-32-545:(CI)(IO)M' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+    }
+
+    It 'leaves alone what it cannot judge: a bare program name, a missing file, nothing' {
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'rundll32.exe x' }) | Should -BeNullOrEmpty
+        Get-UnsafeUninstaller -Plan (New-Plan -Path 'C:\nowhere\unins000.exe') | Should -BeNullOrEmpty
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = '' }) | Should -BeNullOrEmpty
     }
 }
 

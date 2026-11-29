@@ -39,6 +39,9 @@ services:
       # Réseaux privés autorisés pour les liens de téléchargement (partage de logiciels).
       # DOWNLOAD_ALLOWED_NETWORKS: "10.0.5.0/24"
       # SESSION_HOURS: "12"
+      # Proxy addresses whose X-Forwarded-* headers are believed (access log only).
+      # Adresses du proxy dont les en-têtes X-Forwarded-* sont crus (journal seulement).
+      # FORWARDED_ALLOW_IPS: "172.16.0.0/12"
       # CLIENT_SECRET: ""             # only for a "Web" app registration
     # Owner of the ./config folder (Linux: the output of `id -u` and `id -g`).
     # Propriétaire du dossier ./config (Linux : résultat de `id -u` et `id -g`).

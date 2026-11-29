@@ -22,6 +22,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Remplacer une version antérieure](#remplacer-une-version-antérieure)
 - [Sur un serveur, en HTTPS](#sur-un-serveur-en-https)
 - [Qui peut se connecter](#qui-peut-se-connecter)
+- [Sécuriser l'installation](#sécuriser-linstallation)
 - [Garder l'outil à jour](#garder-loutil-à-jour)
 - [Référence des réglages](#référence-des-réglages)
 - [Confidentialité et sécurité](#confidentialité-et-sécurité)
@@ -133,6 +134,8 @@ Cela déclare à Microsoft que l'outil existe dans *votre* tenant. Comptez cinq 
 8. Cliquez sur **Accorder un consentement d'administrateur pour \<votre organisation\>** et confirmez. La colonne d'état doit afficher une coche verte sur chaque ligne.
 
 Aucun secret client n'est nécessaire : l'inscription est un *client public* et chacun se connecte avec son propre compte.
+
+**Avant d'aller plus loin**, lisez [Sécuriser l'installation](#sécuriser-linstallation) : quelques réglages de cette inscription (affectation requise, pas de flux clients publics, accès conditionnel) sont ce qui empêche de s'en servir en dehors de l'outil.
 
 **Sections facultatives : c'est l'inscription d'application qui décide.** L'outil a des sections facultatives. Aucune n'a de réglage sur le serveur : une section s'ouvre quand ses autorisations déléguées sont accordées sur cette inscription d'application, et s'affiche **Verrouillé** sinon, avec les autorisations manquantes et la façon de les accorder. La connexion ne demande jamais une autorisation par son nom : une autorisation que vous n'avez pas accordée ne peut donc pas faire échouer la connexion.
 
@@ -375,6 +378,8 @@ Sur chaque poste, le script cherche le logiciel par son **nom exact** et le reti
 | Rien de tout cela | Le poste remonte un échec et rien n'est lancé. Vous ajoutez alors à la règle la commande silencieuse de l'éditeur. |
 | Application du Microsoft Store | Retirée pour tous les utilisateurs du poste. |
 
+Le script tourne en SYSTEM. Avant de lancer un désinstalleur, il vérifie qui peut le modifier : si un compte autre que SYSTEM, TrustedInstaller, le groupe Administrateurs ou l'un de ses membres directs en est propriétaire, peut le modifier, ou peut ajouter un fichier dans son dossier (où une DLL déposée serait chargée), il n'est **pas lancé** et le poste remonte *not run, its uninstaller can be changed by a standard account*. Sinon, un utilisateur standard pourrait le remplacer et faire exécuter son propre programme en SYSTEM. Cela concerne les logiciels installés pour toute la machine dans un dossier où les utilisateurs peuvent écrire (`C:\ProgramData\…`, `C:\Tools\…`) ; ceux de *Program Files* ne sont pas concernés. Retirez un tel logiciel à la main, ou corrigez d'abord les droits de son dossier.
+
 Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**Automatique**), le script le cherche dans *Programmes et fonctionnalités* puis dans le Store, et reconnaît l'installeur à ce qu'il a laissé sur le poste. Les options ne viennent que de l'installeur reconnu, jamais d'un essai au hasard. Certains vieux logiciels n'ont aucune désinstallation silencieuse : ceux-là ne peuvent pas être retirés automatiquement, ni par cet outil ni par un autre.
 
 ### Créer une désinstallation
@@ -488,12 +493,72 @@ Aucun autre fichier n'est nécessaire : la configuration du frontal HTTPS est co
 
 ## Qui peut se connecter
 
-Seuls les comptes de votre tenant peuvent se connecter, et Intune applique les droits de chacun. Pour restreindre davantage, au choix :
+Seuls les comptes de votre tenant peuvent se connecter, et Intune applique les droits de chacun. Limitez l'accès aux personnes qui gèrent Intune, dans cet ordre :
 
-- renseignez `ALLOWED_USERS: "premier@exemple.fr,second@exemple.fr"` dans `docker-compose.yml`, ou
-- dans le centre d'administration Entra, ouvrez **Applications d'entreprise → IntuneAppFastDeploy → Propriétés**, passez **Affectation requise ?** à **Oui**, puis ajoutez les personnes autorisées dans **Utilisateurs et groupes**.
+1. **Dans Microsoft Entra ID (indispensable pour une vraie protection).** Ouvrez **Applications d'entreprise → IntuneAppFastDeploy → Propriétés**, passez **Affectation requise ?** à **Oui**, puis dans **Utilisateurs et groupes** ajoutez un groupe qui ne contient que vos administrateurs Intune. Sans cela, n'importe qui dans le tenant peut obtenir un jeton pour cet ID client, avec les autorisations consenties, à l'aide de son propre script plutôt que de l'outil : l'outil ne peut pas l'empêcher.
+2. **Dans l'outil, en seconde liste.** Renseignez `ALLOWED_USERS: "premier@exemple.fr,second@exemple.fr"` dans `docker-compose.yml`. Cela ne protège que l'interface de l'outil, pas l'inscription d'application.
 
 Les sessions vivent dans la mémoire du conteneur : le redémarrer déconnecte tout le monde.
+
+## Sécuriser l'installation
+
+L'outil permet à la personne connectée de faire exécuter des programmes en SYSTEM sur les postes de votre organisation : installez-le comme un outil d'administration, pas comme un utilitaire. Les points ci-dessous suivent l'ordre de l'installation. Ceux marqués **(indispensable)** ne doivent pas être sautés.
+
+### Microsoft Entra ID
+
+- **Affectation requise (indispensable).** Voir [Qui peut se connecter](#qui-peut-se-connecter).
+- **Uniquement les autorisations utilisées (indispensable).** `DeviceManagementApps.ReadWrite.All` permet déjà à la personne connectée d'exécuter n'importe quel programme en SYSTEM sur tous les postes. N'ajoutez une autorisation facultative que pour une section dont vous vous servez. `Group.ReadWrite.All` peut modifier n'importe quel groupe du tenant (exclusions d'accès conditionnel, groupes portant des rôles Azure) : évitez-la si des groupes existants suffisent. Les autorisations demandées par d'anciennes versions (`DeviceManagementScripts.ReadWrite.All`, `DeviceManagementManagedDevices.PrivilegedOperations.All`) ne servent plus : retirez-les. Après chaque changement, cliquez de nouveau sur **Accorder un consentement d'administrateur** et reconnectez-vous à l'outil.
+- **Autorisations déléguées uniquement, aucun secret.** L'inscription ne doit montrer que des autorisations *Déléguées*, jamais *Application*, et **Certificats et secrets** doit rester vide. Un secret avec des autorisations d'application donnerait tout le tenant à qui le lit, sans connexion ni MFA.
+- **Pas de flux clients publics.** Dans **Authentification → Paramètres avancés**, laissez **Autoriser les flux clients publics** sur **Non** : cela bloque, pour cet ID client, le flux « code d'appareil », souvent utilisé pour l'hameçonnage.
+- **Une inscription d'application pour cet outil seul**, avec un URI de redirection qui est exactement `<PUBLIC_URL>/auth/callback`. Supprimez les URI de redirection qui ne servent plus.
+- **Accès conditionnel.** Créez une stratégie pour vos administrateurs Intune qui cible cette application (et, tant qu'à faire, le centre d'administration Intune) : MFA résistante à l'hameçonnage (*Exiger la force d'authentification*), appareil conforme, et fréquence de connexion courte (8 à 12 heures, comme `SESSION_HOURS`). Activez-la d'abord en mode *Rapport seul*, vérifiez que vous ne vous bloquez pas, puis activez-la.
+- **Facultatif, recommandé.** Rendez le rôle *Administrateur Intune* éligible plutôt que permanent avec Privileged Identity Management (Entra ID P2). Dans Intune, **Administration du locataire → Approbation multi-administrateurs** peut exiger qu'un second administrateur approuve chaque application ou script : une session volée ne suffit alors plus à atteindre les postes. Les publications faites depuis l'outil attendraient aussi cette approbation ; cela n'a pas encore été essayé avec l'outil.
+
+### La machine et Docker
+
+- **Une machine dédiée, ou que peu de personnes partagent.** Quiconque y a les droits Docker peut lire la mémoire du conteneur, où vivent les jetons des administrateurs connectés. Sous Linux, le groupe `docker` vaut root : n'y mettez que vous.
+- Gardez le système et Docker à jour, le pare-feu actif, sans autre service exposé.
+- **Sur une VM cloud**, bloquez aussi dans les règles réseau l'accès du conteneur au service de métadonnées `169.254.169.254`. L'outil refuse déjà les liens de téléchargement qui y mènent (voir `DOWNLOAD_ALLOWED_NETWORKS`) ; c'est une seconde barrière.
+
+### Le `docker-compose.yml`
+
+- **Gardez** ce qu'il règle déjà : `ports: "127.0.0.1:8080:8080"` (joignable depuis cette machine seulement), `cap_drop: [ALL]`, `no-new-privileges:true`, et `user:` réglé sur votre propre utilisateur, jamais `0:0`.
+- **`ALLOWED_USERS`** : renseignez-le, en seconde liste après l'affectation Entra.
+- **`SESSION_HOURS`** : 8 à 12, pas plus.
+- **`DOWNLOAD_ALLOWED_NETWORKS`** : laissez-le vide, sauf si vous avez un partage de logiciels ; n'indiquez alors que son réseau, pas tout `10.0.0.0/8`.
+- **`CLIENT_SECRET`** : laissez-le vide.
+- **`MAX_DOWNLOAD_MB`** : baissez-le si vos installeurs sont petits (par exemple `2048`).
+- **L'image** : `latest` suit les correctifs de sécurité. Pour une installation qui ne change que quand vous le décidez, épinglez son empreinte (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) et faites-la avancer vous-même.
+
+### HTTPS et réseau
+
+- Dès que quelqu'un d'autre utilise l'outil, démarrez le [frontal HTTPS](#sur-un-serveur-en-https) et mettez `PUBLIC_URL` en `https://…` : c'est aussi ce qui rend le cookie de session `Secure`.
+- **Certificat** : le vôtre (PKI interne) dans `./certs`, ou Let's Encrypt si un nom DNS public est voulu. Avec `internal`, installez le certificat racine de Caddy sur les postes des administrateurs ; sinon on prend l'habitude d'ignorer les alertes de certificat.
+- N'ouvrez les ports 443 et 80 que depuis le réseau des administrateurs, jamais depuis tout le réseau, et jamais le port 8080.
+- Derrière Caddy, mettez `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (le réseau Docker) si vous voulez l'adresse réelle de chaque visiteur dans le journal. Jamais `*`.
+- **Jamais sur Internet.** Pour un accès à distance, passez par un VPN ou le proxy d'application Microsoft Entra, avec la stratégie d'accès conditionnel ci-dessus.
+
+### Le dossier `config`
+
+Il contient `rollout.json` (les groupes qui reçoivent chaque application), `removals.json` et surtout `protected.txt`, les logiciels qui ne doivent jamais être désinstallés. Quiconque peut y écrire peut lever une protection ou changer les groupes qui reçoivent une application. Sous Linux :
+
+```bash
+chown -R 1000:1000 config && chmod 700 config && chmod 600 config/*.json
+```
+
+Ajoutez vos logiciels critiques à `protected.txt` (antivirus ou EDR, client VPN, agents de gestion), et sauvegardez le dossier : rien n'y est secret, mais il contient l'état de vos déploiements.
+
+### À l'usage
+
+- Ne vous connectez que depuis un poste d'administration (dédié si possible, au moins conforme).
+- Avant de publier, **comparez l'empreinte SHA-256** affichée sur l'écran de vérification à celle publiée par l'éditeur : l'outil publie ce qu'on lui donne, et un installeur modifié s'exécuterait en SYSTEM partout.
+- Commencez chaque nouvelle version par les groupes **pilote**, pas par *Production directement*.
+
+### Surveiller
+
+- Mettez à jour régulièrement (voir [Garder l'outil à jour](#garder-loutil-à-jour)) : l'image est reconstruite chaque semaine avec les correctifs de son système de base.
+- Regardez de temps en temps `docker compose logs app`, et les **journaux d'audit Intune et Entra** : nouvelles applications, affectations, modifications de groupes. Chaque action de l'outil y apparaît au nom de la personne qui l'a faite.
+- Redémarrer le conteneur déconnecte tout le monde et efface tous les jetons. C'est voulu : faites-le si vous soupçonnez un problème.
 
 ## Garder l'outil à jour
 
@@ -531,6 +596,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `MAX_DOWNLOAD_MB` | `8192` | Taille maximale d'un installeur. Quelle que soit cette valeur, chaque personne a au plus 3 téléchargements ou publications à la fois (un quatrième remplace le plus ancien qui attend sur son écran de vérification), un téléchargement est arrêté au bout de 4 heures, et rien ne démarre quand il reste moins de 1 Go libre sur le serveur. |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(vide)* | Réseaux privés qu'un lien de téléchargement peut atteindre, en notation CIDR séparée par des virgules (par exemple `10.0.5.0/24`). Par défaut, le serveur ne télécharge que depuis des adresses publiques : un lien, ou une redirection, vers une adresse privée, locale ou le service de métadonnées cloud (`169.254.169.254`) est refusé, pour que l'outil ne permette pas d'atteindre ce que seul le serveur peut atteindre. N'indiquez un réseau ici que pour un partage de logiciels. Les proxys définis dans l'environnement ne sont pas utilisés pour les téléchargements. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Adresses dont les en-têtes `X-Forwarded-For` et `X-Forwarded-Proto` sont crus (séparées par des virgules, CIDR accepté). Seul le journal d'accès s'en sert. Derrière la porte d'entrée HTTPS, indiquez l'adresse de son réseau (par exemple `172.16.0.0/12`) pour journaliser l'adresse réelle de chaque visiteur ; jamais `*` si d'autres peuvent atteindre le port. |
 | `CLIENT_SECRET` | vide | Uniquement pour une inscription de type *Web* avec secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. Non testé. |
 
@@ -543,7 +609,7 @@ En dehors de `environment:`, trois autres lignes de `docker-compose.yml` peuvent
 - **Aucun mot de passe ni secret n'est stocké.** La connexion utilise le flux par code d'autorisation avec PKCE ; les jetons restent en mémoire.
 - **Le journal du serveur ne contient aucune donnée de connexion.** Chaque requête y est notée avec sa méthode, son chemin et le code de réponse, jamais avec ses paramètres : le code d'autorisation et les identifiants de compte que Microsoft renvoie à la connexion ne sont pas écrits dans `docker compose logs`.
 - **Droits délégués uniquement.** Chaque action est faite au nom de la personne connectée et apparaît à son nom dans les journaux d'audit Intune.
-- **Les installeurs sont téléchargés par le serveur.** Toute personne qui peut se connecter peut faire télécharger une URL au serveur, y compris interne : réservez l'accès aux administrateurs.
+- **Les installeurs sont téléchargés par le serveur**, depuis des adresses publiques uniquement : un lien ou une redirection vers une adresse privée, locale ou le service de métadonnées cloud est refusé, sauf si son réseau figure dans `DOWNLOAD_ALLOWED_NETWORKS`. Réservez tout de même l'accès aux administrateurs.
 - Le conteneur tourne avec un utilisateur non privilégié, toutes les capacités Linux retirées.
 
 Pour signaler un problème de sécurité, voyez la [politique de sécurité](SECURITY.md#politique-de-sécurité) : utilisez la page **Security → Report a vulnerability** du dépôt plutôt qu'un ticket public.

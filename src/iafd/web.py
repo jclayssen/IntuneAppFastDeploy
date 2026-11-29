@@ -967,7 +967,9 @@ def main() -> None:
         host=os.environ.get("HOST", "0.0.0.0"),  # noqa: S104 - inside a container
         port=int(os.environ.get("PORT", "8080")),
         proxy_headers=True,
-        forwarded_allow_ips="*",
+        # X-Forwarded-* is believed only from these addresses (comma-separated, CIDR
+        # allowed): anyone else reaching the port could otherwise pose as anybody.
+        forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
         log_level="info",
         log_config=log_config(),
     )
