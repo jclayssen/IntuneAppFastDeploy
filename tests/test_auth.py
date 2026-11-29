@@ -1,9 +1,12 @@
 import time
 
 import pytest
+from fastapi.testclient import TestClient
 
-from iafd.auth import Auth, AuthError
+from iafd import auth as auth_module
+from iafd.auth import COOKIE, FLOW_COOKIE, Auth, AuthError
 from iafd.config import Settings
+from iafd.web import create_app
 
 
 class FakeMsal:
@@ -67,6 +70,34 @@ def test_a_login_answer_cannot_be_replayed_or_forged():
     auth.finish_login({"state": "s1", "code": "good"})
     with pytest.raises(AuthError, match="error.login_expired"):
         auth.finish_login({"state": "s1", "code": "good"})
+
+
+def test_login_callback_is_bound_to_the_browser_that_started_it():
+    auth = make()
+    auth.begin_login("browser-a")
+
+    with pytest.raises(AuthError, match="error.login_expired"):
+        auth.finish_login({"state": "s1", "code": "good"}, "browser-b")
+
+    session = auth.finish_login({"state": "s1", "code": "good"}, "browser-a")
+    assert session.user_id == "oid-1"
+
+
+def test_pending_sign_ins_are_capped_and_the_oldest_are_forgotten(monkeypatch):
+    monkeypatch.setattr(auth_module, "MAX_PENDING_LOGINS", 3)
+    auth = make()
+    states = iter(f"s{index}" for index in range(1, 100))
+    auth._client.initiate_auth_code_flow = lambda *_, **__: {
+        "state": (state := next(states)),
+        "auth_uri": f"https://login.test/authorize?state={state}",
+    }
+    for _ in range(5):
+        auth.begin_login()
+
+    assert list(auth._flows) == ["s3", "s4", "s5"]
+    with pytest.raises(AuthError, match="error.login_expired"):
+        auth.finish_login({"state": "s1", "code": "good"})
+    assert auth.finish_login({"state": "s5", "code": "good"}).user_id == "oid-1"
 
 
 def test_refused_code_and_user_restriction():
@@ -260,3 +291,36 @@ def test_signing_out_of_one_browser_keeps_the_other_session_working():
     assert auth.token(second) == "token-1"
     auth.logout(second.id)
     assert auth._client.accounts == []
+
+
+def test_the_sign_in_routes_bind_the_callback_to_the_browser_cookie(tmp_path):
+    auth = make(config_dir=tmp_path, work_dir=tmp_path / "work")
+    app = create_app(auth.settings, auth=auth)
+    with (
+        TestClient(app, follow_redirects=False) as browser,
+        TestClient(app, follow_redirects=False) as other,
+    ):
+        started = browser.get("/auth/login")
+        assert started.status_code == 302
+        assert started.headers["location"].startswith("https://login.test/authorize")
+        set_cookie = started.headers["set-cookie"]
+        assert set_cookie.startswith(f"{FLOW_COOKIE}=") and "httponly" in set_cookie.lower()
+
+        # The same answer from Microsoft, shown in a browser that did not start the sign-in.
+        stolen = other.get("/auth/callback", params={"state": "s1", "code": "good"})
+        assert stolen.headers["location"] == "/?login_error=error.login_expired"
+        assert COOKIE not in stolen.cookies
+
+        finished = browser.get("/auth/callback", params={"state": "s1", "code": "good"})
+        assert finished.headers["location"] == "/"
+        assert finished.cookies.get(COOKIE)
+        assert FLOW_COOKIE not in browser.cookies  # cleared once used
+
+
+def test_a_sign_in_never_reuses_a_binding_the_browser_sent(tmp_path):
+    auth = make(config_dir=tmp_path, work_dir=tmp_path / "work")
+    with TestClient(create_app(auth.settings, auth=auth), follow_redirects=False) as browser:
+        browser.cookies.set(FLOW_COOKIE, "planted-by-someone-else")
+        started = browser.get("/auth/login")
+        assert "planted-by-someone-else" not in started.headers["set-cookie"]
+        assert auth._flows["s1"][2] != "planted-by-someone-else"

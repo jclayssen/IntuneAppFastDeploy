@@ -1,10 +1,13 @@
 """Limits that keep one person, a hostile file or a bad answer from hurting everyone."""
 
+import time
+
 import httpx
 import pytest
 
 from iafd import jobs as jobs_module
 from iafd import protected, removal
+from iafd.config import Settings
 from iafd.download import DownloadError, download
 from iafd.graph import Graph, GraphError
 from iafd.jobs import JobLimitError, JobManager, describe_error
@@ -75,6 +78,52 @@ def test_only_one_of_two_simultaneous_publications_starts(tmp_path):
     assert job.state == "publishing"
 
 
+def test_job_manager_startup_preserves_unrelated_work_dir_contents(tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    important = work_dir / "important.json"
+    important.write_text("keep", encoding="utf-8")
+    stale_job = work_dir / "abcdefghijklmnop"
+    stale_job.mkdir()
+    (stale_job / "installer.exe").write_bytes(EXE)
+
+    JobManager(work_dir)
+
+    assert important.read_text(encoding="utf-8") == "keep"
+    assert not stale_job.exists()
+
+
+def test_expired_ready_job_is_removed_on_access(tmp_path):
+    manager = JobManager(tmp_path / "work")
+    job = manager.create("oid-1")
+    job.state = "ready"
+    job.created -= jobs_module.JOB_TTL + 1
+    (job.work_dir / "installer.exe").write_bytes(EXE)
+
+    assert manager.get(job.id, "oid-1") is None
+    assert not job.work_dir.exists()
+    manager.close()
+
+
+def test_the_sweep_removes_expired_jobs_but_never_a_busy_one(tmp_path):
+    manager = JobManager(tmp_path / "work")
+    old = time.time() - jobs_module.JOB_TTL - 1
+    jobs = {state: manager.create(f"oid-{state}") for state in ("running", "publishing", "ready")}
+    for state, job in jobs.items():
+        job.state, job.created = state, old
+    fresh = manager.create("oid-fresh")
+    fresh.state = "ready"
+
+    manager.purge()
+
+    for state in ("running", "publishing"):
+        assert manager.get(jobs[state].id, f"oid-{state}") is jobs[state]
+        assert jobs[state].work_dir.exists()
+    assert manager.get(jobs["ready"].id, "oid-ready") is None
+    assert not jobs["ready"].work_dir.exists()
+    assert manager.get(fresh.id, "oid-fresh") is fresh
+
+
 # ---------------------------------------------------------------- M3: quotas
 
 
@@ -110,6 +159,100 @@ def test_no_job_starts_on_an_almost_full_disk(tmp_path, monkeypatch):
     with pytest.raises(JobLimitError) as error:
         manager.create("oid-1")
     assert describe_error(error.value)["code"] == "error.disk_full"
+
+
+def test_the_server_refuses_new_jobs_beyond_its_global_limit(tmp_path):
+    manager = JobManager(tmp_path / "work")
+    for index in range(jobs_module.MAX_BUSY_JOBS):
+        manager.create(f"oid-{index}")  # a new job is running
+    with pytest.raises(JobLimitError) as error:
+        manager.create("oid-new")
+    assert describe_error(error.value)["code"] == "error.server_busy"
+
+
+def test_the_global_limit_follows_the_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAX_BUSY_JOBS", "1")
+    settings = Settings.from_env()
+    assert settings.max_busy_jobs == 1
+    manager = JobManager(tmp_path / "work", settings.max_busy_jobs)
+    manager.create("oid-1")
+    with pytest.raises(JobLimitError, match="error.server_busy"):
+        manager.create("oid-2")
+    monkeypatch.setenv("MAX_BUSY_JOBS", "0")
+    assert Settings.from_env().max_busy_jobs == 1  # never zero: nothing could ever run
+
+
+class FreeSpace:
+    def __init__(self, free):
+        self.free = free
+
+
+def test_disk_booked_by_another_job_counts_as_taken(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path / "work")
+    gib = 1024**3
+    free = jobs_module.MIN_FREE_BYTES + 10 * gib
+    monkeypatch.setattr(jobs_module.shutil, "disk_usage", lambda _: FreeSpace(free))
+    first, second = manager.create("oid-1"), manager.create("oid-2")
+
+    manager.reserve(first, 3 * gib)  # books 9 GiB of the 10
+    with pytest.raises(JobLimitError, match="error.disk_full"):
+        manager.reserve(second, 1 * gib)
+    # Once the first job is over, its booking no longer counts.
+    first.state = "error"
+    manager.reserve(second, 1 * gib)
+
+
+def test_bytes_already_written_are_not_counted_twice(tmp_path, monkeypatch):
+    manager = JobManager(tmp_path / "work")
+    job, other = manager.create("oid-1"), manager.create("oid-2")
+    monkeypatch.setattr(jobs_module, "COPIES_ON_DISK", 1)
+    (job.work_dir / "installer.exe").write_bytes(b"x" * 1000)
+    job.reserved = 1000  # all of it is already on disk, so already out of the free space
+    monkeypatch.setattr(
+        jobs_module.shutil, "disk_usage", lambda _: FreeSpace(jobs_module.MIN_FREE_BYTES + 500)
+    )
+    manager.reserve(other, 500)
+
+
+def test_a_download_books_disk_space_and_stops_when_there_is_none(tmp_path):
+    booked = []
+
+    def reserve(size):
+        booked.append(size)
+        raise JobLimitError("error.disk_full")
+
+    def handler(request):
+        return httpx.Response(200, content=EXE * 10)
+
+    with pytest.raises(JobLimitError):
+        download(
+            "https://x.test/a.exe",
+            tmp_path,
+            10**9,
+            transport=httpx.MockTransport(handler),
+            reserve=reserve,
+        )
+    assert booked == [len(EXE) * 10]  # the announced size
+    assert not list(tmp_path.glob("*"))
+
+
+def test_a_download_without_announced_size_books_space_as_it_grows(tmp_path, monkeypatch):
+    monkeypatch.setattr("iafd.download.RESERVE_STEP", 1000)
+    monkeypatch.setattr("iafd.download.CHUNK", 1000)
+    booked = []
+
+    def handler(request):
+        return httpx.Response(200, content=iter([EXE * 30]))  # streamed, no length
+
+    result = download(
+        "https://x.test/a.exe",
+        tmp_path,
+        10**9,
+        transport=httpx.MockTransport(handler),
+        reserve=booked.append,
+    )
+    assert result.size == len(EXE) * 30
+    assert booked and booked == sorted(booked) and booked[-1] >= result.size
 
 
 def test_a_download_that_never_ends_is_stopped(tmp_path, monkeypatch):
@@ -202,7 +345,6 @@ def small_upload_client(tmp_path):
     """The web layer with a 1 MB upload limit and sign-in bypassed."""
     from fastapi.testclient import TestClient
 
-    from iafd.config import Settings
     from iafd.web import create_app
 
     from .demo import DemoAuth
@@ -300,7 +442,6 @@ def test_an_upload_within_the_limit_is_accepted(small_upload_client):
 def test_an_upload_without_session_is_refused_before_its_body_is_read(tmp_path):
     from fastapi.testclient import TestClient
 
-    from iafd.config import Settings
     from iafd.web import create_app
 
     settings = Settings(tenant_id="t", client_id="c", config_dir=tmp_path, work_dir=tmp_path / "w")

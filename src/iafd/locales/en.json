@@ -254,6 +254,7 @@
   "error.download_slow": "The download took too long and was stopped. Try again, or download the file and upload it instead.",
   "error.too_many_jobs": "You already have several downloads or publications in progress. Wait for one to finish, then try again.",
   "error.disk_full": "The server is running out of disk space. Try again later, or ask the person who runs the tool to free some space.",
+  "error.server_busy": "Too many downloads or publications are running on the server right now. Try again in a few minutes.",
   "error.download_blocked": "This link leads to a private or local address, which the server does not download from. For a software share on the local network, list its network in DOWNLOAD_ALLOWED_NETWORKS (README).",
   "error.url_credentials": "A link cannot carry a user name or password",
   "error.too_large": "The file is larger than the allowed size",

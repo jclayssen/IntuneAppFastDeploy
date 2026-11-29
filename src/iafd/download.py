@@ -24,6 +24,8 @@ import httpx
 
 USER_AGENT = "Mozilla/5.0 (compatible; IntuneAppFastDeploy)"
 CHUNK = 1024 * 1024
+# Without an announced size, disk space is booked again each time this much more arrives.
+RESERVE_STEP = 256 * 1024 * 1024
 MSI_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 EXE_MAGIC = b"MZ"
 # A server that sends a byte now and then would hold a job and its disk forever.
@@ -166,11 +168,14 @@ def download(
     progress: Callable[[int, int | None], None] | None = None,
     transport: httpx.BaseTransport | None = None,
     allowed_networks: Iterable[Network | str] = (),
+    reserve: Callable[[int], None] | None = None,
 ) -> DownloadResult:
     """Stream ``url`` into ``dest_dir``. Only MSI and EXE files are accepted.
 
     Only public addresses are reached, plus ``allowed_networks``; ``transport``
-    replaces that guard and is meant for tests.
+    replaces that guard and is meant for tests. ``reserve`` is told how large the
+    file will be, from its announced size, then again whenever the file grows past
+    what was booked; it raises to stop the download when the disk has no room.
     """
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
@@ -203,6 +208,10 @@ def download(
                 total = None
             if total and total > max_bytes:
                 raise DownloadError("error.too_large")
+            booked = 0
+            if reserve and total:
+                reserve(total)
+                booked = total
             name = _name_from_headers(response)
             with tmp.open("wb") as out:
                 for chunk in response.iter_bytes(CHUNK):
@@ -213,6 +222,9 @@ def download(
                     size += len(chunk)
                     if size > max_bytes:
                         raise DownloadError("error.too_large")
+                    if reserve and size > booked:
+                        booked = min(size + RESERVE_STEP, max_bytes)
+                        reserve(booked)
                     if time.monotonic() > deadline:
                         raise DownloadError("error.download_slow")
                     digest.update(chunk)
@@ -222,7 +234,7 @@ def download(
     except httpx.HTTPError as exc:
         tmp.unlink(missing_ok=True)
         raise DownloadError("error.download_failed", type(exc).__name__) from exc
-    except DownloadError:
+    except Exception:  # a refused download, or no room left for it on the disk
         tmp.unlink(missing_ok=True)
         raise
     if kind is None:

@@ -66,6 +66,7 @@ Out of scope:
 
 - Keep the tool on `localhost` or an internal network. Do not expose it to the Internet unless you have to.
 - Away from `localhost`, use the HTTPS front door.
+- If the tool can be reached by people who should not use it, limit the request rate in your reverse proxy, at least on `/auth/login`: that page is public. The tool itself forgets the oldest sign-ins started and not finished beyond 500, so a flood of requests cannot fill its memory, but it can still push out the sign-in of a real administrator, who then only has to start again.
 - Limit who can sign in with **Assignment required** on the enterprise application in Entra ID, assigned to a group of Intune administrators. `ALLOWED_USERS` only guards the interface: anyone in the tenant can otherwise get a token for this client ID with the permissions consented on it, without going through the tool.
 - Grant only the permissions you use. The base permission already lets the signed-in person run any program as SYSTEM on every device. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups holding Azure roles): do not grant it if existing groups are enough.
 - Keep *Allow public client flows* set to **No** on the app registration, never add *Application* permissions or a secret to it, and give the tool an app registration of its own.
@@ -144,6 +145,7 @@ Hors périmètre :
 
 - Gardez l'outil sur `localhost` ou sur un réseau interne. Ne l'exposez pas sur Internet sans nécessité.
 - En dehors de `localhost`, utilisez le frontal HTTPS.
+- Si l'outil est joignable par des personnes qui ne doivent pas l'utiliser, limitez le débit des requêtes dans votre proxy inverse, au moins sur `/auth/login` : cette page est publique. L'outil oublie lui-même les plus anciennes connexions commencées et non terminées au-delà de 500, pour qu'un afflux de requêtes ne remplisse pas sa mémoire, mais cet afflux peut encore évincer la connexion d'un vrai administrateur, qui n'a alors qu'à recommencer.
 - Limitez qui peut se connecter avec **Affectation requise** sur l'application d'entreprise dans Entra ID, affectée à un groupe d'administrateurs Intune. `ALLOWED_USERS` ne protège que l'interface : sans cela, n'importe qui dans le tenant peut obtenir un jeton pour cet ID client avec les autorisations consenties, sans passer par l'outil.
 - N'accordez que les autorisations utilisées. L'autorisation de base permet déjà à la personne connectée d'exécuter n'importe quel programme en SYSTEM sur tous les postes. `Group.ReadWrite.All` peut modifier n'importe quel groupe du tenant (exclusions d'accès conditionnel, groupes portant des rôles Azure) : ne l'accordez pas si des groupes existants suffisent.
 - Laissez *Autoriser les flux clients publics* sur **Non** dans l'inscription d'application, n'y ajoutez jamais d'autorisation *Application* ni de secret, et donnez à l'outil une inscription d'application à lui.
