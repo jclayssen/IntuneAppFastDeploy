@@ -5,7 +5,8 @@
   ],
   "extends": [
     "config:recommended",
-    ":dependencyDashboard"
+    ":dependencyDashboard",
+    "helpers:pinGitHubActionDigests"
   ],
   "automerge": false,
   "platformAutomerge": false,

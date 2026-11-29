@@ -278,6 +278,62 @@ function Get-UninstallPlan {
     return (Get-InstallerPlan -Entry $Entry)
 }
 
+# Accounts allowed to change what an administrator runs: a change by them gains nothing.
+$TrustedSids = @(
+    'S-1-5-18', # SYSTEM
+    'S-1-5-32-544', # Administrators
+    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+)
+
+function Test-Elevated {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-WriteRisk {
+    # Who, besides the trusted accounts, could change this file, or put a file in this
+    # folder (a DLL loaded by the uninstaller): a short reason, or $null when nobody.
+    param([string]$Path, [switch]$Folder)
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($TrustedSids -notcontains $owner) { return ($Path + ' is owned by ' + $owner) }
+    $rights = [System.Security.AccessControl.FileSystemRights]
+    if ($Folder) {
+        $mask = [long]($rights::WriteData -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
+    }
+    else {
+        $mask = [long]($rights::WriteData -bor $rights::AppendData -bor $rights::Delete -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
+    }
+    $mask = $mask -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
+    $inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        # An entry that only applies to what will be created inside does not apply here.
+        if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
+        $sid = $rule.IdentityReference.Value
+        if ($TrustedSids -contains $sid) { continue }
+        if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return ($sid + ' can change ' + $Path) }
+    }
+    return $null
+}
+
+function Get-UnsafeUninstaller {
+    # Why an administrator must not run this plan, or $null. A standard account that can
+    # replace the uninstaller, or drop a DLL next to it, would have it run as SYSTEM.
+    param($Plan)
+    $path = $Plan.File
+    if (-not $path) { $path = Get-UninstallerPath -UninstallString $Plan.Line }
+    if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+    $path = [Environment]::ExpandEnvironmentVariables($path.Trim())
+    # A bare program name is found in the Windows folders, which only administrators change.
+    if (-not [System.IO.Path]::IsPathRooted($path)) { return $null }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $risk = Get-WriteRisk -Path $path
+    if ($null -eq $risk) { $risk = Get-WriteRisk -Path (Split-Path -Parent $path) -Folder }
+    return $risk
+}
+
 function Invoke-Plan {
     # Runs the command and returns its exit code, or $null when it had to be stopped.
     param($Plan)
@@ -318,12 +374,21 @@ function Remove-RegistrySoftware {
     param($Entries)
     $failed = 0
     $restart = $false
+    $elevated = Test-Elevated
     foreach ($entry in $Entries) {
         $label = $entry.Name + ' ' + $entry.Version
         $plan = Get-UninstallPlan -Entry $entry
         if ($null -eq $plan) {
             Write-Log ($label + ': no silent uninstall method. Uninstall string: ' + $entry.UninstallString)
             Write-Output ($label + ': no silent uninstall method, a command is needed')
+            $failed++
+            continue
+        }
+        $risk = $null
+        if ($elevated) { $risk = Get-UnsafeUninstaller -Plan $plan }
+        if ($risk) {
+            Write-Log ($label + ': not run, its uninstaller can be changed by a standard account: ' + $risk)
+            Write-Output ($label + ': not run, its uninstaller can be changed by a standard account')
             $failed++
             continue
         }

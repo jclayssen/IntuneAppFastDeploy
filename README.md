@@ -373,6 +373,8 @@ On each device the script looks for the program by its **exact name** and remove
 | None of these | The device reports a failure and nothing is run. You then add the vendor's silent command to the rule. |
 | Microsoft Store app | Removed for every user of the device. |
 
+The script runs as SYSTEM. Before it starts an uninstaller, it checks who can change it: if an account other than SYSTEM and the administrators owns it, can modify it, or can add a file to its folder (where a planted DLL would be loaded), it is **not run** and the device reports *not run, its uninstaller can be changed by a standard account*. Otherwise a standard user could replace it and have their own program run as SYSTEM. This happens with programs installed for the whole machine in a folder users can write to (`C:\ProgramData\…`, `C:\Tools\…`); programs in *Program Files* are not affected. Remove such a program by hand, or fix the rights of its folder first.
+
 You do not have to say how the program was installed: by default (**Automatic**) the script looks in *Programs and features*, then in the Store, and recognises the installer from what it left on the device. Switches only come from the installer it recognised, never from trying at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
 
 ### Creating a removal
@@ -529,6 +531,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), a download is stopped after 4 hours, and nothing starts when less than 1 GB is free on the server. |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed (comma-separated, CIDR allowed). Only the access log uses them. Behind the HTTPS front door, set the address of its network (for example `172.16.0.0/12`) to log the real address of each visitor; never `*` when the port can be reached by others. |
 | `CLIENT_SECRET` | empty | Only for a registration of type *Web* with a secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | Microsoft public cloud | For national clouds. Not tested. |
 

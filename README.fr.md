@@ -375,6 +375,8 @@ Sur chaque poste, le script cherche le logiciel par son **nom exact** et le reti
 | Rien de tout cela | Le poste remonte un échec et rien n'est lancé. Vous ajoutez alors à la règle la commande silencieuse de l'éditeur. |
 | Application du Microsoft Store | Retirée pour tous les utilisateurs du poste. |
 
+Le script tourne en SYSTEM. Avant de lancer un désinstalleur, il vérifie qui peut le modifier : si un compte autre que SYSTEM et les administrateurs en est propriétaire, peut le modifier, ou peut ajouter un fichier dans son dossier (où une DLL déposée serait chargée), il n'est **pas lancé** et le poste remonte *not run, its uninstaller can be changed by a standard account*. Sinon, un utilisateur standard pourrait le remplacer et faire exécuter son propre programme en SYSTEM. Cela concerne les logiciels installés pour toute la machine dans un dossier où les utilisateurs peuvent écrire (`C:\ProgramData\…`, `C:\Tools\…`) ; ceux de *Program Files* ne sont pas concernés. Retirez un tel logiciel à la main, ou corrigez d'abord les droits de son dossier.
+
 Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**Automatique**), le script le cherche dans *Programmes et fonctionnalités* puis dans le Store, et reconnaît l'installeur à ce qu'il a laissé sur le poste. Les options ne viennent que de l'installeur reconnu, jamais d'un essai au hasard. Certains vieux logiciels n'ont aucune désinstallation silencieuse : ceux-là ne peuvent pas être retirés automatiquement, ni par cet outil ni par un autre.
 
 ### Créer une désinstallation
@@ -531,6 +533,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `MAX_DOWNLOAD_MB` | `8192` | Taille maximale d'un installeur. Quelle que soit cette valeur, chaque personne a au plus 3 téléchargements ou publications à la fois (un quatrième remplace le plus ancien qui attend sur son écran de vérification), un téléchargement est arrêté au bout de 4 heures, et rien ne démarre quand il reste moins de 1 Go libre sur le serveur. |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(vide)* | Réseaux privés qu'un lien de téléchargement peut atteindre, en notation CIDR séparée par des virgules (par exemple `10.0.5.0/24`). Par défaut, le serveur ne télécharge que depuis des adresses publiques : un lien, ou une redirection, vers une adresse privée, locale ou le service de métadonnées cloud (`169.254.169.254`) est refusé, pour que l'outil ne permette pas d'atteindre ce que seul le serveur peut atteindre. N'indiquez un réseau ici que pour un partage de logiciels. Les proxys définis dans l'environnement ne sont pas utilisés pour les téléchargements. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Adresses dont les en-têtes `X-Forwarded-For` et `X-Forwarded-Proto` sont crus (séparées par des virgules, CIDR accepté). Seul le journal d'accès s'en sert. Derrière la porte d'entrée HTTPS, indiquez l'adresse de son réseau (par exemple `172.16.0.0/12`) pour journaliser l'adresse réelle de chaque visiteur ; jamais `*` si d'autres peuvent atteindre le port. |
 | `CLIENT_SECRET` | vide | Uniquement pour une inscription de type *Web* avec secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. Non testé. |
 
