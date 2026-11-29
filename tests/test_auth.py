@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from iafd import auth as auth_module
 from iafd.auth import Auth, AuthError
 from iafd.config import Settings
 
@@ -67,6 +68,34 @@ def test_a_login_answer_cannot_be_replayed_or_forged():
     auth.finish_login({"state": "s1", "code": "good"})
     with pytest.raises(AuthError, match="error.login_expired"):
         auth.finish_login({"state": "s1", "code": "good"})
+
+
+def test_login_callback_is_bound_to_the_browser_that_started_it():
+    auth = make()
+    auth.begin_login("browser-a")
+
+    with pytest.raises(AuthError, match="error.login_expired"):
+        auth.finish_login({"state": "s1", "code": "good"}, "browser-b")
+
+    session = auth.finish_login({"state": "s1", "code": "good"}, "browser-a")
+    assert session.user_id == "oid-1"
+
+
+def test_pending_sign_ins_are_capped_and_the_oldest_are_forgotten(monkeypatch):
+    monkeypatch.setattr(auth_module, "MAX_PENDING_LOGINS", 3)
+    auth = make()
+    states = iter(f"s{index}" for index in range(1, 100))
+    auth._client.initiate_auth_code_flow = lambda *_, **__: {
+        "state": (state := next(states)),
+        "auth_uri": f"https://login.test/authorize?state={state}",
+    }
+    for _ in range(5):
+        auth.begin_login()
+
+    assert list(auth._flows) == ["s3", "s4", "s5"]
+    with pytest.raises(AuthError, match="error.login_expired"):
+        auth.finish_login({"state": "s1", "code": "good"})
+    assert auth.finish_login({"state": "s5", "code": "good"}).user_id == "oid-1"
 
 
 def test_refused_code_and_user_restriction():

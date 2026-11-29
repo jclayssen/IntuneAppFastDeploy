@@ -17,7 +17,11 @@ import msal
 from .config import BASE_PERMISSION, Settings, is_granted
 
 COOKIE = "iafd_session"
+FLOW_COOKIE = "iafd_login_flow"
 LOGIN_TTL = 600
+# Sign-ins started and not finished yet. /auth/login is public: beyond this, the oldest
+# ones are forgotten, so that a flood of requests cannot fill the memory.
+MAX_PENDING_LOGINS = 500
 TOKEN_MARGIN = 300  # a token this close to its end is renewed before being used
 _NOT_PERMISSIONS = {"openid", "profile", "offline_access", "email", ".default"}
 
@@ -69,7 +73,7 @@ class Auth:
         self.settings = settings
         self._lock = threading.RLock()
         self._client: msal.ClientApplication | None = None
-        self._flows: dict[str, tuple[float, dict]] = {}
+        self._flows: dict[str, tuple[float, dict, str | None]] = {}
         self._sessions: dict[str, Session] = {}
 
     @property
@@ -92,7 +96,7 @@ class Auth:
                     )
             return self._client
 
-    def begin_login(self) -> str:
+    def begin_login(self, browser_binding: str | None = None) -> str:
         """Return the Microsoft sign-in URL to send the browser to."""
         if not self.settings.configured:
             raise AuthError("error.not_configured")
@@ -107,14 +111,21 @@ class Auth:
                 raise AuthError("error.login_unreachable", type(exc).__name__) from exc
             if "auth_uri" not in flow:
                 raise AuthError("error.login_failed", str(flow.get("error_description", "")))
-            self._flows[flow["state"]] = (now + LOGIN_TTL, flow)
+            while len(self._flows) >= MAX_PENDING_LOGINS:
+                del self._flows[next(iter(self._flows))]  # the oldest: dicts keep insertion order
+            self._flows[flow["state"]] = (now + LOGIN_TTL, flow, browser_binding)
             return flow["auth_uri"]
 
-    def finish_login(self, query: dict[str, str]) -> Session:
+    def finish_login(self, query: dict[str, str], browser_binding: str | None = None) -> Session:
         with self._lock:
-            entry = self._flows.pop(query.get("state", ""), None)
+            state = query.get("state", "")
+            entry = self._flows.get(state)
             if entry is None or entry[0] < time.time():
+                self._flows.pop(state, None)
                 raise AuthError("error.login_expired")
+            if entry[2] is not None and not secrets.compare_digest(entry[2], browser_binding or ""):
+                raise AuthError("error.login_expired")
+            self._flows.pop(state)
             try:
                 result = self._app().acquire_token_by_auth_code_flow(entry[1], query)
             except Exception as exc:  # noqa: BLE001 - state mismatch, no network, ...
