@@ -66,7 +66,11 @@ Out of scope:
 
 - Keep the tool on `localhost` or an internal network. Do not expose it to the Internet unless you have to.
 - Away from `localhost`, use the HTTPS front door.
-- Limit who can sign in (`ALLOWED_USERS`, or *Assignment required* on the enterprise application in Entra ID).
+- Limit who can sign in with **Assignment required** on the enterprise application in Entra ID, assigned to a group of Intune administrators. `ALLOWED_USERS` only guards the interface: anyone in the tenant can otherwise get a token for this client ID with the permissions consented on it, without going through the tool.
+- Grant only the permissions you use. The base permission already lets the signed-in person run any program as SYSTEM on every device. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups holding Azure roles): do not grant it if existing groups are enough.
+- Keep *Allow public client flows* set to **No** on the app registration, never add *Application* permissions or a secret to it, and give the tool an app registration of its own.
+- Protect the sign-in with Conditional Access aimed at this application: phishing-resistant MFA, a compliant device, a short sign-in frequency.
+- Prefer just-in-time roles (Privileged Identity Management) for the Intune administrators, and turn on Intune *Multi Admin Approval* for apps and scripts, so that one stolen session is not enough to push a program to the devices.
 - Update regularly: `docker compose pull && docker compose up -d`.
 - Compare the SHA-256 fingerprint shown on the review screen with the one published by the vendor before publishing an installer.
 
@@ -140,6 +144,10 @@ Hors périmètre :
 
 - Gardez l'outil sur `localhost` ou sur un réseau interne. Ne l'exposez pas sur Internet sans nécessité.
 - En dehors de `localhost`, utilisez le frontal HTTPS.
-- Limitez qui peut se connecter (`ALLOWED_USERS`, ou *Affectation requise* sur l'application d'entreprise dans Entra ID).
+- Limitez qui peut se connecter avec **Affectation requise** sur l'application d'entreprise dans Entra ID, affectée à un groupe d'administrateurs Intune. `ALLOWED_USERS` ne protège que l'interface : sans cela, n'importe qui dans le tenant peut obtenir un jeton pour cet ID client avec les autorisations consenties, sans passer par l'outil.
+- N'accordez que les autorisations utilisées. L'autorisation de base permet déjà à la personne connectée d'exécuter n'importe quel programme en SYSTEM sur tous les postes. `Group.ReadWrite.All` peut modifier n'importe quel groupe du tenant (exclusions d'accès conditionnel, groupes portant des rôles Azure) : ne l'accordez pas si des groupes existants suffisent.
+- Laissez *Autoriser les flux clients publics* sur **Non** dans l'inscription d'application, n'y ajoutez jamais d'autorisation *Application* ni de secret, et donnez à l'outil une inscription d'application à lui.
+- Protégez la connexion par un accès conditionnel ciblant cette application : MFA résistante au phishing, appareil conforme, fréquence de connexion courte.
+- Préférez des rôles à la demande (Privileged Identity Management) pour les administrateurs Intune, et activez l'*approbation multi-administrateurs* d'Intune pour les applications et les scripts : une session volée ne suffit alors plus à pousser un programme sur les postes.
 - Mettez à jour régulièrement : `docker compose pull && docker compose up -d`.
 - Avant de publier un installeur, comparez l'empreinte SHA-256 affichée sur l'écran de vérification à celle publiée par l'éditeur.
