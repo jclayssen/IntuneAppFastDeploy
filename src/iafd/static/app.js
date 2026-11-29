@@ -319,10 +319,28 @@ function showLogin(reason) {
 
 // ---------------------------------------------------------------- app list
 
+// A small tile with the first letter of a name, colored from its publisher: rows of
+// software are told apart at a glance. Decoration only, hidden from screen readers.
+const TILE_HUES = 8;
+function tile(name, publisher) {
+  const key = (publisher || name || "").trim().toLowerCase();
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  const letter = (name || "").match(/[\p{L}\p{N}]/u)?.[0] || "?";
+  return h("span", { class: `tile hue-${hash % TILE_HUES}`, "aria-hidden": "true" }, letter.toUpperCase());
+}
+
+// The name cell of a software row: the tile, then the name that opens it.
+function namedCell(name, publisher, open) {
+  return h("td", {}, h("span", { class: "named" }, tile(name, publisher), button(name, open, "linkish")));
+}
+
 // The sections of the tool. One whose permissions the Entra app registration does not
 // grant stays in place, marked as locked: opening it says why.
 function drawNav(current) {
   if (current) section = current;
+  // Each section has its own accent color (style.css).
+  document.documentElement.dataset.section = section;
   const locked = !config.device_inventory;
   const tab = (key, label, open, isLocked = false) =>
     h(
@@ -423,16 +441,16 @@ async function showApps() {
           h(
             "tr",
             {},
-            h("td", {}, button(app.name, () => showApp(app.id), "linkish")),
+            namedCell(app.name, app.publisher, () => showApp(app.id)),
             h("td", {}, app.version || "—"),
             h("td", {}, app.publisher),
             h(
               "td",
               {},
-              h("span", { class: `badge ${app.assigned ? "ok" : ""}` }, t(app.assigned ? "apps.assigned" : "apps.unassigned")),
-              app.superseded_count ? [" ", h("span", { class: "badge" }, t("apps.superseded"))] : null,
+              h("span", { class: `badge ${app.assigned ? "ok" : "idle"}` }, t(app.assigned ? "apps.assigned" : "apps.unassigned")),
+              app.superseded_count ? [" ", h("span", { class: "badge superseded" }, t("apps.superseded"))] : null,
             ),
-            h("td", { class: "actions" }, button(t("action.update"), () => showWizard(app.id), "small")),
+            h("td", { class: "actions" }, button(t("action.update"), () => showWizard(app.id), "small ghost")),
           ),
         ),
       ),
@@ -686,7 +704,7 @@ function stageEditor(title, hint, stage, options = {}) {
   draw();
   const node = h(
     "div",
-    { class: "stage ge" },
+    { class: `stage ge ${options.ring ? `ring-${options.ring}` : ""}` },
     h("div", { class: "ge-top" }, h("h3", {}, title), hint ? h("p", { class: "hint" }, hint) : null),
     options.noIntent
       ? null
@@ -927,10 +945,10 @@ async function showApp(appId, flash = null) {
   }
   if (mine !== screenNumber) return;
   const { app } = detail;
-  const stageClass = detail.stage === "production" ? "ok" : detail.stage === "pilot" ? "pilot" : "";
+  const stageClass = { production: "ok", pilot: "pilot", assigned: "info" }[detail.stage] || "idle";
   const message = h("div", {});
-  const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), detail.rollout.pilot);
-  const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), detail.rollout.prod);
+  const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), detail.rollout.pilot, { ring: "pilot" });
+  const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), detail.rollout.prod, { ring: "prod" });
   const notifications = notifySelect(detail.rollout.notifications);
   const assignmentText = (item) => {
     const label = { allDevices: t("target.all_devices"), allUsers: t("target.all_users"), exclusion: t("target.exclusion") }[item.type];
@@ -954,6 +972,7 @@ async function showApp(appId, flash = null) {
     h(
       "div",
       { class: "head" },
+      h("span", { class: "head-tile" }, tile(app.name, app.publisher)),
       h("h1", {}, app.name, " ", h("span", { class: `badge ${stageClass}` }, t(`stage.${detail.stage}`))),
       button(t("action.back"), showApps, "ghost"),
       button(t("action.update"), () => showWizard(appId)),
@@ -1311,8 +1330,8 @@ function showReview(job, appId) {
   } else {
     const architecture = select([["any", t("arch.any")], ["x64", "x64"], ["x86", "x86"], ["arm64", "ARM64"]], form.architecture);
     const runAs = select([["system", t("run_as.system")], ["user", t("run_as.user")]], form.run_as);
-    const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), rollout.pilot);
-    const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), rollout.prod);
+    const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), rollout.pilot, { ring: "pilot" });
+    const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), rollout.prod, { ring: "prod" });
     const target = select([["none", t("rollout.to_none")], ["pilot", t("rollout.to_pilot")], ["prod", t("rollout.to_prod")]], "none");
     const notifications = notifySelect(rollout.notifications);
     options = h(
@@ -1522,7 +1541,7 @@ function showInventory(tab = "software", query = "") {
           h(
             "tr",
             {},
-            h("td", {}, button(item.name, () => showSoftware(item, search.value), "linkish")),
+            namedCell(item.name, item.publisher, () => showSoftware(item, search.value)),
             h("td", {}, item.publisher || "—"),
             h("td", {}, item.versions.length === 1 ? item.versions[0].version || "—" : t("inventory.several", { count: item.versions.length })),
             h("td", {}, String(item.installs)),
@@ -2050,7 +2069,8 @@ async function showRemoval(ruleId) {
   const { rule, results } = detail;
   const message = h("div", {});
   const targets = stageEditor(t("removal.targets"), t("removal.targets_hint"), { targets: rule.targets }, { noIntent: true });
-  const badge = (state) => h("span", { class: `badge ${state === "removed" ? "ok" : state === "failed" ? "failed" : ""}` }, t(`removal.state_${state}`));
+  const STATE_CLASS = { removed: "ok", failed: "failed", pending: "pilot", absent: "idle", not_applicable: "idle" };
+  const badge = (state) => h("span", { class: `badge ${STATE_CLASS[state] || "idle"}` }, t(`removal.state_${state}`));
   const counts = results.available
     ? Object.entries(results.counts)
         .map(([state, count]) => `${t(`removal.state_${state}`)} : ${count}`)
