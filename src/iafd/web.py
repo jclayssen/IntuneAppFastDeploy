@@ -28,6 +28,11 @@ HERE = Path(__file__).parent
 STATIC = HERE / "static"
 LOCALES = HERE / "locales"
 CSRF_HEADER = "x-iafd"
+UPLOAD_PATH = "/api/analyze/upload"
+# Every body but an upload is a small JSON document.
+MAX_JSON_BODY = 1024 * 1024
+# Room for the multipart boundaries, part headers and form fields around the file.
+MULTIPART_OVERHEAD = 1024 * 1024
 
 
 def available_languages() -> dict[str, str]:
@@ -54,7 +59,16 @@ def create_app(
     removals = RemovalStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
     jobs = JobManager(settings.work_dir)
-    app = FastAPI(title="IntuneAppFastDeploy", docs_url=None, redoc_url=None, openapi_url=None)
+    upload_limit = settings.max_download_mb * 1024 * 1024
+    # FastAPI reads and spools a multipart body before the route runs, so the size is
+    # enforced while the body arrives (Content-Length or not), not in the route.
+    app = FastAPI(
+        title="IntuneAppFastDeploy",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        max_body_size=MAX_JSON_BODY,
+    )
 
     def make_graph(session: Session) -> Graph:
         def token() -> str:
@@ -123,6 +137,16 @@ def create_app(
         JobLimitError,
     ):
         app.add_exception_handler(known, known_error)
+
+    @app.middleware("http")
+    async def refuse_anonymous_uploads(request: Request, call_next):
+        """Refuse an upload before its body is read when the route would refuse it anyway."""
+        if request.method == "POST" and request.url.path == UPLOAD_PATH:
+            try:
+                current(request)
+            except HTTPException as exc:
+                return http_error(request, exc)
+        return await call_next(request)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -793,14 +817,14 @@ def create_app(
         app_id = str(body.get("app_id") or "")
         return start_analysis(session, identifier(app_id) if app_id else "", fetch).public()
 
-    @app.post("/api/analyze/upload")
+    @app.post(UPLOAD_PATH, max_body_size=upload_limit + MULTIPART_OVERHEAD)
     def analyze_upload(
         request: Request,
         file: UploadFile = File(...),  # noqa: B008
         app_id: str = Form(""),
     ) -> dict:
         session = current(request)
-        limit = settings.max_download_mb * 1024 * 1024
+        limit = upload_limit
         name = file.filename or "setup"
 
         def save(job: Job) -> None:

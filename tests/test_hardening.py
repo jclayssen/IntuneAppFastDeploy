@@ -192,3 +192,146 @@ def test_the_package_is_only_sent_to_azure_storage(uri):
 def test_azure_storage_addresses_are_accepted():
     client, _ = graph_answering()
     client.check_storage_uri("https://account.blob.core.windows.net/c/b?sig=1")
+
+
+# ---------------------------------------------------------------- request body limits
+
+
+@pytest.fixture
+def small_upload_client(tmp_path):
+    """The web layer with a 1 MB upload limit and sign-in bypassed."""
+    from fastapi.testclient import TestClient
+
+    from iafd.config import Settings
+    from iafd.web import create_app
+
+    from .demo import DemoAuth
+
+    settings = Settings(
+        tenant_id="t",
+        client_id="c",
+        config_dir=tmp_path / "config",
+        work_dir=tmp_path / "work",
+        max_download_mb=1,
+    )
+    with TestClient(create_app(settings, auth=DemoAuth([]))) as client:
+        client.headers["X-IAFD"] = "1"
+        yield client
+
+
+def multipart(size: int) -> tuple[bytes, str]:
+    boundary = "iafdboundary"
+    body = (
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.exe"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        + b"MZ"
+        + b"\x00" * size
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def test_an_upload_declared_too_large_is_refused_before_it_is_read(small_upload_client):
+    body, content_type = multipart(3 * 1024 * 1024)
+    response = small_upload_client.post(
+        "/api/analyze/upload", content=body, headers={"Content-Type": content_type}
+    )
+    assert response.status_code == 413
+
+
+def test_an_upload_without_length_is_cut_off_at_the_limit(small_upload_client):
+    """Sent in chunks with no Content-Length: the server stops reading near the limit."""
+    import asyncio
+
+    body, content_type = multipart(3 * 1024 * 1024)
+    chunk = 64 * 1024
+    pieces = [body[i : i + chunk] for i in range(0, len(body), chunk)]
+    read = []
+    sent = []
+
+    async def receive():
+        index = len(read)
+        read.append(index)
+        return {
+            "type": "http.request",
+            "body": pieces[index],
+            "more_body": index < len(pieces) - 1,
+        }
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/analyze/upload",
+        "raw_path": b"/api/analyze/upload",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", content_type.encode()),
+            (b"transfer-encoding", b"chunked"),
+            (b"x-iafd", b"1"),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("testserver", 80),
+    }
+    asyncio.run(small_upload_client.app(scope, receive, send))
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+    # 1 MB of file plus 1 MB of multipart room, out of the 3 MB sent.
+    assert len(read) * chunk <= 2 * 1024 * 1024 + chunk
+    assert len(read) < len(pieces)
+
+
+def test_an_upload_within_the_limit_is_accepted(small_upload_client):
+    response = small_upload_client.post(
+        "/api/analyze/upload", files={"file": ("small.exe", EXE)}, data={}
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_an_upload_without_session_is_refused_before_its_body_is_read(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from iafd.config import Settings
+    from iafd.web import create_app
+
+    settings = Settings(tenant_id="t", client_id="c", config_dir=tmp_path, work_dir=tmp_path / "w")
+    read = []
+
+    def chunks():
+        read.append(1)
+        yield b"x" * 1024
+
+    with TestClient(create_app(settings)) as anonymous:
+        response = anonymous.post(
+            "/api/analyze/upload",
+            content=chunks(),
+            headers={"Content-Type": "multipart/form-data; boundary=b", "X-IAFD": "1"},
+        )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "error.sign_in_required"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_an_upload_without_the_anti_csrf_header_is_refused(small_upload_client):
+    del small_upload_client.headers["X-IAFD"]
+    response = small_upload_client.post(
+        "/api/analyze/upload", files={"file": ("small.exe", EXE)}, data={}
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "error.csrf"
+
+
+def test_a_json_body_larger_than_a_megabyte_is_refused(small_upload_client):
+    response = small_upload_client.post(
+        "/api/analyze", json={"url": "https://x.test/a.exe", "pad": "x" * (2 * 1024 * 1024)}
+    )
+    assert response.status_code == 413
