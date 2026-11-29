@@ -39,9 +39,11 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          Install-Module Pester -MinimumVersion 5.5.0 -Force -SkipPublisherCheck -Scope CurrentUser
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          Import-Module Pester -MinimumVersion 5.5.0
+          # Exact versions: a new release of either must not change the test run unseen.
+          Install-Module Pester -RequiredVersion 6.2.0 -Force -SkipPublisherCheck -Scope CurrentUser
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
+          Import-Module Pester -RequiredVersion 6.2.0
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
           $configuration = New-PesterConfiguration
           $configuration.Run.Path = 'tests/windows'
           $configuration.Run.Exit = $true

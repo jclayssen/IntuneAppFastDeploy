@@ -4,7 +4,7 @@
 # control, so every branch of the script is exercised without depending on a
 # vendor. Two tests install and remove the real 7-Zip (MSI, then EXE).
 #
-# Needs administrator rights (it writes to HKLM) and Pester 5.
+# Needs administrator rights (it writes to HKLM) and Pester 6.2 (the version pinned in CI).
 
 BeforeAll {
     $script:Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
