@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import shutil
 import threading
@@ -22,12 +23,17 @@ from .store import StoreError
 JOB_TTL = 6 * 3600
 # Each job can hold several copies of an installer on disk (file, zip, encrypted copy).
 MAX_JOBS_PER_USER = 3
+# Downloads and publications running at once, all people together (MAX_BUSY_JOBS).
+MAX_BUSY_JOBS = 8
 MIN_FREE_BYTES = 1024**3
+# The installer, its zip and the encrypted copy can all be on disk while a package is built.
+COPIES_ON_DISK = 3
 BUSY = ("running", "publishing")
+JOB_ID = re.compile(r"^[A-Za-z0-9_-]{16}$")
 
 
 class JobLimitError(Exception):
-    """Too many jobs at once for one person, or too little room left on the disk."""
+    """Too many jobs at once, or too little room left on the disk."""
 
     def __init__(self, code: str = "error.too_many_jobs") -> None:
         super().__init__(code)
@@ -49,6 +55,7 @@ class Job:
     result: dict = field(default_factory=dict)
     data: dict = field(default_factory=dict)  # server-side only, never sent to the browser
     created: float = field(default_factory=time.time)
+    reserved: int = 0  # bytes of disk this job may still fill, see JobManager.reserve
 
     def set_step(self, step: str) -> None:
         self.step = step
@@ -90,19 +97,54 @@ def describe_error(exc: Exception) -> dict:
     return {"code": "error.unexpected", "detail": type(exc).__name__}
 
 
+def _disk_used(path: Path) -> int:
+    """Bytes held by the files under ``path`` (0 once it is gone)."""
+    try:
+        return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+    except OSError:
+        return 0
+
+
 class JobManager:
-    def __init__(self, work_dir: Path) -> None:
+    def __init__(self, work_dir: Path, max_busy_jobs: int = MAX_BUSY_JOBS) -> None:
         self.work_dir = work_dir
+        self.max_busy_jobs = max_busy_jobs
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
-        shutil.rmtree(work_dir, ignore_errors=True)
+        self._reserve_lock = threading.Lock()
         work_dir.mkdir(parents=True, exist_ok=True)
+        # Remove only directories this process could have created as job workspaces.
+        # Never recursively delete WORK_DIR itself: a mistaken WORK_DIR setting must
+        # not erase an unrelated directory such as /config or /tmp at startup.
+        for child in work_dir.iterdir():
+            if JOB_ID.fullmatch(child.name) and child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+        self._stop_sweeper = threading.Event()
+        self._sweeper: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._sweeper and self._sweeper.is_alive():
+            return
+        self._stop_sweeper.clear()
+        self._sweeper = threading.Thread(
+            target=self._sweep_periodically, daemon=True, name="job-sweeper"
+        )
+        self._sweeper.start()
+
+    def _sweep_periodically(self) -> None:
+        while not self._stop_sweeper.wait(60):
+            self.purge()
+
+    def close(self) -> None:
+        self._stop_sweeper.set()
 
     def create(self, owner: str) -> Job:
         self.purge()
         if shutil.disk_usage(self.work_dir).free < MIN_FREE_BYTES:
             raise JobLimitError("error.disk_full")
         with self._lock:
+            if sum(job.state in BUSY for job in self._jobs.values()) >= self.max_busy_jobs:
+                raise JobLimitError("error.server_busy")
             mine = sorted(
                 (job for job in self._jobs.values() if job.owner == owner and job.state != "done"),
                 key=lambda job: job.created,
@@ -120,8 +162,29 @@ class JobManager:
             self._jobs[job_id] = job
         for old in evicted:
             shutil.rmtree(old.work_dir, ignore_errors=True)
-        job.work_dir.mkdir(parents=True)
+        job.work_dir.mkdir(parents=True, mode=0o700)
         return job
+
+    def reserve(self, job: Job, installer_bytes: int) -> None:
+        """Book the disk space ``job`` needs for an installer of ``installer_bytes``.
+
+        Space booked by the other jobs and not filled yet counts as taken, so that
+        several large downloads started together cannot fill the disk between them.
+        Raises ``JobLimitError("error.disk_full")`` when the space is not there.
+        """
+        needed = installer_bytes * COPIES_ON_DISK
+        with self._reserve_lock:
+            with self._lock:
+                others = [
+                    other
+                    for other in self._jobs.values()
+                    if other is not job and (other.state in BUSY or other.state == "ready")
+                ]
+            booked = sum(max(0, other.reserved - _disk_used(other.work_dir)) for other in others)
+            own = max(0, needed - _disk_used(job.work_dir))
+            if shutil.disk_usage(self.work_dir).free - booked - own < MIN_FREE_BYTES:
+                raise JobLimitError("error.disk_full")
+            job.reserved = max(job.reserved, needed)
 
     def claim(self, job: Job, expected: str, state: str) -> bool:
         """Move a job from ``expected`` to ``state``; only one of two callers wins."""
@@ -132,9 +195,22 @@ class JobManager:
             return True
 
     def get(self, job_id: str, owner: str) -> Job | None:
+        expired = None
         with self._lock:
             job = self._jobs.get(job_id)
-        return job if job and job.owner == owner else None
+            if (
+                job
+                and job.owner == owner
+                and job.created < time.time() - JOB_TTL
+                and job.state not in BUSY
+            ):
+                expired = self._jobs.pop(job.id)
+            elif not job or job.owner != owner:
+                return None
+        if expired:
+            shutil.rmtree(expired.work_dir, ignore_errors=True)
+            return None
+        return job
 
     def remove(self, job: Job) -> None:
         with self._lock:
@@ -144,10 +220,13 @@ class JobManager:
     def purge(self) -> None:
         limit = time.time() - JOB_TTL
         with self._lock:
-            old = [job for job in self._jobs.values() if job.created < limit]
+            old = [
+                job for job in self._jobs.values() if job.created < limit and job.state not in BUSY
+            ]
+            for job in old:
+                self._jobs.pop(job.id, None)
         for job in old:
-            if job.state not in BUSY:
-                self.remove(job)
+            shutil.rmtree(job.work_dir, ignore_errors=True)
 
     def run(self, job: Job, work: Callable[[Job], None], final_state: str, busy_state: str) -> None:
         """Run ``work`` in a thread; any exception becomes a readable job error."""

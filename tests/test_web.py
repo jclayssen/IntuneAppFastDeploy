@@ -126,11 +126,11 @@ def test_incomplete_form_is_refused_with_a_translatable_error(client):
 def test_a_web_page_is_not_an_installer(client, monkeypatch):
     from iafd import web
 
-    def fake_download(url, dest, limit, progress=None, allowed_networks=()):
+    def fake_download(url, dest, limit, progress=None, allowed_networks=(), reserve=None):
         from iafd.download import download
 
         transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"<html>"))
-        return download(url, dest, limit, progress, transport=transport)
+        return download(url, dest, limit, progress, transport=transport, reserve=reserve)
 
     monkeypatch.setattr(web, "download", fake_download)
     response = client.post("/api/analyze", json={"url": "https://example.test/download"})

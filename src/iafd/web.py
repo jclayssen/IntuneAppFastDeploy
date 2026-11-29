@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -15,7 +17,7 @@ from . import __version__, appmodel, intunewin, inventory, protected, publish, r
 from .accesslog import log_config
 from .analyze import analyze
 from .appmodel import FormError
-from .auth import COOKIE, Auth, AuthError, Session
+from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
@@ -58,16 +60,26 @@ def create_app(
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
-    jobs = JobManager(settings.work_dir)
+    jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
     # enforced while the body arrives (Content-Length or not), not in the route.
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        jobs.start()
+        try:
+            yield
+        finally:
+            jobs.close()
+
     app = FastAPI(
         title="IntuneAppFastDeploy",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
         max_body_size=MAX_JSON_BODY,
+        lifespan=lifespan,
     )
 
     def make_graph(session: Session) -> Graph:
@@ -121,7 +133,7 @@ def create_app(
         if error["code"] == "error.session_expired":
             status = 401
         elif isinstance(exc, JobLimitError):
-            status = 429 if error["code"] == "error.too_many_jobs" else 507
+            status = {"error.too_many_jobs": 429, "error.server_busy": 503}.get(error["code"], 507)
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
         return JSONResponse({"error": error}, status_code=status)
@@ -182,16 +194,29 @@ def create_app(
         }
 
     @app.get("/auth/login")
-    def login() -> Response:
+    def login(request: Request) -> Response:
+        browser_binding = request.cookies.get(FLOW_COOKIE) or secrets.token_urlsafe(32)
         try:
-            return RedirectResponse(auth.begin_login(), status_code=302)
+            response = RedirectResponse(auth.begin_login(browser_binding), status_code=302)
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
+        response.set_cookie(
+            FLOW_COOKIE,
+            browser_binding,
+            max_age=LOGIN_TTL,
+            httponly=True,
+            samesite="lax",
+            secure=settings.secure_cookies,
+            path="/",
+        )
+        return response
 
     @app.get("/auth/callback")
     def callback(request: Request) -> Response:
         try:
-            session = auth.finish_login(dict(request.query_params))
+            session = auth.finish_login(
+                dict(request.query_params), request.cookies.get(FLOW_COOKIE)
+            )
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
         response = RedirectResponse("/", status_code=302)
@@ -203,6 +228,7 @@ def create_app(
             samesite="lax",
             secure=settings.secure_cookies,
         )
+        response.delete_cookie(FLOW_COOKIE, path="/")
         return response
 
     @app.post("/auth/logout")
@@ -812,6 +838,7 @@ def create_app(
                 limit,
                 job.set_progress,
                 allowed_networks=settings.download_allowed_networks,
+                reserve=lambda size: jobs.reserve(job, size),
             )
 
         app_id = str(body.get("app_id") or "")
@@ -828,6 +855,12 @@ def create_app(
         name = file.filename or "setup"
 
         def save(job: Job) -> None:
+            # The body is already spooled: its size is known before it is copied.
+            size = file.file.seek(0, 2)
+            file.file.seek(0)
+            if size > limit:
+                raise DownloadError("error.too_large")
+            jobs.reserve(job, size)
             temp = job.work_dir / "upload.part"
             written = 0
             with temp.open("wb") as out:

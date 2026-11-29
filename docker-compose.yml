@@ -35,6 +35,9 @@ services:
       # autorisation est accordée sur l'inscription d'application Entra (README).
       # ALLOWED_USERS: "first@example.com,second@example.com"
       # MAX_DOWNLOAD_MB: "8192"
+      # Downloads and publications running at once, everyone together.
+      # Téléchargements et publications en cours à la fois, pour tout le monde.
+      # MAX_BUSY_JOBS: "8"
       # Private networks a download link may reach (software share), CIDR, comma-separated.
       # Réseaux privés autorisés pour les liens de téléchargement (partage de logiciels).
       # DOWNLOAD_ALLOWED_NETWORKS: "10.0.5.0/24"

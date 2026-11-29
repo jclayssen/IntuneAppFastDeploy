@@ -58,6 +58,7 @@ class Settings:
     config_dir: Path = Path("/config")
     work_dir: Path = Path("/tmp/iafd")  # noqa: S108 - private to the container
     max_download_mb: int = 8192
+    max_busy_jobs: int = 8
     default_language: str = "en"
     allowed_users: list[str] = field(default_factory=list)
     session_hours: int = 12
@@ -78,6 +79,7 @@ class Settings:
             config_dir=Path(env("CONFIG_DIR", "/config")),
             work_dir=Path(env("WORK_DIR", "/tmp/iafd")),  # noqa: S108
             max_download_mb=int(env("MAX_DOWNLOAD_MB", "8192")),
+            max_busy_jobs=max(1, int(env("MAX_BUSY_JOBS", "8"))),
             default_language=env("DEFAULT_LANGUAGE", "en").strip().lower() or "en",
             allowed_users=[
                 user.strip().lower() for user in env("ALLOWED_USERS", "").split(",") if user.strip()
