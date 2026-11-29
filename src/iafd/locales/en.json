@@ -607,7 +607,7 @@
   "scripts.before": "Before",
   "scripts.after": "After",
   "scripts.summary_unknown": "Counts could not be read: Refresh to try again.",
-  "scripts.created_not_assigned": "“{name}” was created in Intune, but its assignment was refused: assign it from this page.",
+  "scripts.created_not_assigned": "“{name}” was created in Intune, but Intune refused its assignment (the reason is in the server log): assign it from this page.",
   "scripts.realigned": "The assignments now say whether the remediation runs ({count}).",
   "scripts.unknown_targets": "This script has assignments the tool cannot show: change them in the Intune portal, saving here would remove them.",
   "scripts.mixed_schedules": "The targets of this script run on different schedules: saving gives all of them the schedule below.",

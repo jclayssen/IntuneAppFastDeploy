@@ -607,7 +607,7 @@
   "scripts.before": "Avant",
   "scripts.after": "Après",
   "scripts.summary_unknown": "Comptes illisibles : Rafraîchir pour réessayer.",
-  "scripts.created_not_assigned": "« {name} » a été créé dans Intune, mais son affectation a été refusée : affectez-le depuis cette page.",
+  "scripts.created_not_assigned": "« {name} » a été créé dans Intune, mais Intune a refusé son affectation (la raison est dans le journal du serveur) : affectez-le depuis cette page.",
   "scripts.realigned": "Les affectations disent maintenant si la remédiation s'exécute ({count}).",
   "scripts.unknown_targets": "Ce script a des affectations que l'outil ne sait pas afficher : modifiez-les dans le portail Intune, enregistrer ici les supprimerait.",
   "scripts.mixed_schedules": "Les cibles de ce script tournent selon des planifications différentes : enregistrer leur donne à toutes la planification ci-dessous.",

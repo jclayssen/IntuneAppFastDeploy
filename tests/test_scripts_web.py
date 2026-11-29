@@ -240,7 +240,8 @@ def test_a_refused_assignment_still_returns_the_new_script(client):
     assert answer.status_code == 200
     result = answer.json()
     assert result["id"] in intune.health_scripts
-    assert result["assign_error"]["code"] == "error.graph"
+    # What Graph answered stays in the server log: the browser only learns it was refused.
+    assert result == {"id": result["id"], "assigned": False}
 
 
 def test_kinds_are_read_from_each_script_when_the_list_leaves_the_content_out(client):

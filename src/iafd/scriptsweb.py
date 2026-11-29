@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -20,7 +21,8 @@ from . import healthscripts, inventory, scriptoutput, scripttemplates
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
-from .jobs import describe_error
+
+log = logging.getLogger("iafd.scripts")
 
 CACHE_TTL = 300
 KEPT_RESULTS = 5
@@ -292,14 +294,16 @@ def register(
         def work(graph: Graph) -> dict:
             created = graph.create_health_script(healthscripts.script_body(clean))
             script_id = inventory.safe_id(created.get("id", ""))
-            result: dict = {"id": script_id, "assign_error": None}
-            if assignments:
-                try:
-                    graph.assign_health_script(script_id, assignments)
-                except GraphError as exc:
-                    # The script exists: say so, so that a second click makes no duplicate.
-                    result["assign_error"] = describe_error(exc)
-            return result
+            if not assignments:
+                return {"id": script_id, "assigned": True}
+            try:
+                graph.assign_health_script(script_id, assignments)
+            except GraphError as exc:
+                # The script exists: say so, so that a second click makes no duplicate.
+                # What Graph answered goes to the server log, not to the browser.
+                log.warning("assignment of script %s refused: %s", script_id, exc)
+                return {"id": script_id, "assigned": False}
+            return {"id": script_id, "assigned": True}
 
         try:
             return with_graph(session, work)

@@ -706,12 +706,10 @@ export function showScriptForm(existing, kind = "detection") {
       if (isNew) {
         const created = await busy(event.target, () => api("POST", "/api/scripts", { script: form, targets: targetsFor(editor, schedule) }));
         // The script exists even when its assignment was refused: open it, never create it twice.
-        const refused = created.assign_error;
+        const refused = created.assigned === false;
         showScript(
           created.id,
-          refused
-            ? { error: true, text: `${t("scripts.created_not_assigned", { name: form.name })} ${t(refused.code)} — ${refused.detail}` }
-            : t("scripts.created", { name: form.name }),
+          refused ? { error: true, text: t("scripts.created_not_assigned", { name: form.name }) } : t("scripts.created", { name: form.name }),
           refused ? "assignments" : "results",
         );
       } else {
