@@ -1,10 +1,12 @@
 import time
 
 import pytest
+from fastapi.testclient import TestClient
 
 from iafd import auth as auth_module
-from iafd.auth import Auth, AuthError
+from iafd.auth import COOKIE, FLOW_COOKIE, Auth, AuthError
 from iafd.config import Settings
+from iafd.web import create_app
 
 
 class FakeMsal:
@@ -289,3 +291,27 @@ def test_signing_out_of_one_browser_keeps_the_other_session_working():
     assert auth.token(second) == "token-1"
     auth.logout(second.id)
     assert auth._client.accounts == []
+
+
+def test_the_sign_in_routes_bind_the_callback_to_the_browser_cookie(tmp_path):
+    auth = make(config_dir=tmp_path, work_dir=tmp_path / "work")
+    app = create_app(auth.settings, auth=auth)
+    with (
+        TestClient(app, follow_redirects=False) as browser,
+        TestClient(app, follow_redirects=False) as other,
+    ):
+        started = browser.get("/auth/login")
+        assert started.status_code == 302
+        assert started.headers["location"].startswith("https://login.test/authorize")
+        set_cookie = started.headers["set-cookie"]
+        assert set_cookie.startswith(f"{FLOW_COOKIE}=") and "httponly" in set_cookie.lower()
+
+        # The same answer from Microsoft, shown in a browser that did not start the sign-in.
+        stolen = other.get("/auth/callback", params={"state": "s1", "code": "good"})
+        assert stolen.headers["location"] == "/?login_error=error.login_expired"
+        assert COOKIE not in stolen.cookies
+
+        finished = browser.get("/auth/callback", params={"state": "s1", "code": "good"})
+        assert finished.headers["location"] == "/"
+        assert finished.cookies.get(COOKIE)
+        assert FLOW_COOKIE not in browser.cookies  # cleared once used

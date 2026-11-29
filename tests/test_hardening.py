@@ -1,5 +1,7 @@
 """Limits that keep one person, a hostile file or a bad answer from hurting everyone."""
 
+import time
+
 import httpx
 import pytest
 
@@ -101,6 +103,25 @@ def test_expired_ready_job_is_removed_on_access(tmp_path):
     assert manager.get(job.id, "oid-1") is None
     assert not job.work_dir.exists()
     manager.close()
+
+
+def test_the_sweep_removes_expired_jobs_but_never_a_busy_one(tmp_path):
+    manager = JobManager(tmp_path / "work")
+    old = time.time() - jobs_module.JOB_TTL - 1
+    jobs = {state: manager.create(f"oid-{state}") for state in ("running", "publishing", "ready")}
+    for state, job in jobs.items():
+        job.state, job.created = state, old
+    fresh = manager.create("oid-fresh")
+    fresh.state = "ready"
+
+    manager.purge()
+
+    for state in ("running", "publishing"):
+        assert manager.get(jobs[state].id, f"oid-{state}") is jobs[state]
+        assert jobs[state].work_dir.exists()
+    assert manager.get(jobs["ready"].id, "oid-ready") is None
+    assert not jobs["ready"].work_dir.exists()
+    assert manager.get(fresh.id, "oid-fresh") is fresh
 
 
 # ---------------------------------------------------------------- M3: quotas
