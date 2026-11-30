@@ -5,7 +5,7 @@ import base64
 import pytest
 from fastapi.testclient import TestClient
 
-from iafd import winget
+from iafd import scripttemplates, winget
 
 from .demo import build
 
@@ -136,3 +136,51 @@ def test_setting_up_needs_the_write_permission():
             "/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"}
         )
     assert answer.status_code == 403
+
+
+def test_two_clicks_at_once_create_one_collector_per_scope():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with make_client() as client:
+        intune = client.app.state.intune
+        for script_id in list(intune.health_scripts):
+            if winget.collector(intune.health_scripts[script_id]):
+                for store in (
+                    intune.health_scripts,
+                    intune.health_states,
+                    intune.health_assignments,
+                ):
+                    del store[script_id]
+        body = {"targets": TARGETS, "time": "09:30"}
+        with ThreadPoolExecutor(2) as pool:
+            answers = list(
+                pool.map(lambda _: client.post("/api/updates/collectors", json=body), range(2))
+            )
+        assert all(answer.status_code == 200 for answer in answers)
+        names = [s["displayName"] for s in intune.health_scripts.values()]
+        assert sum("winget updates (machine)" in n for n in names) == 1
+        assert sum("winget updates (user)" in n for n in names) == 1
+
+
+def test_a_misconfigured_collector_is_not_created_again(client):
+    intune = client.app.state.intune
+    wrong = base64.b64encode(
+        scripttemplates.render("winget_updates", {"scope": "machine"}).encode()
+    )
+    for script in intune.health_scripts.values():
+        if winget.collector(script) and script["runAsAccount"] == "user":
+            script["detectionScriptContent"] = wrong.decode()  # runs as user, embeds "machine"
+    count = len(intune.health_scripts)
+    assert client.get("/api/updates").json()["health"]["missing"] == []
+    done = client.post("/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"})
+    assert done.json() == {"created": [], "existing": ["machine", "user"], "assigned": True}
+    assert len(intune.health_scripts) == count
+
+
+def test_setup_without_targets_is_refused_before_creating_anything(client):
+    drop_user_collector(client.app.state.intune)
+    count = len(client.app.state.intune.health_scripts)
+    answer = client.post("/api/updates/collectors", json={"targets": [], "time": "09:30"})
+    assert answer.status_code == 400
+    assert answer.json()["error"]["code"] == "error.script_bad_targets"
+    assert len(client.app.state.intune.health_scripts) == count

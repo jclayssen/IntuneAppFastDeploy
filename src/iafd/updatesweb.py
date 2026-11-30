@@ -8,7 +8,9 @@ their device could install. This section reads their results (permissions of ``s
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -17,6 +19,7 @@ from . import healthscripts, inventory, scripttemplates, sessioncache, winget
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
+from .scriptsweb import SUMMARY_WORKERS
 
 log = logging.getLogger("iafd.updates")
 
@@ -28,6 +31,8 @@ DESCRIPTION = (
 )
 PUBLISHER = "IntuneAppFastDeploy"
 RUN_AS = {"machine": "system", "user": "user"}
+# One setup at a time, whoever asks: two clicks must not create two collectors.
+SETUP_LOCK = threading.Lock()
 
 
 def _bad_id() -> HTTPException:
@@ -56,16 +61,19 @@ def _assigned(graph: Graph, script_id: str) -> bool:
 
 def load(graph: Graph) -> dict:
     """Read every collector with its device states and assignments, then aggregate."""
-    results = []
-    for script in graph.health_scripts():
-        info = _collector_of(graph, script)
-        if info is None:
-            continue
-        rows = [healthscripts.device_row(s) for s in graph.health_script_states(info["id"])]
-        results.append(({**info, "assigned": _assigned(graph, info["id"])}, rows))
+    with ThreadPoolExecutor(SUMMARY_WORKERS) as pool:
+        listed = list(pool.map(lambda script: _collector_of(graph, script), graph.health_scripts()))
+        infos = [info for info in listed if info is not None]
+
+        def read(info: dict) -> tuple[dict, list[dict]]:
+            rows = [healthscripts.device_row(s) for s in graph.health_script_states(info["id"])]
+            return {**info, "assigned": _assigned(graph, info["id"])}, rows
+
+        results = list(pool.map(read, infos))
     found = winget.aggregate(results, datetime.now(UTC))
-    usable = {info["scope"] for info, _ in results if not info["misconfigured"]}
-    found["health"]["missing"] = [scope for scope in winget.SCOPES if scope not in usable]
+    # A scope whose only collector is misconfigured is shown as such, not created again.
+    present = {info["scope"] for info, _ in results}
+    found["health"]["missing"] = [scope for scope in winget.SCOPES if scope not in present]
     return found
 
 
@@ -133,13 +141,17 @@ def register(
             raise healthscripts.FormError("error.script_bad_time")
         schedule = {"type": "daily", "interval": 1, "time": time}
         targets = body.get("targets") or []
-        if not isinstance(targets, list):
+        if not isinstance(targets, list) or not targets:
             raise healthscripts.FormError("error.script_bad_targets")
         assignments = healthscripts.assignments_body(
             [{**t, "schedule": schedule} if isinstance(t, dict) else t for t in targets], False
         )
 
         def work(graph: Graph) -> dict:
+            with SETUP_LOCK:
+                return setup(graph)
+
+        def setup(graph: Graph) -> dict:
             missing = load(graph)["health"]["missing"]
             done = {"created": [], "existing": [s for s in winget.SCOPES if s not in missing]}
             assigned = True
