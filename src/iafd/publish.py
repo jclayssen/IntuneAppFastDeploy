@@ -272,7 +272,8 @@ def delete_app(
     # Its rule would lose its application: a rule is ended from Removals.
     if is_rule_app(app, removals):
         raise appmodel.FormError("error.app_is_removal")
-    if updates is not None and update_rule_of(app, updates) is not None:
+    # Only a stored rule holds it: an app left behind by a rule no longer stored can go.
+    if updates is not None and (update_rule_of(app, updates) or {}).get("id"):
         raise appmodel.FormError("error.app_is_update")
     relationships = graph.relationships(app_id)
     needed_by = _incoming(relationships, appmodel.DEPENDENCY)

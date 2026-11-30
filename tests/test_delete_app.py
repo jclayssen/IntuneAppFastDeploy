@@ -117,11 +117,13 @@ def test_the_application_of_an_update_rule_is_left_to_its_rule(
     assert publish.update_rule_of(named, updates) == {"id": None}
     assert publish.update_rule_of(renamed, updates) == {"id": renamed["id"]}
     assert publish.update_rule_of(intune.add_app(displayName="Update - x"), updates) is None
-    for app in (named, renamed):
-        with pytest.raises(FormError) as refused:
-            publish.delete_app(graph, store, removals, app["id"], app["displayName"], updates)
-        assert str(refused.value) == "error.app_is_update"
-        assert app["id"] in intune.apps
+    with pytest.raises(FormError) as refused:
+        publish.delete_app(graph, store, removals, renamed["id"], renamed["displayName"], updates)
+    assert str(refused.value) == "error.app_is_update"
+    assert renamed["id"] in intune.apps
+    # No stored rule holds it (its rule ended without deleting it): it can go.
+    publish.delete_app(graph, store, removals, named["id"], named["displayName"], updates)
+    assert named["id"] not in intune.apps
 
 
 def test_an_older_version_is_unlinked_from_the_newer_one_before_it_goes(

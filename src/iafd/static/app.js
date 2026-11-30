@@ -1007,11 +1007,11 @@ async function showApp(appId, flash = null) {
       button(t("action.back"), showApps, "ghost"),
       updateRule ? null : button(t("action.update"), () => showWizard(appId)),
       // The application of a removal rule goes when its rule ends, from Removals.
-      detail.removal_rule || updateRule ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
+      detail.removal_rule || updateRule?.id ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
     ),
     flash ? h("div", { class: "notice ok", role: "status" }, flash) : null,
     // An update rule assigns its application and ends it from Updates: nothing to change here.
-    updateRule ? h("div", { class: "notice" }, t("app.update_rule"), " ", button(t("app.update_rule_open"), () => (updateRule.id ? showUpdateRule(updateRule.id) : showUpdates()), "linkish")) : null,
+    updateRule ? h("div", { class: "notice" }, t(updateRule.id ? "app.update_rule" : "app.update_rule_orphan"), " ", button(t("app.update_rule_open"), () => (updateRule.id ? showUpdateRule(updateRule.id) : showUpdates()), "linkish")) : null,
     deleteHost,
     detail.newer.length
       ? h("div", { class: "notice" }, t("app.superseded_by", { name: detail.newer.map((item) => `${item.name} ${item.version}`).join(", ") }))

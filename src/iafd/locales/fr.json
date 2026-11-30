@@ -51,6 +51,7 @@
   "app.delete": "Supprimer",
   "app.update_rule": "Cette application appartient à une règle de mise à jour winget : la règle l'assigne et se termine depuis l'onglet Mises à jour, elle ne peut donc être ni modifiée ni supprimée ici.",
   "app.update_rule_open": "Ouvrir dans Mises à jour",
+  "app.update_rule_orphan": "Cette application a été créée pour une règle de mise à jour winget, mais aucune règle n'est enregistrée ici pour elle (sa règle s'est terminée sans la supprimer, ou le dossier config a été perdu) : elle peut être supprimée.",
   "app.delete_confirm": "Supprimer « {name} » d'Intune ? C'est définitif.",
   "app.delete_keeps_software": "Les postes gardent le logiciel : supprimer l'application d'Intune ne désinstalle rien. Pour retirer le logiciel des postes, utilisez d'abord **Désinstaller des postes** plus bas, puis supprimez l'application une fois le logiciel parti.",
   "app.delete_assignments": "Ses affectations ({count}) sont supprimées avec elle.",

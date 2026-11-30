@@ -436,12 +436,45 @@ async function followPush(host, jobId, chosen) {
   }
 }
 
-function confirmContent(chosen, selection) {
+// The version the server pushes, as updaterulesweb._target picks it: the highest in the
+// machine scope; in the user scope the most common among the pushed devices, the higher on
+// a tie (versions compared as winget.compare_versions does).
+function pushTarget(pkg, versions) {
+  if (pkg.scope !== "user" || !versions.length) return pkg.available;
+  const parse = (text) => {
+    let rest = String(text).trim();
+    const digit = rest.search(/[0-9]/);
+    const dot = rest.indexOf(".");
+    if (digit >= 0 && (dot < 0 || digit < dot)) rest = rest.slice(digit);
+    const parts = rest ? rest.split(".").map((piece) => {
+      const [, digits, tail] = piece.trim().match(/^([0-9]*)([\s\S]*)$/);
+      const number = BigInt(digits || "0");
+      return number >= 2n ** 64n ? [0n, piece.trim().toLowerCase()] : [number, tail.toLowerCase()];
+    }) : [];
+    while (parts.length && parts.at(-1)[0] === 0n && !parts.at(-1)[1]) parts.pop();
+    return parts;
+  };
+  const compare = (a, b) => {
+    const [pa, pb] = [parse(a), parse(b)];
+    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+      const [x, y] = [pa[i] || [0n, ""], pb[i] || [0n, ""]];
+      if (x[0] !== y[0]) return x[0] < y[0] ? -1 : 1;
+      if (x[1] !== y[1]) return !x[1] ? 1 : !y[1] ? -1 : x[1] < y[1] ? -1 : 1;
+    }
+    return 0;
+  };
+  const counts = new Map();
+  versions.forEach((version) => counts.set(version, (counts.get(version) || 0) + 1));
+  const most = Math.max(...counts.values());
+  return [...counts].filter(([, count]) => count === most).map(([version]) => version).reduce((best, version) => (compare(version, best) > 0 ? version : best));
+}
+
+function confirmContent(chosen, selection, targets) {
   const items = chosen.map((pkg) =>
     h(
       "li",
       {},
-      t("updates.confirm_line", { name: pkg.name, scope: scopeLabel(pkg.scope), version: pkg.available || "—", count: deviceCount(pkg, selection.get(pkg.key)) }),
+      t("updates.confirm_line", { name: pkg.name, scope: scopeLabel(pkg.scope), version: targets.get(pkg.key) || "—", count: deviceCount(pkg, selection.get(pkg.key)) }),
       pkg.rule ? ` — ${t("updates.confirm_extend")}` : "",
     ),
   );
@@ -473,10 +506,24 @@ function pushBar(ctx, getPackages, onPushed) {
     sync();
     if (job) onPushed(job, chosen);
   };
-  const ask = () => {
+  // The version each package goes to; the user scope needs what its picked devices reported.
+  const targetOf = async (pkg) => {
+    if (pkg.scope !== "user") return pkg.available;
+    const picked = new Set((await deviceIds(pkg)).map((id) => String(id).toLowerCase()));
+    const devices = await devicesOf(pkg, ctx.memory);
+    return pushTarget(pkg, devices.filter((device) => picked.has(String(device.device_id).toLowerCase())).map((device) => String(device.available || "")));
+  };
+  const ask = async () => {
     const chosen = getPackages().filter((pkg) => ctx.selection.get(pkg.key));
     if (!chosen.length || chosen.length > MAX_PACKAGES) return;
-    confirmInline(host, confirmContent(chosen, ctx.selection), t("updates.push"), () => push(chosen));
+    let targets;
+    try {
+      targets = new Map(await Promise.all(chosen.map(async (pkg) => [pkg.key, await targetOf(pkg)])));
+    } catch (error) {
+      host.replaceChildren(errorBox(error));
+      return;
+    }
+    confirmInline(host, confirmContent(chosen, ctx.selection, targets), t("updates.push"), () => push(chosen));
   };
   const update = button(t("updates.update"), ask);
   const sync = () => {
