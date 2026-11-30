@@ -21,6 +21,7 @@ from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
 from .scriptsweb import SUMMARY_WORKERS
+from .store import UpdateStore
 
 log = logging.getLogger("iafd.updates")
 
@@ -122,32 +123,59 @@ def _load(graph: Graph, scripts: list[dict]) -> dict:
     return found
 
 
+def with_graph(make_graph: Callable[[Session], Graph], session: Session, work: Callable):
+    """Run ``work`` with a Graph client of the session, closed afterwards."""
+    graph = make_graph(session)
+    try:
+        return work(graph)
+    finally:
+        graph.close()
+
+
+def entry_of(
+    session: Session, make_graph: Callable[[Session], Graph], refresh: bool = False
+) -> dict:
+    """The cached aggregate of the session ``{"at", "items"}``, read again when asked or old."""
+    return sessioncache.cached(
+        session, CACHE_KEY, refresh, lambda: with_graph(make_graph, session, load)
+    )
+
+
+def _with_rules(packages: list[dict], rules: UpdateStore) -> list[dict]:
+    """Copies of the packages, each with the id of its active rule (or None).
+
+    The store is read once; package ids compare case-insensitively, as in ``active_for``.
+    """
+    active = {
+        (str(rule.get("package_id", "")).casefold(), rule.get("scope")): rule["id"]
+        for rule in rules.all()
+    }
+    return [
+        {**found, "rule": active.get((found["id"].casefold(), found["scope"]))}
+        for found in packages
+    ]
+
+
 def register(
     app: FastAPI,
     current: Callable[[Request], Session],
     allowed: Callable[[Session, str], Session],
     identifier: Callable[[str], str],
     make_graph: Callable[[Session], Graph],
+    rules: UpdateStore,
 ) -> None:
-    def with_graph(session: Session, work: Callable[[Graph], object]):
-        graph = make_graph(session)
-        try:
-            return work(graph)
-        finally:
-            graph.close()
-
-    def entry_of(session: Session, refresh: bool = False) -> dict:
-        return sessioncache.cached(session, CACHE_KEY, refresh, lambda: with_graph(session, load))
-
     @app.get("/api/updates")
     def updates_list(request: Request, refresh: bool = False) -> dict:
         session = allowed(current(request), "updates")
-        entry = entry_of(session, refresh)
+        entry = entry_of(session, make_graph, refresh)
+        # Copies: the cached packages stay as the collectors reported them.
+        packages = _with_rules(entry["items"]["packages"], rules)
         return {
             "fetched_at": entry["at"],
             "health": entry["items"]["health"],
-            "packages": entry["items"]["packages"],
+            "packages": packages,
             "can_setup": not missing_permissions("scripts_write", session.permissions),
+            "can_push": not missing_permissions("device_groups", session.permissions),
         }
 
     @app.get("/api/updates/devices")
@@ -159,7 +187,9 @@ def register(
             package_id = winget.package_id(id)
         except ValueError as exc:
             raise _bad_id() from exc
-        devices = entry_of(session)["items"]["devices"].get(f"{scope}|{package_id.casefold()}")
+        devices = entry_of(session, make_graph)["items"]["devices"].get(
+            f"{scope}|{package_id.casefold()}"
+        )
         if devices is None:
             raise HTTPException(400, {"code": "error.updates_unknown_package", "detail": ""})
         return {"devices": devices}
@@ -222,7 +252,7 @@ def register(
             return {**done, "assigned": assigned}
 
         try:
-            return with_graph(session, work)
+            return with_graph(make_graph, session, work)
         finally:
             session.data.pop(CACHE_KEY, None)
             session.data.pop(SCRIPTS_KEY, None)

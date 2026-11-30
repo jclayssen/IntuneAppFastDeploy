@@ -26,6 +26,7 @@ from . import (
     removalsync,
     sameapp,
     scriptsweb,
+    updaterulesweb,
     updatesweb,
 )
 from .accesslog import log_config
@@ -39,7 +40,7 @@ from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
-from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
+from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError, UpdateStore
 from .updaterule import UpdateError
 
 HERE = Path(__file__).parent
@@ -80,6 +81,7 @@ def create_app(
     auth = auth or Auth(settings)
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
+    updates = UpdateStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
@@ -594,7 +596,8 @@ def create_app(
     # ------------------------------------------------------------------ scripts
 
     scriptsweb.register(app, current, allowed, identifier, make_graph)
-    updatesweb.register(app, current, allowed, identifier, make_graph)
+    updatesweb.register(app, current, allowed, identifier, make_graph, updates)
+    updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
 
     # ------------------------------------------------------------------ removals
 
