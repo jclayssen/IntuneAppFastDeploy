@@ -1305,7 +1305,9 @@ function matchNotice(job, onChange) {
   const message = h("div", {});
   const change = (control, appIdToUse) => async () => {
     try {
-      onChange(await busy(control, () => api("POST", `/api/jobs/${job.id}/existing`, { app_id: appIdToUse() })));
+      const mine = screenNumber;
+      const updated = await busy(control, () => api("POST", `/api/jobs/${job.id}/existing`, { app_id: appIdToUse() }));
+      if (mine === screenNumber) onChange(updated);
     } catch (error) {
       message.replaceChildren(errorBox(error));
     }
