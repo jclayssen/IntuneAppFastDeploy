@@ -217,3 +217,19 @@ def test_unreadable_assignments_are_unknown_not_missing(client):
     intune.refuse_health_assignments_read = True
     collectors = client.get("/api/updates").json()["health"]["machine"]["collectors"]
     assert [c["assigned"] for c in collectors] == [None]
+
+
+@pytest.mark.parametrize("list_without_content", [True, False])
+def test_updates_list_skips_unreadable_script(client, list_without_content):
+    # The script itself (read alone when the list leaves its content out) or its states.
+    intune = client.app.state.intune
+    intune.list_without_content = list_without_content
+    for script_id, script in intune.health_scripts.items():
+        if winget.collector(script) and script["runAsAccount"] == "user":
+            intune.unreadable_health_scripts.add(script_id)
+    answer = client.get("/api/updates")
+    assert answer.status_code == 200
+    body = answer.json()
+    assert len(body["health"]["machine"]["collectors"]) == 1
+    assert body["health"]["user"]["collectors"] == []
+    assert package(client, "machine", "Notepad++.Notepad++")["devices"] == 3

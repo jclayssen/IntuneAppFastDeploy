@@ -44,13 +44,18 @@ def _collector_of(graph: Graph, script: dict) -> dict | None:
 
     The list may leave the script content out, or give it as null or empty: the script is
     then read on its own, otherwise every collector would be missed (and set up again).
+    A script that cannot be read is skipped, so one failure does not take the list down.
     """
     try:
         script_id = inventory.safe_id(script.get("id", ""))
     except ValueError:
         return None
     if not script.get("detectionScriptContent"):
-        script = graph.health_script(script_id)
+        try:
+            script = graph.health_script(script_id)
+        except GraphError as exc:
+            log.warning("script %s not read: %s", script_id, exc)
+            return None
     info = winget.collector(script)
     return {**info, "id": script_id} if info else None
 
@@ -74,11 +79,17 @@ def _load(graph: Graph, scripts: list[dict]) -> dict:
         listed = list(pool.map(lambda script: _collector_of(graph, script), scripts))
         infos = [info for info in listed if info is not None]
 
-        def read(info: dict) -> tuple[dict, list[dict]]:
-            rows = [healthscripts.device_row(s) for s in graph.health_script_states(info["id"])]
+        def read(info: dict) -> tuple[dict, list[dict]] | None:
+            try:
+                states = graph.health_script_states(info["id"])
+            except GraphError as exc:
+                # Skipped like a script that cannot be read: the others still answer.
+                log.warning("states of collector %s not read: %s", info["id"], exc)
+                return None
+            rows = [healthscripts.device_row(s) for s in states]
             return {**info, "assigned": _assigned(graph, info["id"])}, rows
 
-        results = list(pool.map(read, infos))
+        results = [result for result in pool.map(read, infos) if result is not None]
     found = winget.aggregate(results, datetime.now(UTC))
     # A scope whose only collector is misconfigured is shown as such, not created again.
     present = {info["scope"] for info, _ in results}

@@ -42,6 +42,7 @@ class FakeIntune:
         self.refuse_device_expand = False  # Graph refuses to expand the devices
         self.list_without_content = False  # the list leaves the script content out
         self.list_null_content = False  # the list gives the script content as null
+        self.unreadable_health_scripts: set[str] = set()  # GET of these and of their states: 500
         self.refuse_health_assign = False
         self.refuse_health_assignments_read = False  # GET of a script's assignments answers 403
         self.refuse_summaries = False
@@ -254,6 +255,9 @@ class FakeIntune:
         script = self.health_scripts.get(script_id)
         if script is None:
             return missing
+        if script_id in self.unreadable_health_scripts and method == "GET":
+            if rest in ("", "/deviceRunStates"):
+                return httpx.Response(500, json={"error": {"code": "Internal", "message": ""}})
         if rest == "" and method == "GET":
             return httpx.Response(200, json=script)
         if rest == "" and method == "PATCH":

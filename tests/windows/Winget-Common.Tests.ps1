@@ -612,7 +612,7 @@ Describe 'Running winget' {
         $received -join '|' | Should -Be ($sent -join '|')
     }
 
-    It 'gives up the output of a child left running, a few seconds after winget ended' {
+    It 'stops waiting for a child left running a few seconds after winget ended, keeping what was printed' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -ExitCode 3 -Child 30
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         try {
@@ -620,9 +620,27 @@ Describe 'Running winget' {
             $clock.Stop()
             $result.TimedOut | Should -BeFalse
             $result.ExitCode | Should -Be 3
-            @($result.Lines).Count | Should -Be 0
+            ($result.Lines -join "`n") | Should -Be ((Read-Fixture -Name 'upgrade-en.txt') -join "`n")
             $clock.Elapsed.TotalSeconds | Should -BeGreaterThan 4.5
             $clock.Elapsed.TotalSeconds | Should -BeLessThan 15
+        }
+        finally {
+            Get-FakeChild | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 300
+        }
+    }
+
+    It 'keeps the output printed before the wait gave up' {
+        # winget printed, then hung with a child holding its output; only winget itself is
+        # ended (what the Kill fallback of Stop-WingetTree does), so the output never ends.
+        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -OutputFirst -Sleep 30 -Child 30
+        Mock Stop-WingetTree { [System.Diagnostics.Process]::GetProcessById($ProcessId).Kill() }
+        try {
+            $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 1
+            $result.TimedOut | Should -BeTrue
+            Should -Invoke Stop-WingetTree -Times 1 -Exactly
+            Get-FakeChild | Should -Not -BeNullOrEmpty
+            ($result.Lines -join "`n") | Should -Be ((Read-Fixture -Name 'upgrade-en.txt') -join "`n")
         }
         finally {
             Get-FakeChild | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -690,12 +708,58 @@ Describe 'Running winget' {
         }
     }
 
+    It 'uses the restricted PATH when running as SYSTEM even for user scope' {
+        Mock Test-RunningAsSystem { $true }
+        Set-WingetFake -Folder $script:FakeFolder
+        $null = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 30
+        $seen = Read-FakeEnvironment -Folder $script:FakeFolder
+        $seen.Path | Should -Be (Get-WingetSearchPath -WingetPath $script:Fake)
+        $seen.Directory | Should -Be $script:FakeFolder
+    }
+
+    It 'tells whether it runs as SYSTEM' {
+        $expected = [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+        Test-RunningAsSystem | Should -BeExactly $expected
+    }
+
     It 'starts winget for the user in System32, with the PATH inherited' {
         Set-WingetFake -Folder $script:FakeFolder
         $null = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 30
         $seen = Read-FakeEnvironment -Folder $script:FakeFolder
         $seen.Path | Should -Be $env:PATH
         $seen.Directory | Should -Be (Join-Path ([Environment]::GetFolderPath('Windows')) 'System32')
+    }
+}
+
+Describe 'Ending a process tree' {
+    It 'falls back to Kill when taskkill cannot start' {
+        $windows = [Environment]::GetFolderPath('Windows')
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = Join-Path $windows 'System32\PING.EXE'
+        $start.Arguments = '-n 30 127.0.0.1'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $ping = [System.Diagnostics.Process]::Start($start)
+        $saved = $env:SystemRoot
+        try {
+            # A Windows folder without taskkill.exe: taskkill cannot be started.
+            $env:SystemRoot = Join-Path $script:Work 'NoWindows'
+            Stop-WingetTree -ProcessId $ping.Id
+            $env:SystemRoot = $saved
+            $ping.WaitForExit(5000) | Should -BeTrue
+            $ping.HasExited | Should -BeTrue
+        }
+        finally {
+            $env:SystemRoot = $saved
+            if (-not $ping.HasExited) { $ping.Kill() }
+            $ping.Dispose()
+        }
+    }
+
+    It 'swallows the error of Kill when taskkill fails and the process cannot be ended' {
+        # Process 0 (System Idle Process): taskkill refuses it and so does Kill.
+        { Stop-WingetTree -ProcessId 0 } | Should -Not -Throw
     }
 }
 

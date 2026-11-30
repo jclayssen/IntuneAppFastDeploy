@@ -11,8 +11,8 @@
     Find-Winget              where winget.exe is, for the machine (as SYSTEM) or the user
     Find-WingetVCLibs        the VCLibs framework winget needs, for the machine
     Invoke-Winget            runs it without cmd, with a time-out that ends its process tree,
-                             and as SYSTEM with a PATH and a current folder only
-                             administrators can write to
+                             and as SYSTEM (whatever the scope) with a PATH and a current
+                             folder only administrators can write to
     ConvertFrom-WingetOutput the rows of "winget upgrade", whatever the display language
     Resolve-TruncatedId      the full Id of a row cut with an ellipsis, from "winget export"
     Compare-WingetVersion    winget's version order, the same as the server's (winget.py)
@@ -176,22 +176,40 @@ function Split-WingetOutput {
 
 function Stop-WingetTree {
     # Ends a process and every process it started. taskkill is started directly and its
-    # own messages are read here, so they never reach the output of the script.
+    # own messages are read here, so they never reach the output of the script. When
+    # taskkill cannot start, does not end within 10 seconds or fails, the process itself is
+    # killed (without its children); an error then is ignored: the process may be gone.
     param([int]$ProcessId)
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-    $start.Arguments = '/T /F /PID ' + $ProcessId
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $killer = [System.Diagnostics.Process]::Start($start)
+    $ended = $false
     try {
-        $null = $killer.StandardOutput.ReadToEndAsync()
-        $null = $killer.StandardError.ReadToEndAsync()
-        $null = $killer.WaitForExit(10000)
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+        $start.Arguments = '/T /F /PID ' + $ProcessId
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $killer = [System.Diagnostics.Process]::Start($start)
+        try {
+            $null = $killer.StandardOutput.ReadToEndAsync()
+            $null = $killer.StandardError.ReadToEndAsync()
+            $ended = $killer.WaitForExit(10000) -and $killer.ExitCode -eq 0
+        }
+        finally { $killer.Dispose() }
     }
-    finally { $killer.Dispose() }
+    catch { $ended = $false }
+    if ($ended) { return }
+    try {
+        $process = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+        try { $process.Kill() } finally { $process.Dispose() }
+    }
+    catch { $null = $_ }
+}
+
+function Test-RunningAsSystem {
+    # Whether this process runs as SYSTEM (a function, so the tests can pretend it does).
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try { return [bool]$identity.IsSystem } finally { $identity.Dispose() }
 }
 
 function Invoke-Winget {
@@ -199,9 +217,9 @@ function Invoke-Winget {
     # 0x8A150001 is -1978335231), Lines (what it printed, as UTF-8) and TimedOut. Past the
     # time-out its process tree is ended, ExitCode is $null and TimedOut is $true.
     # Started directly, never through cmd: an argument is passed as it is written.
-    # machine (as SYSTEM): with the PATH of Get-WingetSearchPath, in winget's own folder,
-    # so no DLL is ever loaded from a folder a user can write to. user (as the user, who
-    # gains nothing): the PATH inherited, in System32.
+    # machine, or any scope while running as SYSTEM: with the PATH of Get-WingetSearchPath,
+    # in winget's own folder, so no DLL is ever loaded as SYSTEM from a folder a user can
+    # write to. user as the user (who gains nothing): the PATH inherited, in System32.
     # Throws when winget.exe is missing or cannot be started.
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -213,7 +231,7 @@ function Invoke-Winget {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Path
     $start.Arguments = Join-WingetArgument -Arguments $Arguments
-    if ($Scope -eq 'machine') {
+    if ($Scope -eq 'machine' -or (Test-RunningAsSystem)) {
         $start.EnvironmentVariables['PATH'] = Get-WingetSearchPath -WingetPath $Path
         $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Path)
     }
@@ -225,14 +243,16 @@ function Invoke-Winget {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $start.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
     $process = [System.Diagnostics.Process]::Start($start)
     try {
         # Nothing to answer: a prompt reads the end of its input instead of waiting.
         $process.StandardInput.Close()
-        # Both outputs are read while winget runs, so a full pipe never blocks it.
-        $output = $process.StandardOutput.ReadToEndAsync()
+        # Both outputs are read while winget runs, so a full pipe never blocks it. The
+        # standard output is copied as bytes, so what came before a wait that gave up is
+        # still there to decode.
+        $buffer = New-Object System.IO.MemoryStream
+        $copy = $process.StandardOutput.BaseStream.CopyToAsync($buffer)
         $null = $process.StandardError.ReadToEndAsync()
         $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
         $exitCode = $null
@@ -244,9 +264,13 @@ function Invoke-Winget {
             $exitCode = $process.ExitCode
         }
         # The output ends when every process holding it has ended; a child left running
-        # is not waited for more than a few seconds.
-        $text = ''
-        if ($output.Wait(5000)) { $text = $output.Result }
+        # is not waited for more than a few seconds, and what was copied until then is
+        # kept. The copy may still be writing while it is read (a race accepted: at worst
+        # the last bytes, or half of a character, are missing). A copy that failed keeps
+        # what it copied too.
+        try { $null = $copy.Wait(5000) } catch { $null = $_ }
+        $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.ToArray())
+        $text = $text.TrimStart([char]0xFEFF)
         return [pscustomobject]@{
             ExitCode = $exitCode
             Lines    = [string[]]@(Split-WingetOutput -Text $text)
