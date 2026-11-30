@@ -561,6 +561,25 @@ En dehors de `localhost`, la connexion Microsoft exige HTTPS. Le profil `https` 
 
 Aucun autre fichier n'est nécessaire : la configuration du frontal HTTPS est contenue dans `docker-compose.yml`.
 
+### Derrière votre propre proxy inverse
+
+Si votre organisation a déjà un proxy inverse (*reverse proxy* : IIS, nginx, HAProxy, F5…), il peut publier l'outil à la place de Caddy : le service `app` parle HTTP sur le port 8080, et le profil `https` n'est pas nécessaire.
+
+1. Si le proxy tourne sur une autre machine, publiez le port sur l'adresse du serveur Docker au lieu de `127.0.0.1`, et autorisez-le dans le pare-feu **depuis l'adresse du proxy seulement**. Sinon n'importe qui sur le réseau peut joindre l'outil en HTTP, en passant à côté du proxy.
+
+   ```yaml
+   ports:
+     - "10.0.0.12:8080:8080"   # adresse du serveur Docker
+   ```
+
+   Un proxy installé sur le serveur Docker lui-même garde `127.0.0.1:8080:8080`.
+
+2. Mettez dans `PUBLIC_URL` l'adresse servie par le proxy, par exemple `https://intune-deploy.exemple.fr`, et ajoutez `https://intune-deploy.exemple.fr/auth/callback` à l'inscription d'application Entra comme à l'étape 2 plus haut. L'outil construit son URI de redirection et rend son cookie de session `Secure` à partir de `PUBLIC_URL` seul : il n'attend rien d'autre du proxy.
+3. Faites pointer le proxy vers `http://10.0.0.12:8080`. Laissez-le accepter des requêtes jusqu'à `MAX_DOWNLOAD_MB` (8192 Mo par défaut) pour les installateurs envoyés avec **choisir un fichier** (`client_max_body_size` sur nginx, `maxAllowedContentLength` sur IIS), avec des délais de plusieurs minutes pour les gros fichiers.
+4. Facultatif : mettez l'adresse du proxy dans `FORWARDED_ALLOW_IPS` pour journaliser l'adresse réelle de chaque visiteur.
+
+Entre le proxy et le serveur Docker, le trafic passe en HTTP, cookie de session compris. Gardez ce tronçon sur un réseau de confiance ; sinon gardez Caddy avec votre propre certificat derrière le proxy, pour que le trafic reste chiffré jusqu'au serveur.
+
 ## Qui peut se connecter
 
 Seuls les comptes de votre tenant peuvent se connecter, et Intune applique les droits de chacun. Limitez l'accès aux personnes qui gèrent Intune, dans cet ordre :
@@ -604,7 +623,7 @@ L'outil permet à la personne connectée de faire exécuter des programmes en SY
 
 - Dès que quelqu'un d'autre utilise l'outil, démarrez le [frontal HTTPS](#sur-un-serveur-en-https) et mettez `PUBLIC_URL` en `https://…` : c'est aussi ce qui rend le cookie de session `Secure`.
 - **Certificat** : le vôtre (PKI interne) dans `./certs`, ou Let's Encrypt si un nom DNS public est voulu. Avec `internal`, installez le certificat racine de Caddy sur les postes des administrateurs ; sinon on prend l'habitude d'ignorer les alertes de certificat.
-- N'ouvrez les ports 443 et 80 que depuis le réseau des administrateurs, jamais depuis tout le réseau, et jamais le port 8080.
+- N'ouvrez les ports 443 et 80 que depuis le réseau des administrateurs, jamais depuis tout le réseau. N'ouvrez jamais le port 8080, sauf à un [proxy inverse sur une autre machine](#derrière-votre-propre-proxy-inverse), depuis son adresse seulement.
 - Derrière Caddy, mettez `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (le réseau Docker) si vous voulez l'adresse réelle de chaque visiteur dans le journal. Jamais `*`.
 - **Jamais sur Internet.** Pour un accès à distance, passez par un VPN ou le proxy d'application Microsoft Entra, avec la stratégie d'accès conditionnel ci-dessus.
 

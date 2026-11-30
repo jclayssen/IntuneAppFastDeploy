@@ -55,7 +55,7 @@ services:
       - ./config:/config
     ports:
       # Reachable from this machine only. For colleagues, use the https
-      # service below instead of opening this port.
+      # service below, or a reverse proxy you already have (README).
       - "127.0.0.1:8080:8080"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

@@ -559,6 +559,25 @@ Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile sta
 
 No other file is needed: the configuration of the HTTPS front door is inside `docker-compose.yml`.
 
+### Behind a reverse proxy you already have
+
+If your organisation already has a reverse proxy (IIS, nginx, HAProxy, F5…), it can publish the tool instead of Caddy: the `app` service speaks plain HTTP on port 8080, and the `https` profile is not needed.
+
+1. If the proxy runs on another machine, publish the port on the address of the Docker server instead of `127.0.0.1`, and allow it in the firewall **from the proxy's address only**. Otherwise anyone on the network can reach the tool in plain HTTP, around the proxy.
+
+   ```yaml
+   ports:
+     - "10.0.0.12:8080:8080"   # address of the Docker server
+   ```
+
+   A proxy on the Docker server itself keeps `127.0.0.1:8080:8080`.
+
+2. Set `PUBLIC_URL` to the address the proxy serves, for example `https://intune-deploy.example.com`, and add `https://intune-deploy.example.com/auth/callback` to the Entra app registration as in step 2 above. The tool builds its redirect URI and makes its session cookie `Secure` from `PUBLIC_URL` alone: it needs nothing else from the proxy.
+3. Point the proxy to `http://10.0.0.12:8080`. Let it accept request bodies up to `MAX_DOWNLOAD_MB` (8192 MB by default) for installers sent with **choose a file** (`client_max_body_size` on nginx, `maxAllowedContentLength` on IIS), with timeouts of several minutes for large files.
+4. Optional: set `FORWARDED_ALLOW_IPS` to the proxy's address to log the real address of each visitor.
+
+Between the proxy and the Docker server the traffic is plain HTTP, session cookie included. Keep that leg on a network you trust; otherwise keep Caddy with your own certificate behind the proxy, so the traffic stays encrypted up to the server.
+
 ## Who can sign in
 
 Only accounts of your tenant can sign in, and Intune enforces each person's own rights. Restrict it to the people who manage Intune, in this order:
@@ -602,7 +621,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 - As soon as anyone else uses the tool, start the [HTTPS front door](#running-on-a-server-with-https) and set `PUBLIC_URL` to `https://…`: this is also what makes the session cookie `Secure`.
 - **Certificate**: your own (internal PKI) in `./certs`, or Let's Encrypt if a public DNS name is wanted. With `internal`, install Caddy's root certificate on the administrators' machines; otherwise people learn to click through certificate warnings.
-- Open ports 443 and 80 only from the network of the administrators, never the whole network, and never port 8080.
+- Open ports 443 and 80 only from the network of the administrators, never the whole network. Never open port 8080, except to a [reverse proxy on another machine](#behind-a-reverse-proxy-you-already-have), from its address only.
 - Behind Caddy, set `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (the Docker network) if you want the real address of each visitor in the log. Never `*`.
 - **Never on the Internet.** For remote access, use a VPN or Microsoft Entra application proxy, with the Conditional Access policy above.
 
