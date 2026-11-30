@@ -11,11 +11,14 @@
     Find-Winget              where winget.exe is, for the machine (as SYSTEM) or the user
     Find-WingetVCLibs        the VCLibs framework winget needs, for the machine
     Invoke-Winget            runs it without cmd, with a time-out that ends its process tree,
-                             and as SYSTEM with a PATH and a current folder only
-                             administrators can write to
+                             and as SYSTEM (whatever the scope) with a PATH and a current
+                             folder only administrators can write to
     ConvertFrom-WingetOutput the rows of "winget upgrade", whatever the display language
     Resolve-TruncatedId      the full Id of a row cut with an ellipsis, from "winget export"
     Compare-WingetVersion    winget's version order, the same as the server's (winget.py)
+    Test-WingetSupported     whether a winget version is recent enough for the scripts
+    Read-WingetVersion       the version "winget --version" printed
+    Format-ExitCode          an exit code as winget's documentation writes it (0x8A150014)
 #>
 
 function Get-WingetArchitecture {
@@ -176,22 +179,43 @@ function Split-WingetOutput {
 
 function Stop-WingetTree {
     # Ends a process and every process it started. taskkill is started directly and its
-    # own messages are read here, so they never reach the output of the script.
+    # own messages are read here, so they never reach the output of the script. When
+    # taskkill cannot start, does not end within 10 seconds or fails, the process itself is
+    # killed (without its children); an error then is ignored: the process may be gone.
     param([int]$ProcessId)
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-    $start.Arguments = '/T /F /PID ' + $ProcessId
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $killer = [System.Diagnostics.Process]::Start($start)
+    $ended = $false
     try {
-        $null = $killer.StandardOutput.ReadToEndAsync()
-        $null = $killer.StandardError.ReadToEndAsync()
-        $null = $killer.WaitForExit(10000)
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+        $start.Arguments = '/T /F /PID ' + $ProcessId
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $killer = [System.Diagnostics.Process]::Start($start)
+        try {
+            $null = $killer.StandardOutput.ReadToEndAsync()
+            $null = $killer.StandardError.ReadToEndAsync()
+            $exited = $killer.WaitForExit(10000)
+            # A taskkill that hangs is not left behind.
+            if (-not $exited) { try { $killer.Kill() } catch { $null = $_ } }
+            $ended = $exited -and $killer.ExitCode -eq 0
+        }
+        finally { $killer.Dispose() }
     }
-    finally { $killer.Dispose() }
+    catch { $ended = $false }
+    if ($ended) { return }
+    try {
+        $process = [System.Diagnostics.Process]::GetProcessById($ProcessId)
+        try { $process.Kill() } finally { $process.Dispose() }
+    }
+    catch { $null = $_ }
+}
+
+function Test-RunningAsSystem {
+    # Whether this process runs as SYSTEM (a function, so the tests can pretend it does).
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try { return [bool]$identity.IsSystem } finally { $identity.Dispose() }
 }
 
 function Invoke-Winget {
@@ -199,9 +223,9 @@ function Invoke-Winget {
     # 0x8A150001 is -1978335231), Lines (what it printed, as UTF-8) and TimedOut. Past the
     # time-out its process tree is ended, ExitCode is $null and TimedOut is $true.
     # Started directly, never through cmd: an argument is passed as it is written.
-    # machine (as SYSTEM): with the PATH of Get-WingetSearchPath, in winget's own folder,
-    # so no DLL is ever loaded from a folder a user can write to. user (as the user, who
-    # gains nothing): the PATH inherited, in System32.
+    # machine, or any scope while running as SYSTEM: with the PATH of Get-WingetSearchPath,
+    # in winget's own folder, so no DLL is ever loaded as SYSTEM from a folder a user can
+    # write to. user as the user (who gains nothing): the PATH inherited, in System32.
     # Throws when winget.exe is missing or cannot be started.
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -213,7 +237,7 @@ function Invoke-Winget {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Path
     $start.Arguments = Join-WingetArgument -Arguments $Arguments
-    if ($Scope -eq 'machine') {
+    if ($Scope -eq 'machine' -or (Test-RunningAsSystem)) {
         $start.EnvironmentVariables['PATH'] = Get-WingetSearchPath -WingetPath $Path
         $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Path)
     }
@@ -225,14 +249,16 @@ function Invoke-Winget {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $start.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
     $process = [System.Diagnostics.Process]::Start($start)
     try {
         # Nothing to answer: a prompt reads the end of its input instead of waiting.
         $process.StandardInput.Close()
-        # Both outputs are read while winget runs, so a full pipe never blocks it.
-        $output = $process.StandardOutput.ReadToEndAsync()
+        # Both outputs are read while winget runs, so a full pipe never blocks it. The
+        # standard output is copied as bytes, so what came before a wait that gave up is
+        # still there to decode.
+        $buffer = New-Object System.IO.MemoryStream
+        $copy = $process.StandardOutput.BaseStream.CopyToAsync($buffer)
         $null = $process.StandardError.ReadToEndAsync()
         $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
         $exitCode = $null
@@ -244,9 +270,15 @@ function Invoke-Winget {
             $exitCode = $process.ExitCode
         }
         # The output ends when every process holding it has ended; a child left running
-        # is not waited for more than a few seconds.
-        $text = ''
-        if ($output.Wait(5000)) { $text = $output.Result }
+        # is not waited for more than a few seconds, and what was copied until then is
+        # kept; a copy that failed keeps what it copied too. The copy may still be
+        # writing while it is read: its length is taken first, then only that many bytes
+        # of its buffer are decoded (a growing buffer keeps the bytes before that length),
+        # so at worst the last bytes, or half of a character, are missing (a race accepted).
+        try { $null = $copy.Wait(5000) } catch { $null = $_ }
+        $length = [int]$buffer.Length
+        $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.GetBuffer(), 0, $length)
+        $text = $text.TrimStart([char]0xFEFF).TrimEnd([char]0)
         return [pscustomobject]@{
             ExitCode = $exitCode
             Lines    = [string[]]@(Split-WingetOutput -Text $text)
@@ -554,4 +586,34 @@ function Compare-WingetVersion {
         return [int]1
     }
     return [int]0
+}
+
+function Test-WingetSupported {
+    # Whether this winget version has --disable-interactivity, which the scripts always
+    # pass. The first winget-cli release with it is v1.4.3132-preview (2022-11-15): the
+    # argument is absent from src/AppInstallerCLICore/Argument.cpp at the tag
+    # v1.4.2161-preview and present at v1.4.3132-preview (the release notes do not name
+    # it). A preview build prints "-preview" after its version, which ranks below the same
+    # version without it, hence the suffix here.
+    param([AllowEmptyString()][string]$Version)
+    return ((Compare-WingetVersion -A $Version -B '1.4.3132-preview') -ge 0)
+}
+
+function Read-WingetVersion {
+    # The version "winget --version" printed ("v1.29.380" gives 1.29.380), or $null.
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+    foreach ($line in @(ConvertTo-CleanLine -Lines $Lines)) {
+        $text = $line.Trim()
+        if ($text.Length -eq 0) { continue }
+        if ($text -cmatch '^[vV]?([0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z]+)?)\z') { return $Matches[1] }
+        return $null
+    }
+    return $null
+}
+
+function Format-ExitCode {
+    # An exit code or a Windows error as winget's documentation writes them: 0x and the
+    # eight hexadecimal digits of the int32 (-1978335217 is 0x8A15000F).
+    param([int]$Code)
+    return '0x' + $Code.ToString('X8', [System.Globalization.CultureInfo]::InvariantCulture)
 }

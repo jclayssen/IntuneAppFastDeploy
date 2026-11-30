@@ -11,6 +11,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -20,6 +21,7 @@ from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
 from .scriptsweb import SUMMARY_WORKERS
+from .store import UpdateStore
 
 log = logging.getLogger("iafd.updates")
 
@@ -44,6 +46,7 @@ def _collector_of(graph: Graph, script: dict) -> dict | None:
 
     The list may leave the script content out, or give it as null or empty: the script is
     then read on its own, otherwise every collector would be missed (and set up again).
+    Raises GraphError when that read fails.
     """
     try:
         script_id = inventory.safe_id(script.get("id", ""))
@@ -53,6 +56,12 @@ def _collector_of(graph: Graph, script: dict) -> dict | None:
         script = graph.health_script(script_id)
     info = winget.collector(script)
     return {**info, "id": script_id} if info else None
+
+
+def _named_scope(script: dict) -> str | None:
+    """The scope whose collector name the script has, or None."""
+    name = script.get("displayName")
+    return next((s for s in winget.SCOPES if NAME.format(scope=s) == name), None)
 
 
 def _assigned(graph: Graph, script_id: str) -> bool | None:
@@ -69,21 +78,82 @@ def load(graph: Graph) -> dict:
     return _load(graph, graph.health_scripts())
 
 
+@dataclass(frozen=True)
+class _Skipped:
+    """A script skipped because it could not be read, with its scope when known."""
+
+    scope: str | None
+
+
 def _load(graph: Graph, scripts: list[dict]) -> dict:
+    """Aggregate the collectors. One that cannot be read (the script or its states) is
+    skipped, so the others still answer; its scope is listed as unreadable, not missing,
+    so the panel does not offer to set up a collector that exists."""
+
+    def listed_one(script: dict) -> dict | _Skipped | None:
+        try:
+            return _collector_of(graph, script)
+        except GraphError as exc:
+            log.warning("script %s not read: %s", script.get("id"), exc)
+            return _Skipped(_named_scope(script))
+
+    def read(info: dict) -> tuple[dict, list[dict]] | _Skipped:
+        try:
+            states = graph.health_script_states(info["id"])
+        except GraphError as exc:
+            log.warning("states of collector %s not read: %s", info["id"], exc)
+            return _Skipped(info["scope"])
+        rows = [healthscripts.device_row(s) for s in states]
+        return {**info, "assigned": _assigned(graph, info["id"])}, rows
+
     with ThreadPoolExecutor(SUMMARY_WORKERS) as pool:
-        listed = list(pool.map(lambda script: _collector_of(graph, script), scripts))
-        infos = [info for info in listed if info is not None]
-
-        def read(info: dict) -> tuple[dict, list[dict]]:
-            rows = [healthscripts.device_row(s) for s in graph.health_script_states(info["id"])]
-            return {**info, "assigned": _assigned(graph, info["id"])}, rows
-
-        results = list(pool.map(read, infos))
+        listed = list(pool.map(listed_one, scripts))
+        infos = [item for item in listed if isinstance(item, dict)]
+        read_all = list(pool.map(read, infos))
+    results = [item for item in read_all if isinstance(item, tuple)]
+    skipped = [item.scope for item in listed + read_all if isinstance(item, _Skipped)]
     found = winget.aggregate(results, datetime.now(UTC))
-    # A scope whose only collector is misconfigured is shown as such, not created again.
-    present = {info["scope"] for info, _ in results}
-    found["health"]["missing"] = [scope for scope in winget.SCOPES if scope not in present]
+    health = found["health"]
+    health["unreadable"] = [scope for scope in winget.SCOPES if scope in skipped]
+    health["unreadable_scripts"] = skipped.count(None)
+    # A scope whose only collector is misconfigured is shown as such, not created again;
+    # nor is one whose collector could not be read.
+    present = {info["scope"] for info, _ in results} | set(skipped)
+    health["missing"] = [scope for scope in winget.SCOPES if scope not in present]
     return found
+
+
+def with_graph(make_graph: Callable[[Session], Graph], session: Session, work: Callable):
+    """Run ``work`` with a Graph client of the session, closed afterwards."""
+    graph = make_graph(session)
+    try:
+        return work(graph)
+    finally:
+        graph.close()
+
+
+def entry_of(
+    session: Session, make_graph: Callable[[Session], Graph], refresh: bool = False
+) -> dict:
+    """The cached aggregate of the session ``{"at", "items"}``, read again when asked or old."""
+    return sessioncache.cached(
+        session, CACHE_KEY, refresh, lambda: with_graph(make_graph, session, load)
+    )
+
+
+def _with_rules(packages: list[dict], rules: UpdateStore) -> list[dict]:
+    """Copies of the packages, each with the id of its active rule (or None).
+
+    The store is read once; package ids compare case-insensitively, as in ``active_for``.
+    """
+    active = {
+        (str(rule.get("package_id", "")).casefold(), rule.get("scope")): rule["id"]
+        for rule in rules.all()
+    }
+    return [
+        {**found, "rule": active.get((found["id"].casefold(), found["scope"]))}
+        for found in packages
+    ]
 
 
 def register(
@@ -92,26 +162,20 @@ def register(
     allowed: Callable[[Session, str], Session],
     identifier: Callable[[str], str],
     make_graph: Callable[[Session], Graph],
+    rules: UpdateStore,
 ) -> None:
-    def with_graph(session: Session, work: Callable[[Graph], object]):
-        graph = make_graph(session)
-        try:
-            return work(graph)
-        finally:
-            graph.close()
-
-    def entry_of(session: Session, refresh: bool = False) -> dict:
-        return sessioncache.cached(session, CACHE_KEY, refresh, lambda: with_graph(session, load))
-
     @app.get("/api/updates")
     def updates_list(request: Request, refresh: bool = False) -> dict:
         session = allowed(current(request), "updates")
-        entry = entry_of(session, refresh)
+        entry = entry_of(session, make_graph, refresh)
+        # Copies: the cached packages stay as the collectors reported them.
+        packages = _with_rules(entry["items"]["packages"], rules)
         return {
             "fetched_at": entry["at"],
             "health": entry["items"]["health"],
-            "packages": entry["items"]["packages"],
+            "packages": packages,
             "can_setup": not missing_permissions("scripts_write", session.permissions),
+            "can_push": not missing_permissions("device_groups", session.permissions),
         }
 
     @app.get("/api/updates/devices")
@@ -123,7 +187,9 @@ def register(
             package_id = winget.package_id(id)
         except ValueError as exc:
             raise _bad_id() from exc
-        devices = entry_of(session)["items"]["devices"].get(f"{scope}|{package_id.casefold()}")
+        devices = entry_of(session, make_graph)["items"]["devices"].get(
+            f"{scope}|{package_id.casefold()}"
+        )
         if devices is None:
             raise HTTPException(400, {"code": "error.updates_unknown_package", "detail": ""})
         return {"devices": devices}
@@ -186,7 +252,7 @@ def register(
             return {**done, "assigned": assigned}
 
         try:
-            return with_graph(session, work)
+            return with_graph(make_graph, session, work)
         finally:
             session.data.pop(CACHE_KEY, None)
             session.data.pop(SCRIPTS_KEY, None)

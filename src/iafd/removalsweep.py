@@ -7,20 +7,19 @@ delegated token of the administrator who just signed in, at most once a day.
 from __future__ import annotations
 
 import logging
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import publish, removal, removalsync
 from .auth import AuthError, Session
 from .config import missing_permissions
+from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason
 from .graph import Graph, GraphError
 from .store import RemovalStore
 
-log = logging.getLogger("iafd.removals")
+__all__ = ["CHECK_INTERVAL", "Inventory", "RemovalSweeper", "SweepResult"]
 
-CHECK_INTERVAL = 24 * 3600  # seconds between two completed checks
+log = logging.getLogger("iafd.removals")
 
 
 @dataclass(frozen=True)
@@ -32,20 +31,8 @@ class Inventory:
     complete: bool
 
 
-@dataclass(frozen=True)
-class SweepResult:
-    """``completed`` is False when the check must be tried again at the next sign-in."""
-
-    completed: bool
-    ended: list[dict]
-
-
 class _Refused(Exception):
     """Intune refused to delete a rule's application: someone with more rights must act."""
-
-
-def _in_thread(work: Callable[[], None]) -> None:
-    threading.Thread(target=work, name="iafd-removal-sweep", daemon=True).start()
 
 
 def _app_exists(graph: Graph, app_id: str) -> bool:
@@ -59,78 +46,29 @@ def _app_exists(graph: Graph, app_id: str) -> bool:
     return True
 
 
-def _reason(exc: Exception) -> str:
-    """What a log line may say about an error: Graph codes, never a token."""
-    if isinstance(exc, GraphError):
-        return f"HTTP {exc.status} {exc.code}"
-    return type(exc).__name__
+class RemovalSweeper(DailyCheck):
+    subject = "removal"
 
-
-def _signed_out(exc: AuthError, ended: list[dict]) -> SweepResult:
-    """The session that started the check expired or signed out: stop, not completed."""
-    log.warning(
-        "removal check stopped: the session that started it ended (%s); "
-        "the next sign-in tries again",
-        exc.code,
-    )
-    return SweepResult(False, ended)
-
-
-class RemovalSweeper:
     def __init__(
         self,
         removals: RemovalStore,
         make_graph: Callable[[Session], Graph],
         read_inventory: Callable[[Session], Inventory],
     ) -> None:
+        super().__init__("device_inventory", "iafd-removal-sweep", log)
         self.removals = removals
         self.make_graph = make_graph
         self.read_inventory = read_inventory
-        self.clock: Callable[[], float] = time.time
-        self.start: Callable[[Callable[[], None]], None] = _in_thread
-        self.running = False
-        self.last_done: float | None = None
-        self._lock = threading.Lock()
-
-    def on_sign_in(self, session: Session) -> bool:
-        """Start a check for this new session when one is due; True when it started."""
-        if missing_permissions("device_inventory", session.permissions):
-            return False
-        with self._lock:
-            if self.running:
-                return False
-            if self.last_done is not None and self.clock() - self.last_done < CHECK_INTERVAL:
-                return False
-            self.running = True
-        try:
-            self.start(lambda: self._check(session))
-        except Exception:
-            with self._lock:
-                self.running = False
-            raise
-        return True
-
-    def _check(self, session: Session) -> None:
-        completed = False
-        try:
-            completed = self.run(session).completed
-        except Exception:
-            log.exception("The check of the removal rules stopped on an unexpected error")
-        finally:
-            with self._lock:
-                if completed:
-                    self.last_done = self.clock()
-                self.running = False
 
     def run(self, session: Session) -> SweepResult:
         """One check, synchronous: end every one-off rule whose removal is done."""
         try:
             inventory = self.read_inventory(session)
         except GraphError as exc:
-            log.warning("Removal rules not checked: inventory unreadable (%s)", _reason(exc))
+            log.warning("Removal rules not checked: inventory unreadable (%s)", reason(exc))
             return SweepResult(False, [])
         except AuthError as exc:
-            return _signed_out(exc, [])
+            return self.signed_out(exc, [])
         if not inventory.complete or not inventory.groups:
             log.warning(
                 "removal check not completed: the inventory is %s; the next sign-in tries again",
@@ -150,11 +88,11 @@ class RemovalSweeper:
             except GraphError as exc:
                 log.warning(
                     "removal rules not read back from Intune (%s); the next sign-in tries again",
-                    _reason(exc),
+                    reason(exc),
                 )
                 skipped = True
             except AuthError as exc:
-                return _signed_out(exc, ended)
+                return self.signed_out(exc, ended)
             for rule in self.removals.all():
                 if not removal.auto_end_eligible(rule, now):
                     continue
@@ -171,12 +109,12 @@ class RemovalSweeper:
                 except _Refused:
                     return SweepResult(False, ended)
                 except AuthError as exc:  # every remaining rule would fail the same way
-                    return _signed_out(exc, ended)
+                    return self.signed_out(exc, ended)
                 except Exception as exc:  # one rule's error must not keep the others waiting
                     log.warning(
                         "removal rule %s not checked: %s",
                         rule.get("id"),
-                        _reason(exc),
+                        reason(exc),
                         exc_info=not isinstance(exc, GraphError),
                     )
                     continue
@@ -239,6 +177,6 @@ class RemovalSweeper:
                 "removal rule %s: Intune refused to delete its application (%s); "
                 "the check stops until someone allowed to signs in",
                 rule["id"],
-                _reason(exc),
+                reason(exc),
             )
             raise _Refused from exc

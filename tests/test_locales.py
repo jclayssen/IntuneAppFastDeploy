@@ -13,7 +13,7 @@ PREFIXES = (
     "|run_as|detection|mode|done|setup|login|footer|nav|inventory|removal|replace|notify|advanced|groups|locked"
     "|scripts|template|updates"
 )
-NOT_KEYS = {"rollout.json", "app.exe", "app.js"}
+NOT_KEYS = {"rollout.json", "updates.json", "app.exe", "app.js"}
 
 
 def used_keys() -> set[str]:

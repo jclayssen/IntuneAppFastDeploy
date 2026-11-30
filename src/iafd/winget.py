@@ -150,7 +150,7 @@ def package_id(value: object) -> str:
     return value
 
 
-def _is_version(value: object) -> bool:
+def is_version(value: object) -> bool:
     """Printable ASCII, 64 characters at most, with an ASCII digit somewhere.
 
     Not necessarily first: devices report versions such as "v2.0.3" or "5.17.11 (34827)".
@@ -164,7 +164,7 @@ def _is_version(value: object) -> bool:
     )
 
 
-def _clean_text(value: str, limit: int) -> str:
+def clean_text(value: str, limit: int) -> str:
     """Drop control, format and separator characters (Unicode C* and Z[lp]), then cut."""
     kept = "".join(ch for ch in value if unicodedata.category(ch) not in _DROPPED_CATEGORIES)
     return kept[:limit]
@@ -190,9 +190,9 @@ def _parse_entry(entry: object) -> Update | None:
         identifier = package_id(entry[0])
     except ValueError:
         return None
-    if not (_is_version(entry[1]) and _is_version(entry[2])):
+    if not (is_version(entry[1]) and is_version(entry[2])):
         return None
-    name = _clean_text(entry[3], _MAX_NAME_LENGTH) if len(entry) == 4 else ""
+    name = clean_text(entry[3], _MAX_NAME_LENGTH) if len(entry) == 4 else ""
     return Update(identifier, entry[1], entry[2], name)
 
 
@@ -224,10 +224,10 @@ def parse_report(output: str) -> Report:
         return Report("unreadable")
     winget, user = data.get("w"), data.get("us")
     common = {
-        "winget": winget if _is_version(winget) else "",
+        "winget": winget if is_version(winget) else "",
         "found": _count(data.get("n")),
         "dropped": _count(data.get("t")),
-        "user": _clean_text(user, _MAX_USER_LENGTH) if isinstance(user, str) else "",
+        "user": clean_text(user, _MAX_USER_LENGTH) if isinstance(user, str) else "",
     }
     skipped = _count(data.get("x"))
     if "e" in data:
