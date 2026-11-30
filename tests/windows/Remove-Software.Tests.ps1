@@ -17,6 +17,38 @@ BeforeAll {
     & icacls.exe $script:Work /setowner '*S-1-5-32-544' /Q | Out-Null
     $script:Counter = 0
     $script:Created = @()
+    # The temp folder the removals run with: only administrators and SYSTEM can change it,
+    # like the user's own temp folder, so the script accepts to write its log there.
+    $script:LogTemp = Join-Path $script:Work 'temp'
+    New-Item -ItemType Directory -Path $script:LogTemp -Force | Out-Null
+
+    # A real program standing for a vendor's uninstaller, for the branches that start the
+    # uninstaller without cmd (a batch file would bring cmd back). It notes its arguments,
+    # then removes the registry entry named in key.txt and the marker next to it.
+    $script:FakeExe = Join-Path $script:Work 'fake-uninstaller.exe'
+    $source = @'
+using System;
+using System.IO;
+using Microsoft.Win32;
+
+public static class IafdFakeUninstaller
+{
+    public static int Main(string[] args)
+    {
+        string here = AppDomain.CurrentDomain.BaseDirectory;
+        File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join(" ", args));
+        string key = File.ReadAllText(Path.Combine(here, "key.txt")).Trim();
+        using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        {
+            hklm.DeleteSubKeyTree(key, false);
+        }
+        string marker = Path.Combine(here, "installed.txt");
+        if (File.Exists(marker)) { File.Delete(marker); }
+        return 0;
+    }
+}
+'@
+    Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $script:FakeExe -OutputType ConsoleApplication
 
     $script:Roots = @{
         HKLM64 = @{ Ps = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'; Reg = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' }
@@ -26,7 +58,7 @@ BeforeAll {
 
     # Renders the script through the real Python renderer and runs it like Intune does.
     function Invoke-Removal {
-        param([string]$Mode, [hashtable]$Config, [switch]$From32Bit)
+        param([string]$Mode, [hashtable]$Config, [switch]$From32Bit, [string]$Temp = $script:LogTemp)
         $script:Counter++
         $configPath = Join-Path $script:Work ("config-$($script:Counter).json")
         $scriptPath = Join-Path $script:Work ("script-$($script:Counter).ps1")
@@ -39,9 +71,15 @@ BeforeAll {
         $shell = 'powershell.exe'
         # The Intune agent is a 32-bit process: this is how it would start the script.
         if ($From32Bit) { $shell = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe' }
-        $output = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $scriptPath 2>&1
+        $previousTemp = $env:TEMP
+        $env:TEMP = $Temp
+        try {
+            $output = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $scriptPath 2>&1
+            $code = $LASTEXITCODE
+        }
+        finally { $env:TEMP = $previousTemp }
         return [pscustomobject]@{
-            ExitCode = $LASTEXITCODE
+            ExitCode = $code
             Output   = (@($output) -join "`n")
             Path     = $scriptPath
         }
@@ -56,12 +94,16 @@ BeforeAll {
             # quiet: registers QuietUninstallString. plain: only UninstallString.
             # stubborn: exits 0 but leaves the entry. slow: never ends in time.
             # late: returns at once and removes the entry a few seconds later.
-            [ValidateSet('quiet', 'plain', 'stubborn', 'slow', 'late')][string]$Behaviour = 'quiet'
+            [ValidateSet('quiet', 'plain', 'stubborn', 'slow', 'late')][string]$Behaviour = 'quiet',
+            # When set, the uninstaller is the real program built in BeforeAll, under this
+            # name, instead of a batch file. It always removes the entry.
+            [string]$Exe = '',
+            [string]$FolderName = 'fake program'
         )
         $script:Counter++
         $keyName = 'IAFD-Test-' + $script:Counter
         $root = $script:Roots[$Where]
-        $folder = Join-Path $script:Work ("fake program $($script:Counter)")   # a space, on purpose
+        $folder = Join-Path $script:Work ("$FolderName $($script:Counter)")   # a space, on purpose
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         $uninstaller = Join-Path $folder 'uninstall.cmd'
         $marker = Join-Path $folder 'installed.txt'
@@ -77,6 +119,12 @@ BeforeAll {
             default { $lines += $delete; $lines += "del `"$marker`""; $lines += 'exit /b 0' }
         }
         Set-Content -LiteralPath $uninstaller -Value $lines -Encoding ASCII
+        if ($Exe) {
+            if ($Where -ne 'HKLM64') { throw 'the fake uninstaller program only removes 64-bit HKLM entries' }
+            $uninstaller = Join-Path $folder $Exe
+            Copy-Item -LiteralPath $script:FakeExe -Destination $uninstaller
+            Set-Content -LiteralPath (Join-Path $folder 'key.txt') -Value ('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\' + $keyName) -Encoding ASCII
+        }
         & icacls.exe $folder /setowner '*S-1-5-32-544' /T /Q | Out-Null
 
         $psKey = Join-Path $root.Ps $keyName
@@ -90,6 +138,18 @@ BeforeAll {
         }
         $script:Created += $psKey
         return [pscustomobject]@{ Key = $psKey; Marker = $marker; Arguments = $arguments; Folder = $folder }
+    }
+
+    # The log of a removal: in the Intune log folder on a managed device, else in the temp
+    # folder the removals run with.
+    function Get-RemovalLog {
+        param([string]$Slug)
+        $name = 'IAFD-Remove-' + $Slug + '.log'
+        $paths = @(
+            (Join-Path $script:LogTemp $name),
+            (Join-Path $env:ProgramData ('Microsoft\IntuneManagementExtension\Logs\' + $name))
+        )
+        return ($paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
     }
 
     function Get-InstalledEntry {
@@ -230,6 +290,62 @@ Describe 'Removal' {
         (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/uninstall /quiet /norestart'
     }
 
+    It 'recognises Squirrel by Update.exe --uninstall, and adds -s' {
+        $program = New-FakeSoftware -Name 'IAFD Squirrel App' -Behaviour plain -Exe 'Update.exe'
+        Set-ItemProperty -Path $program.Key -Name UninstallString -Value ('"' + (Join-Path $program.Folder 'Update.exe') + '" --uninstall')
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Squirrel App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        Test-Path $program.Key | Should -BeFalse
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '--uninstall -s'
+    }
+
+    It 'starts a recognised uninstaller itself, not through cmd: %, ^ and & in its path stay plain characters' {
+        $program = New-FakeSoftware -Name 'IAFD Odd Path App' -Behaviour plain -Exe 'unins000.exe' -FolderName 'odd %PATH% ^ & path'
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Odd Path App'); settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        Test-Path $program.Key | Should -BeFalse
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    }
+
+    It 'reports a failure and goes on with the next program when a recognised uninstaller is missing' {
+        $missing = New-FakeSoftware -Name 'IAFD Missing Burn App' -Behaviour plain
+        Set-ItemProperty -Path $missing.Key -Name BundleCachePath -Value (Join-Path $missing.Folder 'gone.exe')
+        $next = New-FakeSoftware -Name 'IAFD Next App'
+        $started = Get-Date
+        # A long settle time: a program that never started is not waited for.
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Missing Burn App', 'IAFD Next App'); settle_seconds = 60 }
+        ((Get-Date) - $started).TotalSeconds | Should -BeLessThan 45
+        $result.ExitCode | Should -Be 1
+        $result.Output | Should -Match 'IAFD Missing Burn App 1.0: its uninstaller could not be started'
+        $result.Output | Should -Match 'IAFD Next App 1.0: removed'
+        Test-Path $missing.Key | Should -BeTrue
+        Test-Path $next.Key | Should -BeFalse
+        (Get-Content -LiteralPath (Get-RemovalLog -Slug 'iafd-missing-burn-app') -Raw) | Should -Match 'could not start its uninstaller: not found: .*gone\.exe'
+    }
+
+    It 'writes no log when the temp folder is open to standard accounts, and still removes the program' {
+        $program = New-FakeSoftware -Name 'IAFD Shared Temp App'
+        $shared = Join-Path $script:Work 'shared temp'
+        New-Item -ItemType Directory -Path $shared -Force | Out-Null
+        # What C:\Windows\Temp is for SYSTEM: every user can create files in it.
+        & icacls.exe $shared /grant '*S-1-5-32-545:(OI)(CI)(WD,AD)' /Q | Out-Null
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Shared Temp App'); settle_seconds = 10 } -Temp $shared
+        $result.ExitCode | Should -Be 0
+        $result.Output | Should -Match 'IAFD Shared Temp App 1.0: removed'
+        Test-Path $program.Key | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $shared 'IAFD-Remove-iafd-shared-temp-app.log') | Should -BeFalse
+    }
+
+    It 'does not write the arguments of the command given in the tool in its log: they may hold a password' {
+        $program = New-FakeSoftware -Name 'IAFD Secret App' -Behaviour plain
+        $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Secret App'); command = '{UninstallString} /S /PASSWORD=Hunter2'; settle_seconds = 10 }
+        $result.ExitCode | Should -Be 0
+        (Get-Content -LiteralPath $program.Arguments -Raw).Trim() | Should -Be '/S /PASSWORD=Hunter2'
+        $log = Get-Content -LiteralPath (Get-RemovalLog -Slug 'iafd-secret-app') -Raw
+        $log | Should -Match 'command -> .*uninstall\.cmd" \(arguments not logged\)'
+        $log | Should -Not -Match 'Hunter2'
+    }
+
     It 'with kind auto, removes what it finds in Programs and features' {
         $program = New-FakeSoftware -Name 'IAFD Auto App'
         $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Auto App'); kind = 'auto'; settle_seconds = 10 }
@@ -282,14 +398,13 @@ Describe 'Removal' {
 
     It 'restarts itself in 64-bit when started from a 32-bit process, as the Intune agent does' {
         $program = New-FakeSoftware -Name 'IAFD Bitness App'
-        $log = Join-Path $env:TEMP 'IAFD-Remove-iafd-bitness-app.log'
         $intuneLog = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs\IAFD-Remove-iafd-bitness-app.log'
-        Remove-Item -LiteralPath $log, $intuneLog -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $intuneLog -Force -ErrorAction SilentlyContinue
         $result = Invoke-Removal -Mode Uninstall -Config @{ names = @('IAFD Bitness App'); settle_seconds = 10 } -From32Bit
         $result.ExitCode | Should -Be 0
         $result.Output | Should -Match 'IAFD Bitness App 1.0: removed'
         Test-Path $program.Key | Should -BeFalse
-        $written = @($log, $intuneLog) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $written = Get-RemovalLog -Slug 'iafd-bitness-app'
         $written | Should -Not -BeNullOrEmpty
         $lines = Get-Content -LiteralPath $written
         ($lines -join "`n") | Should -Match '64-bit\]'
@@ -543,10 +658,125 @@ Describe 'Who can change an uninstaller' {
         Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
     }
 
+    It 'judges the file a recognised uninstaller starts as it is written, and a command line as cmd expands it' {
+        # A folder literally named %IAFD_TEST_DIR%, where standard accounts can add files.
+        $literal = Join-Path $script:Work '%IAFD_TEST_DIR%'
+        New-Item -ItemType Directory -Path $literal -Force | Out-Null
+        $file = Join-Path $literal 'unins000.exe'
+        Set-Content -LiteralPath $file -Value 'not a program'
+        & icacls.exe $literal /setowner '*S-1-5-32-544' /T /Q | Out-Null
+        & icacls.exe $literal /grant '*S-1-5-32-545:(WD)' /Q | Out-Null
+        # The variable names a folder only administrators and SYSTEM can change.
+        $env:IAFD_TEST_DIR = Split-Path -Parent (New-Uninstaller)
+        try {
+            # Started as written: the folder named %IAFD_TEST_DIR% is the one judged.
+            Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $file; Line = '/S' }) | Should -Match 'S-1-5-32-545 can change'
+            # Through cmd, %IAFD_TEST_DIR% becomes the other folder: that one is judged.
+            Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = '"%IAFD_TEST_DIR%\unins000.exe" /S' }) | Should -BeNullOrEmpty
+        }
+        finally { Remove-Item -Path Env:\IAFD_TEST_DIR -ErrorAction SilentlyContinue }
+    }
+
+    It 'starts a recognised uninstaller only from a full path to a file that exists: the one it judged' {
+        $file = New-Uninstaller
+        { Invoke-Plan -Plan ([pscustomobject]@{ Method = 'inno'; File = 'unins000.exe'; Line = '/S' }) } | Should -Throw '*not found: unins000.exe*'
+        { Invoke-Plan -Plan ([pscustomobject]@{ Method = 'burn'; File = 'C:\nowhere\setup.exe'; Line = '/S' }) } | Should -Throw '*not found*'
+        # Windows would complete a name without extension with .exe: not judged, not started.
+        { Invoke-Plan -Plan ([pscustomobject]@{ Method = 'inno'; File = $file.Substring(0, $file.Length - 4); Line = '/S' }) } | Should -Throw '*not found*'
+    }
+
     It 'leaves alone what it cannot judge: a bare program name, a missing file, nothing' {
         Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'rundll32.exe x' }) | Should -BeNullOrEmpty
         Get-UnsafeUninstaller -Plan (New-Plan -Path 'C:\nowhere\unins000.exe') | Should -BeNullOrEmpty
         Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = '' }) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'The log' {
+    BeforeAll {
+        $configPath = Join-Path $script:Work 'log.json'
+        $script:LogScript = Join-Path $script:Work 'log.ps1'
+        @{ names = @('IAFD Log App') } | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & $script:Python -m iafd.removal Uninstall $configPath $script:LogScript
+        . $script:LogScript -Mode Library
+        $script:LogName = 'IAFD-Remove-iafd-log-app.log'
+        $script:LogCounter = 0
+        # A folder only administrators and SYSTEM can change, like the Intune log folder.
+        function New-LogFolder {
+            $script:LogCounter++
+            $folder = Join-Path $script:Work ("log $($script:LogCounter)")
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            return $folder
+        }
+        # Get-LogFile, with these folders standing for ProgramData and the temp folder.
+        function Invoke-GetLogFile {
+            param([string]$ProgramData, [string]$Temp)
+            $saved = @($env:ProgramData, $env:TEMP)
+            try {
+                $env:ProgramData = $ProgramData
+                $env:TEMP = $Temp
+                return (Get-LogFile)
+            }
+            finally {
+                $env:ProgramData = $saved[0]
+                $env:TEMP = $saved[1]
+            }
+        }
+        function New-IntuneLogFolder {
+            param([string]$ProgramData)
+            $folder = Join-Path $ProgramData 'Microsoft\IntuneManagementExtension\Logs'
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            return $folder
+        }
+    }
+
+    It 'writes in the Intune log folder first' {
+        $programData = New-LogFolder
+        $intune = New-IntuneLogFolder -ProgramData $programData
+        Invoke-GetLogFile -ProgramData $programData -Temp (New-LogFolder) | Should -Be (Join-Path $intune $script:LogName)
+    }
+
+    It 'falls back to the temp folder on a device without the Intune agent' {
+        $temp = New-LogFolder
+        Invoke-GetLogFile -ProgramData (New-LogFolder) -Temp $temp | Should -Be (Join-Path $temp $script:LogName)
+        Test-Path -LiteralPath (Join-Path $temp $script:LogName) | Should -BeTrue
+    }
+
+    It 'writes no log in a folder where a standard account can create files, as C:\Windows\Temp is for SYSTEM' {
+        $temp = New-LogFolder
+        & icacls.exe $temp /grant '*S-1-5-32-545:(OI)(CI)(WD,AD)' /Q | Out-Null
+        Invoke-GetLogFile -ProgramData (New-LogFolder) -Temp $temp | Should -Be ''
+        Test-Path -LiteralPath (Join-Path $temp $script:LogName) | Should -BeFalse
+    }
+
+    It 'skips an Intune log folder a standard account can write to' {
+        $programData = New-LogFolder
+        $intune = New-IntuneLogFolder -ProgramData $programData
+        & icacls.exe $intune /grant '*S-1-5-32-545:(WD)' /Q | Out-Null
+        $temp = New-LogFolder
+        Invoke-GetLogFile -ProgramData $programData -Temp $temp | Should -Be (Join-Path $temp $script:LogName)
+        Test-Path -LiteralPath (Join-Path $intune $script:LogName) | Should -BeFalse
+    }
+
+    It 'names only the first word of a command given in the tool, whatever its form' {
+        $cases = @(
+            @{ Line = '"C:\a b\uninstall.exe" /S /PASSWORD=Hunter2'; Want = 'command -> "C:\a b\uninstall.exe" (arguments not logged)' },
+            @{ Line = 'uninst.cmd /PASSWORD=Hunter2 /then setup.exe'; Want = 'command -> uninst.cmd (arguments not logged)' },
+            @{ Line = 'cmd /c set PW=Hunter2&& C:\x\u.exe /S'; Want = 'command -> cmd (arguments not logged)' },
+            @{ Line = 'C:\x\remove.bat Hunter2 C:\y\z.exe'; Want = 'command -> C:\x\remove.bat (arguments not logged)' }
+        )
+        foreach ($case in $cases) {
+            Get-PlanDescription -Plan ([pscustomobject]@{ Method = 'command'; File = $null; Line = $case.Line }) | Should -Be $case.Want
+        }
+        # The switches of a recognised installer are the script's own: written in full.
+        Get-PlanDescription -Plan ([pscustomobject]@{ Method = 'inno'; File = 'C:\a\unins000.exe'; Line = '/VERYSILENT' }) | Should -Be 'inno -> C:\a\unins000.exe /VERYSILENT'
+    }
+
+    It 'lets the account running the script use its own folder' {
+        $folder = New-LogFolder
+        & icacls.exe $folder /grant '*S-1-5-32-545:(WD)' /Q | Out-Null
+        Get-WriteRisk -Path $folder -Folder | Should -Match 'S-1-5-32-545 can change'
+        Get-WriteRisk -Path $folder -Folder -AlsoTrusted 'S-1-5-32-545' | Should -BeNullOrEmpty
     }
 }
 

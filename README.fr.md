@@ -387,6 +387,8 @@ Sur chaque poste, le script cherche le logiciel par son **nom exact** et le reti
 
 Le script tourne en SYSTEM. Avant de lancer un désinstalleur, il vérifie qui peut le modifier : si un compte autre que SYSTEM, TrustedInstaller, le groupe Administrateurs ou l'un de ses membres directs en est propriétaire, peut le modifier, ou peut ajouter un fichier dans son dossier (où une DLL déposée serait chargée), il n'est **pas lancé** et le poste remonte *not run, its uninstaller can be changed by a standard account*. Sinon, un utilisateur standard pourrait le remplacer et faire exécuter son propre programme en SYSTEM. Cela concerne les logiciels installés pour toute la machine dans un dossier où les utilisateurs peuvent écrire (`C:\ProgramData\…`, `C:\Tools\…`) ; ceux de *Program Files* ne sont pas concernés. Retirez un tel logiciel à la main, ou corrigez d'abord les droits de son dossier.
 
+Les désinstalleurs que le script a reconnus (`msiexec` pour un MSI, les programmes de NSIS, Inno Setup, WiX Burn et Squirrel) sont lancés directement avec les options ci-dessus, sans `cmd`, et seulement depuis un chemin complet vers un fichier qui existe : le fichier lancé est celui dont les droits ont été vérifiés, et un `%`, un `^` ou un `&` dans le nom de son dossier reste un caractère ordinaire. La commande que le logiciel déclare, une commande de désinstallation déjà silencieuse et la commande donnée dans la règle passent par `cmd`, telles qu'elles ont été écrites.
+
 Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**Automatique**), le script le cherche dans *Programmes et fonctionnalités* puis dans le Store, et reconnaît l'installeur à ce qu'il a laissé sur le poste. Les options ne viennent que de l'installeur reconnu, jamais d'un essai au hasard. Certains vieux logiciels n'ont aucune désinstallation silencieuse : ceux-là ne peuvent pas être retirés automatiquement, ni par cet outil ni par un autre.
 
 ### Créer une désinstallation
@@ -407,7 +409,7 @@ La section **Désinstallations** liste les règles. Une règle affiche le résul
 
 Un poste n'agit qu'à son prochain contact avec Intune, et l'inventaire est actualisé environ une fois par jour : laissez ce délai avant de conclure.
 
-Sur un poste, le script écrit `IAFD-Remove-<logiciel>.log` dans le dossier des journaux de l'extension de gestion Intune (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), que l'action *Collecter les diagnostics* du portail récupère.
+Sur un poste, le script écrit `IAFD-Remove-<logiciel>.log` dans le dossier des journaux de l'extension de gestion Intune (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), que l'action *Collecter les diagnostics* du portail récupère. Quand il ne peut pas y écrire (un poste sans l'agent Intune, ou une désinstallation lancée dans la session d'un utilisateur), il écrit dans le dossier temporaire, mais jamais dans un dossier où un autre compte peut créer des fichiers, comme `C:\Windows\Temp` pour SYSTEM : un utilisateur standard pourrait y déposer un fichier ou un lien sous ce nom et faire écrire SYSTEM où il l'a choisi. Dans ce cas rien n'est journalisé, et le poste remonte quand même son résultat à Intune. Le journal nomme le programme que lance chaque désinstallation ; pour la commande donnée dans la règle, il omet les arguments, qui peuvent contenir un mot de passe de désinstallation.
 
 ### Choisir les postes un par un
 

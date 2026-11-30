@@ -36,25 +36,49 @@ $ConfigBase64 = '@@CONFIG@@'
 $Config = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ConfigBase64)) | ConvertFrom-Json
 
 $UninstallKeyPath = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+# Where Write-Log writes: $null until it is chosen, '' for nowhere.
 $script:LogFile = $null
+
+function Get-LogFile {
+    # The Intune log folder, else the temp folder (not an Intune device, or a standard
+    # user), but only a folder where no other account can create a file. As SYSTEM the
+    # temp folder is C:\Windows\Temp: a standard account could create a file or a link
+    # there under this predictable name, and have SYSTEM write where it chose.
+    # '' when no folder qualifies: then nothing is logged.
+    $name = 'IAFD-Remove-' + ([string]$Config.slug) + '.log'
+    # Files of the account running the script: a change by itself gains it nothing.
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $folders = @($env:TEMP)
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) {
+        $folders = @(($env:ProgramData + '\Microsoft\IntuneManagementExtension\Logs'), $env:TEMP)
+    }
+    foreach ($folder in $folders) {
+        try {
+            if ([string]::IsNullOrWhiteSpace($folder) -or -not [System.IO.Path]::IsPathRooted($folder)) { continue }
+            if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
+            if ($null -ne (Get-WriteRisk -Path $folder -Folder -AlsoTrusted $me)) { continue }
+            $candidate = Join-Path $folder $name
+            Add-Content -LiteralPath $candidate -Value '' -ErrorAction Stop
+            return $candidate
+        }
+        catch {
+            # This folder cannot be judged or written: try the next one.
+            $null = $_
+        }
+    }
+    return ''
+}
 
 function Write-Log {
     param([string]$Message)
     try {
         if ($null -eq $script:LogFile) {
-            $folder = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
-            $name = 'IAFD-Remove-' + ([string]$Config.slug) + '.log'
-            $candidate = Join-Path $folder $name
-            try {
-                if (-not (Test-Path -LiteralPath $folder)) { throw 'no Intune log folder' }
-                Add-Content -LiteralPath $candidate -Value '' -ErrorAction Stop
-            }
-            catch {
-                # Not an Intune device, or a standard user: fall back to the temp folder.
-                $candidate = Join-Path $env:TEMP $name
-            }
-            $script:LogFile = $candidate
+            # Choosing the file can itself log (reading the Administrators group): those
+            # lines are dropped instead of choosing again.
+            $script:LogFile = ''
+            $script:LogFile = Get-LogFile
         }
+        if ($script:LogFile -eq '') { return }
         $bits = [System.IntPtr]::Size * 8
         $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $Mode + ', ' + $bits + '-bit] ' + $Message
         Add-Content -LiteralPath $script:LogFile -Value $line -ErrorAction Stop
@@ -194,12 +218,26 @@ function Test-EntryPresent {
     finally { $base.Close() }
 }
 
+function Split-UninstallString {
+    # The program an uninstall string starts and what follows it:
+    # "C:\a b\x.exe" --uninstall -> File C:\a b\x.exe, Arguments --uninstall. $null when
+    # no program is found.
+    param([string]$UninstallString)
+    if ($UninstallString -match '(?s)^\s*"([^"]+)"\s*(.*)$') {
+        return [pscustomobject]@{ File = $Matches[1].Trim(); Arguments = $Matches[2].Trim() }
+    }
+    if ($UninstallString -match '(?s)^\s*(.+?\.exe)(?:\s+(.*))?$') {
+        return [pscustomobject]@{ File = $Matches[1].Trim(); Arguments = ([string]$Matches[2]).Trim() }
+    }
+    return $null
+}
+
 function Get-UninstallerPath {
     # The program an uninstall string starts: "C:\a b\x.exe" /S -> C:\a b\x.exe
     param([string]$UninstallString)
-    if ($UninstallString -match '^\s*"([^"]+)"') { return $Matches[1] }
-    if ($UninstallString -match '^\s*(.+?\.exe)(\s|$)') { return $Matches[1] }
-    return $null
+    $parts = Split-UninstallString -UninstallString $UninstallString
+    if ($null -eq $parts) { return $null }
+    return $parts.File
 }
 
 function Test-NsisUninstaller {
@@ -226,25 +264,31 @@ $SilentSwitch = '(?i)(^|\s)(/S|/silent|/verysilent|/quiet|/qn|/q|-s|-silent|--si
 function Get-InstallerPlan {
     # How the program was installed, read from what it left on the device, and the
     # silent uninstall command that installer documents. $null when not recognised.
+    # A plan with a File starts that program directly with Line as its arguments; a
+    # plan without one hands Line to cmd, as a command line written by its vendor.
     param($Entry)
     $line = [string]$Entry.UninstallString
     if ([string]::IsNullOrWhiteSpace($line)) { return $null }
-    $exe = Get-UninstallerPath -UninstallString $line
+    $parts = Split-UninstallString -UninstallString $line
+    $exe = $null
+    if ($parts) { $exe = $parts.File }
     if ($line -match $SilentSwitch) {
         return [pscustomobject]@{ Method = 'declared-silent'; File = $null; Line = $line }
     }
-    if ($line -match '(?i)\\Update\.exe"?\s+--uninstall') {
-        return [pscustomobject]@{ Method = 'squirrel'; File = $null; Line = $line + ' -s' }
+    # From here the switches are ours: the uninstaller is started without cmd, so %, ^, &
+    # and the like in its path stay plain characters.
+    if ($parts -and $line -match '(?i)\\Update\.exe"?\s+--uninstall') {
+        return [pscustomobject]@{ Method = 'squirrel'; File = $exe; Line = ($parts.Arguments + ' -s').Trim() }
     }
     if (-not [string]::IsNullOrWhiteSpace($Entry.BundleCachePath)) {
-        return [pscustomobject]@{ Method = 'burn'; File = $null; Line = '"' + $Entry.BundleCachePath + '" /uninstall /quiet /norestart' }
+        return [pscustomobject]@{ Method = 'burn'; File = ([string]$Entry.BundleCachePath).Trim(); Line = '/uninstall /quiet /norestart' }
     }
     $inno = -not [string]::IsNullOrWhiteSpace($Entry.InnoSetupVersion)
     if ($exe -and ($inno -or [System.IO.Path]::GetFileName($exe) -match '(?i)^unins\d{3}\.exe$')) {
-        return [pscustomobject]@{ Method = 'inno'; File = $null; Line = '"' + $exe + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
+        return [pscustomobject]@{ Method = 'inno'; File = $exe; Line = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' }
     }
     if ($exe -and (Test-NsisUninstaller -Path $exe)) {
-        return [pscustomobject]@{ Method = 'nsis'; File = $null; Line = '"' + $exe + '" /S' }
+        return [pscustomobject]@{ Method = 'nsis'; File = $exe; Line = '/S' }
     }
     return $null
 }
@@ -318,8 +362,8 @@ function Test-Elevated {
 function Get-WriteRisk {
     # Who, besides the trusted accounts, could change this file, or put a file in this
     # folder (a DLL loaded by the uninstaller): a short reason, or $null when nobody.
-    param([string]$Path, [switch]$Folder)
-    $trusted = Get-TrustedSids
+    param([string]$Path, [switch]$Folder, [string[]]$AlsoTrusted = @())
+    $trusted = @(Get-TrustedSids) + @($AlsoTrusted)
     $acl = Get-Acl -LiteralPath $Path
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
     if ($trusted -notcontains $owner) { return ($Path + ' is owned by ' + $owner) }
@@ -347,10 +391,14 @@ function Get-UnsafeUninstaller {
     # Why an administrator must not run this plan, or $null. A standard account that can
     # replace the uninstaller, or drop a DLL next to it, would have it run as SYSTEM.
     param($Plan)
+    # Judge the very file that will start: a File is started as it is written, a line
+    # goes through cmd, which expands %VAR% first.
     $path = $Plan.File
-    if (-not $path) { $path = Get-UninstallerPath -UninstallString $Plan.Line }
-    if ([string]::IsNullOrWhiteSpace($path)) { return $null }
-    $path = [Environment]::ExpandEnvironmentVariables($path.Trim())
+    if (-not $path) {
+        $path = Get-UninstallerPath -UninstallString $Plan.Line
+        if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+        $path = [Environment]::ExpandEnvironmentVariables($path)
+    }
     # A bare program name is found in the Windows folders, which only administrators change.
     if (-not [System.IO.Path]::IsPathRooted($path)) { return $null }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
@@ -359,13 +407,43 @@ function Get-UnsafeUninstaller {
     return $risk
 }
 
+function Get-PlanDescription {
+    # What the log says about a plan. A command typed in the tool can carry a secret (an
+    # uninstall password): only its first word is written, the quoted path when it
+    # starts with one, never what follows. The other lines come from the registry,
+    # which every account on the device can read.
+    param($Plan)
+    if ($Plan.Method -eq 'command') {
+        $line = ([string]$Plan.Line).Trim()
+        if ($line -match '^("[^"]*")') { $program = $Matches[1] }
+        else { $program = ($line -split '\s', 2)[0] }
+        return ('command -> ' + $program + ' (arguments not logged)')
+    }
+    return ($Plan.Method + ' -> ' + ((([string]$Plan.File) + ' ' + $Plan.Line).Trim()))
+}
+
 function Invoke-Plan {
     # Runs the command and returns its exit code, or $null when it had to be stopped.
+    # Throws when a program the script recognised cannot be started.
     param($Plan)
     $seconds = [int]$Config.timeout_seconds
     if ($seconds -le 0) { $seconds = 1800 }
     if ($Plan.File) {
-        $process = Start-Process -FilePath $Plan.File -ArgumentList $Plan.Line -PassThru -WindowStyle Hidden
+        # Only the very file Get-UnsafeUninstaller judged: a full path to a file that
+        # exists, never one Windows would look for elsewhere or complete with .exe.
+        if (-not [System.IO.Path]::IsPathRooted($Plan.File) -or -not (Test-Path -LiteralPath $Plan.File -PathType Leaf)) {
+            throw ('not found: ' + $Plan.File)
+        }
+        # Started directly, not through cmd or Start-Process: the path is taken as it is
+        # written (no %VAR%, ^, & or wildcard). The shell starts it, as Start-Process
+        # does, so the uninstaller does not inherit the output of this script, which the
+        # Intune agent reads until every holder has closed it.
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $Plan.File
+        $start.Arguments = $Plan.Line
+        $start.UseShellExecute = $true
+        $start.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+        $process = [System.Diagnostics.Process]::Start($start)
     }
     else {
         # cmd /s /c "<line>" runs the line exactly as written, quotes included.
@@ -417,8 +495,14 @@ function Remove-RegistrySoftware {
             $failed++
             continue
         }
-        Write-Log ($label + ': ' + $plan.Method + ' -> ' + $plan.File + ' ' + $plan.Line)
-        $code = Invoke-Plan -Plan $plan
+        Write-Log ($label + ': ' + (Get-PlanDescription -Plan $plan))
+        try { $code = Invoke-Plan -Plan $plan }
+        catch {
+            Write-Log ($label + ': could not start its uninstaller: ' + $_.Exception.Message)
+            Write-Output ($label + ': its uninstaller could not be started')
+            $failed++
+            continue
+        }
         Write-Log ($label + ': exit code ' + $code)
         if ($code -eq 3010 -or $code -eq 1641) { $restart = $true }
         if (Wait-EntryGone -Entry $entry) {
