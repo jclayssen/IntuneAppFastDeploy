@@ -632,5 +632,6 @@
   "match.several": "Plusieurs applications de ce logiciel sont dans Intune. Laquelle cette version remplace-t-elle ?",
   "match.none": "Aucune : application séparée",
   "match.use": "La remplacer",
-  "match.already": "Déjà dans Intune dans cette version ou une plus récente : {names}"
+  "match.already": "Déjà dans Intune dans cette version ou une plus récente : {names}",
+  "match.one": "{name} {version} est déjà dans Intune. Cette version peut la remplacer."
 }

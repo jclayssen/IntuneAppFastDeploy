@@ -1317,6 +1317,10 @@ function matchNotice(job, onChange) {
   if (match.chosen && existing) {
     const separate = button(t("match.separate"), () => change(separate, () => null)(), "ghost");
     choice = h("div", { class: "row" }, h("span", {}, t("match.found", { name: existing.name, version: existing.version || "?" })), separate);
+  } else if (match.candidates?.length === 1) {
+    const [only] = match.candidates;
+    const use = button(t("match.use"), () => change(use, () => only.id)());
+    choice = h("div", { class: "row" }, h("span", {}, t("match.one", { name: only.name, version: only.version || "?" })), use);
   } else if (match.candidates?.length) {
     const pick = select([["", t("match.none")], ...match.candidates.map((item) => [item.id, `${item.name} ${item.version || "?"}`])], "", { "aria-label": t("match.several") });
     const use = button(t("match.use"), () => change(use, () => pick.value || null)());
