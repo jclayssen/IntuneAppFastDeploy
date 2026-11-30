@@ -631,6 +631,7 @@
   "error.template_names": "Too many names, or a name too long (20 max)",
   "error.template_paths": "Give at least one folder (20 max)",
   "error.template_unknown": "Unknown model",
+  "error.updates_bad_id": "This is not a valid winget package identifier",
   "scripts.note": "Read from Intune on {time}; kept a few minutes (Refresh to read again).",
   "scripts.before": "Before",
   "scripts.after": "After",
