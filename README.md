@@ -103,7 +103,7 @@ These screens come from the built-in demo, which runs against a simulated Intune
   - *Modify the existing application*: the installer is replaced in place; assignments do not change.
 - **Pilot, then production**: a new version goes to the pilot groups first; a **Go to production** button adds the production groups.
 - **New application**: same screen, you fill in the fields once. For an MSI everything is read from the file. For an EXE the tool recognizes common installers (Inno Setup, NSIS, WiX Burn, InstallShield, Advanced Installer, Squirrel) and proposes the silent switch.
-- **Finds the older version already in Intune**: after the analysis of a new application, the tool looks for an application of the same software and, if it finds one, offers to publish the new version as an update that supersedes it. See [When the software is already in Intune](#when-the-software-is-already-in-intune).
+- **Finds the older version already in Intune**: after the analysis of a new application, the tool looks for an application of the same software and, if it finds one, preselects the publication of the new version as an update that supersedes it. See [When the software is already in Intune](#when-the-software-is-already-in-intune).
 - **Creates the `.intunewin` on Linux**, without Microsoft's Windows-only tool.
 - **Works with any tenant**: nothing about a tenant is stored in this repository or in the image. Each organization uses its own app registration.
 - **Device inventory** (optional, read-only): the software found on your Windows devices, by software or by device, including what was not installed through Intune.
@@ -242,11 +242,13 @@ Click **New application**, give the link, then fill in:
 After the analysis of the file (**New application**, or **Replace with a newer version** in the device inventory), the tool looks in Intune for an application of the same software. Two applications are the same software when:
 
 - both have an MSI upgrade code and it is the same: this alone decides, the name is then ignored;
-- otherwise, their names are the same once the dotted version numbers are removed (*7-Zip 24.08 (x64 edition)* and *7-Zip 23.01 (x64 edition)* are the same software; an EXE named *7-Zip* is not the same as the MSI named *7-Zip 24.08 (x64 edition)*), and their publishers are the same when both have one.
+- otherwise, their names are the same once the dotted version numbers are removed (*7-Zip 24.08 (x64 edition)* and *7-Zip 23.01 (x64 edition)* are the same software; an EXE named *7-Zip* is not the same as the MSI named *7-Zip 24.08 (x64 edition)*), and their publishers are the same when both have one;
+- in both cases, when the file is for x64, x86 or ARM64 and the application declares its architectures, the file's one must be among them (an x64 file is not the same software as an x86-only application).
 
 Only the newest application of its supersedence chain counts (an application that nothing supersedes yet), and its version must be older than the file's. Then:
 
 - **One application found**: the review screen opens as an update of that application, with the method *New application that replaces the current one* already chosen. A banner says *"<name> <version> is already in Intune: this version will supersede it."* and the button **Publish as a separate app** goes back to a new, independent application. After that choice, the banner offers **Supersede it** to come back.
+  Because you did not choose the update yourself, the safer values start selected: the target is the pilot groups when the application has some, otherwise *Nobody for now*, and the cleanup of the oldest version starts unticked. You can pick *Production directly* or tick the cleanup before **Publish**.
 - **Several applications found**: a list asks *"Several applications of this software are in Intune. Which one does this version supersede?"*. Pick one and click **Supersede it**, or choose *None: a separate app*.
 - **A version that cannot be compared** with the file's: the application is offered but not chosen for you.
 - **The same version, or a newer one, is already in Intune**: a warning only (*"Already in Intune at this version or a newer one: …"*). Nothing switches and the file is published as a new application.
