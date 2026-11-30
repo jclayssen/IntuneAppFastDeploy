@@ -686,6 +686,22 @@ def test_devices_can_be_picked_when_the_removal_is_created(client):
     assert intune.groups == {}
 
 
+def test_a_new_tenant_is_not_asked_for_the_devices_of_each_version(client):
+    # Intune has no software list yet: it is built from the devices, which are then known.
+    intune = client.app.state.intune
+    intune.detected_list_empty = True
+    # The first inventory request of this session.
+    answer = client.post(
+        "/api/removals/devices", json={"config": {"names": ["Java 8 Update 201 (64-bit)"]}}
+    )
+    assert answer.status_code == 200, answer.json()
+    names = sorted(device["name"] for device in answer.json()["devices"])
+    assert names == ["PC-COMPTA-02", "PC-COMPTA-03"]
+    assert not [
+        path for _, path in intune.calls if path.startswith("/deviceManagement/detectedApps/")
+    ]
+
+
 def test_a_device_without_the_software_cannot_be_picked_at_creation(client):
     intune = client.app.state.intune
     name = "Google Chrome"

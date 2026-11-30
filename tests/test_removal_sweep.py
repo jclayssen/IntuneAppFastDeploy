@@ -187,6 +187,21 @@ def test_a_rule_is_kept_when_intune_refuses_the_report(client, caplog):
     assert client.app.state.removal_sweeper.last_done is not None
 
 
+def test_a_rule_is_kept_when_only_its_status_report_is_missing(client, caplog):
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    sync(client)
+    intune.statuses_not_found = True  # the application answers, its report does not
+    sign_in(client)
+    body = client.get("/api/removals").json()
+    assert [rule["id"] for rule in body["rules"]] == [rule_id] and body["ended"] == []
+    assert rule_id in intune.apps
+    assert any(
+        record.levelno == logging.WARNING and rule_id in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_a_rule_whose_app_is_gone_is_cleaned_up(client):
     intune = client.app.state.intune
     rule_id = create_rule(client)

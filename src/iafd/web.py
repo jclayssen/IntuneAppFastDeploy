@@ -687,9 +687,11 @@ def create_app(
 
     def config_devices(session: Session, graph: Graph, config: dict) -> dict[str, dict]:
         """Managed devices that have the software of a removal, by managed device id."""
+        # First: reading the list may load it again, which writes the owners below.
+        groups = detected_groups(session)
         # Built from the devices while Intune has no tenant-wide list: devices are known.
         owners = session.data.get("detected_owners")
-        return publish.removal_devices(graph, detected_groups(session), owners, config)
+        return publish.removal_devices(graph, groups, owners, config)
 
     def rule_devices(session: Session, graph: Graph, rule: dict) -> dict[str, dict]:
         return config_devices(session, graph, rule["config"])

@@ -48,6 +48,17 @@ def _in_thread(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="iafd-removal-sweep", daemon=True).start()
 
 
+def _app_exists(graph: Graph, app_id: str) -> bool:
+    """False only when Intune answers that the application is not found."""
+    try:
+        graph.get_app(app_id)
+    except GraphError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
+
+
 def _reason(exc: Exception) -> str:
     """What a log line may say about an error: Graph codes, never a token."""
     if isinstance(exc, GraphError):
@@ -154,9 +165,17 @@ class RemovalSweeper:
         try:
             statuses = graph.device_statuses(rule["app_id"])
         except GraphError as exc:
-            if exc.status == 404:
-                return True  # its application is gone: only the rule is left to clean
-            raise
+            if exc.status != 404:
+                raise
+            # A report that cannot be read never ends a rule: only a missing application does.
+            if _app_exists(graph, rule["app_id"]):
+                log.warning(
+                    "removal rule %s kept: its application exists but its status report "
+                    "answers HTTP 404",
+                    rule["id"],
+                )
+                return False
+            return True  # its application is gone: only the rule is left to clean
         with_software = publish.removal_devices(
             graph, inventory.groups, inventory.owners, rule["config"]
         )

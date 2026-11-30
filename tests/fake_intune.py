@@ -46,6 +46,7 @@ class FakeIntune:
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_app_delete = False  # DELETE of an application answers 403
         self.detected_list_empty = False  # a new tenant: Intune has no software list yet
+        self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -479,6 +480,9 @@ class FakeIntune:
             )
             return httpx.Response(200, json={"value": rows})
         match = re.fullmatch(r"/detectedApps/([^/]+)/managedDevices", path)
+        if match and self.detected_list_empty:
+            # No software list yet, so no entry of it to ask about.
+            return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
         if match:
             row = next((r for r in self._detected() if r["id"] == match.group(1)), None)
             if row is None:
@@ -573,6 +577,8 @@ class FakeIntune:
             del self.apps[app_id]
             return httpx.Response(204)
         if rest == "/deviceStatuses":
+            if self.statuses_not_found:
+                return httpx.Response(404, json={"error": {"code": "NotFound", "message": rest}})
             if self.fail_statuses:
                 return httpx.Response(
                     400, json={"error": {"code": "BadRequest", "message": "report not available"}}
