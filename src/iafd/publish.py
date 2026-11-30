@@ -7,10 +7,17 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import appmodel, intunewin, inventory, protected, removal
+from . import appmodel, devicegroups, intunewin, inventory, protected, removal, updaterule
 from .graph import Graph, GraphError
 from .intunewin import Package
-from .store import RemovalStore, RolloutStore, StoreError, clean_notifications, clean_stage
+from .store import (
+    RemovalStore,
+    RolloutStore,
+    StoreError,
+    UpdateStore,
+    clean_notifications,
+    clean_stage,
+)
 
 log = logging.getLogger("iafd.removals")
 app_log = logging.getLogger("iafd.apps")
@@ -239,7 +246,12 @@ def apply_groups(graph: Graph, store: RolloutStore, app_id: str) -> dict:
 
 
 def delete_app(
-    graph: Graph, store: RolloutStore, removals: RemovalStore, app_id: str, typed: str
+    graph: Graph,
+    store: RolloutStore,
+    removals: RemovalStore,
+    app_id: str,
+    typed: str,
+    updates: UpdateStore | None = None,
 ) -> dict:
     """Delete an application from Intune once its exact name was typed.
 
@@ -260,6 +272,9 @@ def delete_app(
     # Its rule would lose its application: a rule is ended from Removals.
     if is_rule_app(app, removals):
         raise appmodel.FormError("error.app_is_removal")
+    # Only a stored rule holds it: an app left behind by a rule no longer stored can go.
+    if updates is not None and (update_rule_of(app, updates) or {}).get("id"):
+        raise appmodel.FormError("error.app_is_update")
     relationships = graph.relationships(app_id)
     needed_by = _incoming(relationships, appmodel.DEPENDENCY)
     if needed_by:
@@ -302,6 +317,18 @@ def is_rule_app(app: dict, removals: RemovalStore) -> bool:
     return removal.is_removal_app(appmodel.summarize(app)) or any(
         rule.get("app_id") == app.get("id") for rule in removals.all()
     )
+
+
+def update_rule_of(app: dict, updates: UpdateStore) -> dict | None:
+    """The winget update rule an Intune app belongs to, or None for any other app.
+
+    ``{"id": rule id}`` when a stored rule names the app (renamed in the portal or not),
+    ``{"id": None}`` when only its publisher and name say so (a rule this instance lacks).
+    """
+    stored = next((rule for rule in updates.all() if rule.get("app_id") == app.get("id")), None)
+    if stored is not None:
+        return {"id": stored.get("id")}
+    return {"id": None} if updaterule.is_update_app(appmodel.summarize(app)) else None
 
 
 def dependencies(relationships: list[dict]) -> list[dict]:
@@ -507,30 +534,18 @@ def target_devices(
     returns them. Returns the rule and the names of devices that have no Entra
     object (they cannot be put in a group).
     """
-    group = rule.get("device_group")
-    if group is None:
-        name = ("IntuneAppFastDeploy removal - " + rule["label"])[:120]
-        group_id = graph.create_security_group(
-            name,
-            "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
-            "deleted when the removal rule ends.",
-            "iafd-removal-" + removal.slug(rule["label"])[:30] + "-" + rule["id"][:8],
-        )
-        group = {"id": group_id, "name": name, "devices": []}
-    known = {device["id"] for device in group["devices"]}
-    missing: list[str] = []
-    for device in devices:
-        if device["id"] in known:
-            continue
-        name = device.get("deviceName") or device["id"]
-        object_id = None
-        if device.get("azureADDeviceId"):
-            object_id = graph.entra_device_object_id(device["azureADDeviceId"])
-        if object_id is None:
-            missing.append(name)
-            continue
-        graph.add_group_member(group["id"], object_id)
-        group["devices"].append({"id": device["id"], "name": name})
+    group = devicegroups.ensure_group(
+        graph,
+        rule.get("device_group"),
+        ("IntuneAppFastDeploy removal - " + rule["label"])[:120],
+        "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
+        "deleted when the removal rule ends.",
+        "iafd-removal-" + removal.slug(rule["label"])[:30] + "-" + rule["id"][:8],
+    )
+    # One request per device: removals keep the Graph calls they always made.
+    group, missing = devicegroups.add_devices(
+        graph, group, devices, devicegroups.ObjectIds(graph), batch_size=1
+    )
     # Stamped here too: the group has its new members even if the assignment below fails.
     rule = store.save({**rule, "device_group": group, "changed_at": _stamp()})
     targets = [t for t in rule["targets"] if t.get("id") != group["id"]]
@@ -555,19 +570,7 @@ def finish_removal(
     # script, if any, is deleted in the portal under Devices > Scripts and remediations).
     if rule.get("mechanism") != "remediation":
         app_gone = _delete_removal_app(graph, rule)
-        group = rule.get("device_group")
-        if group:
-            try:
-                graph.delete_group(group["id"])
-            except GraphError as exc:
-                if exc.status != 404:
-                    group_left = group.get("name") or group["id"]
-                    log.warning(
-                        "Group %s of the ended rule %s was not deleted (HTTP %s)",
-                        group["id"],
-                        rule["id"],
-                        exc.status,
-                    )
+        group_left = devicegroups.delete_group(graph, rule.get("device_group"), rule["id"])
     entry = {
         "id": rule["id"],
         "label": rule.get("label", ""),

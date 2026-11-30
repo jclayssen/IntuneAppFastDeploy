@@ -123,20 +123,18 @@ class PreferencesStore:
         return {"theme": theme}
 
 
-HISTORY_LIMIT = 200  # ended removal rules kept in removals.json
+HISTORY_LIMIT = 200  # ended rules kept in removals.json / updates.json
 
 
-class RemovalStore:
-    """Removal rules created by the tool, in ``config/removals.json``.
+class RuleStore:
+    """Rules kept in one JSON file of the config folder, with a history of ended rules.
 
-    Nothing about them is written in Intune beyond the objects they need. An instance
-    started with an empty folder reads the rules back from those objects (``removalsync``):
-    the application, its description (duration), its script (settings), its assignments
-    and the tool's device group. Who created a rule is only known from this file.
+    Shared by the removal rules and the update rules: same file shape, same locking,
+    same atomic write; only the file name differs.
     """
 
-    def __init__(self, config_dir: Path) -> None:
-        self.path = config_dir / "removals.json"
+    def __init__(self, config_dir: Path, file_name: str) -> None:
+        self.path = config_dir / file_name
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
@@ -223,6 +221,34 @@ class RemovalStore:
             data["ended"] = [entry, *data.get("ended", [])][:HISTORY_LIMIT]
             self._write(data)
         return True
+
+
+class RemovalStore(RuleStore):
+    """Removal rules created by the tool, in ``config/removals.json``.
+
+    Nothing about them is written in Intune beyond the objects they need. An instance
+    started with an empty folder reads the rules back from those objects (``removalsync``):
+    the application, its description (duration), its script (settings), its assignments
+    and the tool's device group. Who created a rule is only known from this file.
+    """
+
+    def __init__(self, config_dir: Path) -> None:
+        super().__init__(config_dir, "removals.json")
+
+
+class UpdateStore(RuleStore):
+    """Winget update rules created by the tool, in ``config/updates.json``."""
+
+    def __init__(self, config_dir: Path) -> None:
+        super().__init__(config_dir, "updates.json")
+
+    def active_for(self, package_id: str, scope: str) -> dict | None:
+        """The stored rule for this package and scope; package ids compare case-insensitively."""
+        wanted = package_id.casefold()
+        for rule in self.all():
+            if str(rule.get("package_id", "")).casefold() == wanted and rule.get("scope") == scope:
+                return rule
+        return None
 
 
 def _stored_notifications(record: dict) -> str:

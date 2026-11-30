@@ -283,6 +283,32 @@ class Graph:
             if exc.status != 400 or "already exist" not in exc.message.lower():
                 raise
 
+    def add_group_members(self, group_id: str, object_ids: list[str]) -> None:
+        """Add up to 20 members in one request (``members@odata.bind`` on the group).
+
+        Graph adds none of them when one reference is wrong; when one is already a
+        member (400), the ids go in one by one so the others still get in.
+        """
+        if len(object_ids) > 20:
+            raise ValueError("Graph adds at most 20 members in one request")
+        if not object_ids:
+            return
+        try:
+            self.request(
+                "PATCH",
+                f"/groups/{group_id}",
+                json={
+                    "members@odata.bind": [
+                        f"{self._base}/directoryObjects/{object_id}" for object_id in object_ids
+                    ]
+                },
+            )
+        except GraphError as exc:
+            if exc.status != 400 or "already exist" not in exc.message.lower():
+                raise
+            for object_id in object_ids:
+                self.add_group_member(group_id, object_id)
+
     def delete_group(self, group_id: str) -> None:
         self.request("DELETE", f"/groups/{group_id}")
 

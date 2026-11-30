@@ -26,6 +26,7 @@ from . import (
     removalsync,
     sameapp,
     scriptsweb,
+    updaterulesweb,
     updatesweb,
 )
 from .accesslog import log_config
@@ -39,7 +40,9 @@ from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
-from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
+from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError, UpdateStore
+from .updaterule import UpdateError
+from .updatesweep import UpdateSweeper
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -54,6 +57,7 @@ MULTIPART_OVERHEAD = 1024 * 1024
 DEVICE_SCAN_LIMIT = 200
 
 removal_log = logging.getLogger("iafd.removals")
+update_log = logging.getLogger("iafd.updates")
 app_log = logging.getLogger("iafd.apps")
 
 
@@ -79,6 +83,7 @@ def create_app(
     auth = auth or Auth(settings)
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
+    updates = UpdateStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
@@ -166,6 +171,7 @@ def create_app(
         GraphError,
         MsiError,
         RemovalError,
+        UpdateError,
         JobLimitError,
     ):
         app.add_exception_handler(known, known_error)
@@ -247,6 +253,10 @@ def create_app(
             removal_sweeper.on_sign_in(session)
         except Exception:
             removal_log.exception("The check of the removal rules could not start")
+        try:
+            update_sweeper.on_sign_in(session)
+        except Exception:
+            update_log.exception("The check of the update rules could not start")
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -368,6 +378,8 @@ def create_app(
             "depends_on": publish.dependencies(relationships),
             # Its rule is ended from Removals: the page offers no deletion.
             "removal_rule": publish.is_rule_app(app_data, removals),
+            # Its rule assigns it and ends it, from Updates: the page leaves it alone.
+            "update_rule": publish.update_rule_of(app_data, updates),
         }
 
     @app.get("/api/apps/{app_id}")
@@ -454,7 +466,9 @@ def create_app(
         session = current(request)
         graph = make_graph(session)
         try:
-            result = publish.delete_app(graph, store, removals, app_id, body.get("confirm"))
+            result = publish.delete_app(
+                graph, store, removals, app_id, body.get("confirm"), updates
+            )
         finally:
             graph.close()
         # The name is quoted: a name set in the portal cannot start a line of its own.
@@ -525,6 +539,8 @@ def create_app(
 
     removal_sweeper = RemovalSweeper(removals, make_graph, read_inventory)
     app.state.removal_sweeper = removal_sweeper
+    update_sweeper = UpdateSweeper(updates, make_graph)
+    app.state.update_sweeper = update_sweeper
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
@@ -592,7 +608,8 @@ def create_app(
     # ------------------------------------------------------------------ scripts
 
     scriptsweb.register(app, current, allowed, identifier, make_graph)
-    updatesweb.register(app, current, allowed, identifier, make_graph)
+    updatesweb.register(app, current, allowed, identifier, make_graph, updates)
+    updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
 
     # ------------------------------------------------------------------ removals
 

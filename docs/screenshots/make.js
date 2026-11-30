@@ -244,6 +244,33 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForSelector("main tr.sc-detail:not([hidden]) tbody tr");
   await shot("24-updates-devices");
 
+  // 25. Picking updates: 7-Zip on every device that reported it, Notepad++ on two of its devices; the bar counts them.
+  const updateRow = (name) => page.locator("main tbody tr").filter({ has: page.locator("strong", { hasText: name }) });
+  await page.locator(`#nav button:has-text("${t("nav.updates")}")`).click();
+  await page.waitForSelector("main tbody tr td.up-pick input");
+  await updateRow("7-Zip").locator("td.up-pick input").check();
+  await updateRow("Notepad++").locator(`button:has-text("${t("updates.show_devices")}")`).click();
+  const picks = page.locator("main tr.sc-detail:not([hidden]) tbody td.up-pick input");
+  await picks.first().waitFor();
+  await picks.nth(0).check();
+  await picks.nth(1).check();
+  await page.waitForFunction((text) => document.querySelector(".up-bar")?.textContent.includes(text), t("updates.bar").replace("{apps}", "2").replace("{devices}", "5"));
+  await page.mouse.move(0, 0);
+  await shot("25-updates-picked");
+
+  // 26. Pushed: one line per application with its result, then the list and the rules read again.
+  await page.locator(`.up-bar button:has-text("${t("updates.update")}")`).click();
+  await page.locator(`.up-bar button:has-text("${t("updates.push")}")`).click();
+  await page.waitForFunction(() => document.querySelectorAll("main ul.up-progress li .badge.ok").length === 2, null, { timeout: 60000 });
+  await page.waitForFunction(() => [...document.querySelectorAll("main .panel h2")].some((title) => title.nextElementSibling?.querySelectorAll?.("tbody tr").length === 3));
+  await page.mouse.move(0, 0);
+  await shot("26-updates-pushed");
+
+  // 27. A rule: what Intune reports for each of its devices, the ones still awaited, and how to end it.
+  await page.getByRole("button", { name: texts["updates.rule_open_for"].replace("{name}", "Google Chrome") }).first().click();
+  await page.waitForSelector("main .badge.failed");
+  await shot("27-update-rule");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);
