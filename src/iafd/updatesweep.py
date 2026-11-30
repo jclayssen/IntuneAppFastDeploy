@@ -103,17 +103,20 @@ class UpdateSweeper(DailyCheck):
         try:
             statuses: list[dict] | None = graph.device_statuses(rule["app_id"])
         except GraphError as exc:
-            if exc.status != 404:
+            if exc.status == 403:
                 raise
             statuses = None
-        gone = statuses is None and not _app_exists(graph, rule["app_id"])
+            unreadable = exc
         if updaterule.expired(rule, now):
+            # Expiry never depends on the report: only the pending count does.
             pending = (
                 len(devices) if statuses is None else updaterule.pending_count(statuses, devices)
             )
             return "expired", pending
         if statuses is None:
-            if gone:
+            if unreadable.status != 404:
+                raise unreadable
+            if not _app_exists(graph, rule["app_id"]):
                 return "app_gone", 0
             # A report that cannot be read never ends a rule: only a missing application does.
             log.warning(

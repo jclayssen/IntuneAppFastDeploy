@@ -3,14 +3,18 @@
 import logging
 import time
 
+import pytest
+from fastapi.testclient import TestClient
+
 from iafd import updatepush
-from iafd.auth import AuthError, Session
+from iafd.auth import COOKIE, AuthError, Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS
 from iafd.devicegroups import ObjectIds
-from iafd.graph import Graph
+from iafd.graph import Graph, GraphError
 from iafd.store import UpdateStore
 from iafd.updatesweep import UpdateSweeper
 
+from .demo import build
 from .fake_intune import BASE, FakeIntune
 
 DAY = 86400
@@ -137,7 +141,9 @@ def test_403_stops_check_not_completed(tmp_path):
     setup.intune.refuse_app_delete = True
     result = setup.sweeper.run(setup.session)
     assert not result.completed and result.ended == []
+    # The loop stopped: the second rule, which would end too, is still stored.
     assert setup.store.get(first) is not None and setup.store.get(second) is not None
+    assert setup.intune.apps.keys() >= {first, second}
 
 
 def test_without_device_groups_not_completed(tmp_path):
@@ -170,3 +176,94 @@ def test_ended_rule_logs_reason_and_sign_in(tmp_path, caplog):
         setup.sweeper.run(setup.session)
     lines = [r.getMessage() for r in caplog.records if "ended automatically" in r.getMessage()]
     assert len(lines) == 1 and "done" in lines[0] and "admin@x.test" in lines[0]
+
+
+def test_status_report_404_with_app_present_keeps_rule(tmp_path, caplog):
+    setup = Setup(tmp_path)
+    rule_id = setup.push()
+    setup.intune.statuses_not_found = True
+    with caplog.at_level(logging.WARNING, logger="iafd.updates"):
+        result = setup.sweeper.run(setup.session)
+    assert result.completed and result.ended == []
+    assert setup.store.get(rule_id) is not None and rule_id in setup.intune.apps
+    assert any(rule_id in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_expired_rule_ends_even_when_statuses_cannot_be_read(tmp_path):
+    setup = Setup(tmp_path)
+    rule_id = setup.push()
+    setup.intune.fail_statuses = True  # HTTP 400
+    setup.now += 31 * DAY
+    [entry] = setup.sweeper.run(setup.session).ended
+    assert entry["reason"] == "expired" and entry["pending"] == 2
+    assert setup.store.get(rule_id) is None
+
+
+def test_expired_rule_ends_when_statuses_answer_404_and_app_exists(tmp_path):
+    setup = Setup(tmp_path)
+    setup.push()
+    setup.intune.statuses_not_found = True
+    setup.now += 31 * DAY
+    [entry] = setup.sweeper.run(setup.session).ended
+    assert entry["reason"] == "expired" and entry["pending"] == 2
+
+
+def test_other_errors_are_logged_and_next_rule_is_checked(tmp_path, caplog):
+    setup = Setup(tmp_path)
+    broken = setup.push()
+    fine = setup.push("Other.Pkg", start=3)
+    setup.finish(broken)
+    setup.finish(fine)
+
+    def make_graph(_session):
+        graph = setup._graph()
+        real = graph.device_statuses
+
+        def statuses(app_id):
+            if app_id == broken:
+                raise GraphError(500, "InternalServerError", "boom")
+            return real(app_id)
+
+        graph.device_statuses = statuses
+        return graph
+
+    setup.sweeper.make_graph = make_graph
+    with caplog.at_level(logging.WARNING, logger="iafd.updates"):
+        result = setup.sweeper.run(setup.session)
+    assert result.completed
+    assert [e["id"] for e in result.ended] == [fine]
+    assert setup.store.get(broken) is not None
+    assert any(broken in r.getMessage() for r in caplog.records)
+
+
+@pytest.fixture
+def client():
+    with TestClient(build(group_picker=True)) as test_client:
+        test_client.headers["X-IAFD"] = "1"
+        yield test_client
+
+
+def sign_in(client):
+    return client.get("/auth/callback", params={"state": "s", "code": "c"}, follow_redirects=False)
+
+
+def test_the_sign_in_survives_a_broken_update_sweeper(client, monkeypatch, caplog):
+    def broken(_session):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(client.app.state.update_sweeper, "on_sign_in", broken)
+    response = sign_in(client)
+    assert response.headers["location"] == "/" and response.cookies.get(COOKIE)
+    assert "RuntimeError: a bug" in caplog.text
+
+
+def test_a_broken_removal_sweeper_does_not_stop_the_update_check(client, monkeypatch):
+    def broken(_session):
+        raise RuntimeError("a bug")
+
+    called = []
+    monkeypatch.setattr(client.app.state.removal_sweeper, "on_sign_in", broken)
+    monkeypatch.setattr(client.app.state.update_sweeper, "on_sign_in", called.append)
+    response = sign_in(client)
+    assert response.headers["location"] == "/" and response.cookies.get(COOKIE)
+    assert len(called) == 1
