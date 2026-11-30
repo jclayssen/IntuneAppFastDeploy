@@ -877,12 +877,17 @@ input[type="number"], input[type="time"], input[type="date"] {
 td.sc-error { color: var(--danger); }
 .sc-sub { font-size: 12px; margin-top: 4px; }
 .sc-badges { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-/* Four sections, the theme, the language and sign-out: tighter before the header wraps. */
+/* Five sections, the theme, the language and sign-out: tighter before the header wraps. */
 @media (max-width: 1250px) {
   .topbar { gap: 8px; }
   .topbar .tabs { gap: 2px; }
   .topbar button.tab { padding: 4px 8px; }
   .brand { margin-right: 4px; }
+}
+/* Where the five sections no longer fit beside the controls (French labels are longer),
+   they take a row of their own instead of pushing one control alone onto a second line. */
+@media (max-width: 1440px) {
+  .topbar .tabs { order: 5; flex: 1 0 100%; }
 }
 
 /* ================================================================ updates
