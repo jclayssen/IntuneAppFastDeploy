@@ -149,8 +149,8 @@ export async function showUpdateRule(ruleId) {
   const { rule, results } = detail;
   const confirmHost = h("div", {});
   const message = h("div", {});
-  // Ending a rule deletes its device group: that needs the groups permission.
-  const canEnd = !!config.device_groups;
+  // Ending a rule deletes its device group, when it has one: that needs the groups permission.
+  const canEnd = !!config.device_groups || !rule.device_group;
   show(
     h(
       "div",

@@ -378,6 +378,8 @@ def create_app(
             "depends_on": publish.dependencies(relationships),
             # Its rule is ended from Removals: the page offers no deletion.
             "removal_rule": publish.is_rule_app(app_data, removals),
+            # Its rule assigns it and ends it, from Updates: the page leaves it alone.
+            "update_rule": publish.update_rule_of(app_data, updates),
         }
 
     @app.get("/api/apps/{app_id}")
@@ -464,7 +466,9 @@ def create_app(
         session = current(request)
         graph = make_graph(session)
         try:
-            result = publish.delete_app(graph, store, removals, app_id, body.get("confirm"))
+            result = publish.delete_app(
+                graph, store, removals, app_id, body.get("confirm"), updates
+            )
         finally:
             graph.close()
         # The name is quoted: a name set in the portal cannot start a line of its own.

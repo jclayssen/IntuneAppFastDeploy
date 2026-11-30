@@ -7,10 +7,17 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import appmodel, devicegroups, intunewin, inventory, protected, removal
+from . import appmodel, devicegroups, intunewin, inventory, protected, removal, updaterule
 from .graph import Graph, GraphError
 from .intunewin import Package
-from .store import RemovalStore, RolloutStore, StoreError, clean_notifications, clean_stage
+from .store import (
+    RemovalStore,
+    RolloutStore,
+    StoreError,
+    UpdateStore,
+    clean_notifications,
+    clean_stage,
+)
 
 log = logging.getLogger("iafd.removals")
 app_log = logging.getLogger("iafd.apps")
@@ -239,7 +246,12 @@ def apply_groups(graph: Graph, store: RolloutStore, app_id: str) -> dict:
 
 
 def delete_app(
-    graph: Graph, store: RolloutStore, removals: RemovalStore, app_id: str, typed: str
+    graph: Graph,
+    store: RolloutStore,
+    removals: RemovalStore,
+    app_id: str,
+    typed: str,
+    updates: UpdateStore | None = None,
 ) -> dict:
     """Delete an application from Intune once its exact name was typed.
 
@@ -260,6 +272,8 @@ def delete_app(
     # Its rule would lose its application: a rule is ended from Removals.
     if is_rule_app(app, removals):
         raise appmodel.FormError("error.app_is_removal")
+    if updates is not None and update_rule_of(app, updates) is not None:
+        raise appmodel.FormError("error.app_is_update")
     relationships = graph.relationships(app_id)
     needed_by = _incoming(relationships, appmodel.DEPENDENCY)
     if needed_by:
@@ -302,6 +316,18 @@ def is_rule_app(app: dict, removals: RemovalStore) -> bool:
     return removal.is_removal_app(appmodel.summarize(app)) or any(
         rule.get("app_id") == app.get("id") for rule in removals.all()
     )
+
+
+def update_rule_of(app: dict, updates: UpdateStore) -> dict | None:
+    """The winget update rule an Intune app belongs to, or None for any other app.
+
+    ``{"id": rule id}`` when a stored rule names the app (renamed in the portal or not),
+    ``{"id": None}`` when only its publisher and name say so (a rule this instance lacks).
+    """
+    stored = next((rule for rule in updates.all() if rule.get("app_id") == app.get("id")), None)
+    if stored is not None:
+        return {"id": stored.get("id")}
+    return {"id": None} if updaterule.is_update_app(appmodel.summarize(app)) else None
 
 
 def dependencies(relationships: list[dict]) -> list[dict]:

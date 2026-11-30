@@ -973,7 +973,7 @@ async function showApp(appId, flash = null) {
     return;
   }
   if (mine !== screenNumber) return;
-  const { app } = detail;
+  const { app, update_rule: updateRule } = detail;
   const stageClass = { production: "ok", pilot: "pilot", assigned: "info" }[detail.stage] || "idle";
   const message = h("div", {});
   const deleteHost = h("div", {});
@@ -1005,11 +1005,13 @@ async function showApp(appId, flash = null) {
       h("span", { class: "head-tile" }, tile(app.name, app.publisher)),
       h("h1", {}, app.name, " ", h("span", { class: `badge ${stageClass}` }, t(`stage.${detail.stage}`))),
       button(t("action.back"), showApps, "ghost"),
-      button(t("action.update"), () => showWizard(appId)),
+      updateRule ? null : button(t("action.update"), () => showWizard(appId)),
       // The application of a removal rule goes when its rule ends, from Removals.
-      detail.removal_rule ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
+      detail.removal_rule || updateRule ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
     ),
     flash ? h("div", { class: "notice ok", role: "status" }, flash) : null,
+    // An update rule assigns its application and ends it from Updates: nothing to change here.
+    updateRule ? h("div", { class: "notice" }, t("app.update_rule"), " ", button(t("app.update_rule_open"), () => (updateRule.id ? showUpdateRule(updateRule.id) : showUpdates()), "linkish")) : null,
     deleteHost,
     detail.newer.length
       ? h("div", { class: "notice" }, t("app.superseded_by", { name: detail.newer.map((item) => `${item.name} ${item.version}`).join(", ") }))
@@ -1031,9 +1033,9 @@ async function showApp(appId, flash = null) {
         h("dt", {}, t("app.assignments")),
         h("dd", {}, detail.assignments.length ? h("ul", {}, detail.assignments.map((item) => h("li", {}, assignmentText(item)))) : t("app.none")),
       ),
-      advancedSection(appId, app.advanced),
+      updateRule ? null : advancedSection(appId, app.advanced),
     ),
-    h(
+    updateRule ? null : h(
       "div",
       { class: "panel" },
       h("h2", {}, t("rollout.title")),
@@ -1076,7 +1078,7 @@ async function showApp(appId, flash = null) {
           : null,
       ),
     ),
-    uninstallPanel(detail, appId),
+    updateRule ? null : uninstallPanel(detail, appId),
   );
 }
 

@@ -191,3 +191,61 @@ def test_demo_server_has_update_rules_to_show():
             for row in demo.get(f"/api/updates/rules/{active['id']}").json()["results"]["rows"]
         }
         assert states == {"updated", "failed", "not_applicable", "pending", "waiting"}
+
+
+def _aggregate(scope, reports):
+    """An aggregate of one package whose devices reported these available versions."""
+    key = f"{scope}|git.git"
+    devices = [{"device_id": device_id, "available": available} for device_id, available in reports]
+    package = {"key": key, "id": "Git.Git", "scope": scope, "name": "Git", "available": "99.0"}
+    return {"packages": [package], "devices": {key: devices}}
+
+
+def test_user_scope_target_is_the_most_common_version_of_the_pushed_devices():
+    """A user controls the user-scope report: one inflated version must not set the target."""
+    from iafd import updaterulesweb
+
+    reports = [("dev-1", "2.0"), ("dev-2", "2.0"), ("dev-3", "99.0"), ("dev-4", "3.0")]
+    items = _aggregate("user", reports)
+    [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1", "dev-2", "dev-3"])])
+    assert plan["target"] == "2.0"
+    # A tie goes to the higher version; devices not pushed do not count.
+    [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1", "dev-4"])])
+    assert plan["target"] == "3.0"
+
+
+def test_machine_scope_target_stays_the_highest_reported():
+    from iafd import updaterulesweb
+
+    items = _aggregate("machine", [("dev-1", "2.0"), ("dev-2", "2.0"), ("dev-3", "99.0")])
+    [plan] = updaterulesweb._planned(items, [("Git.Git", "machine", ["dev-1", "dev-2"])])
+    assert plan["target"] == "99.0"
+
+
+def test_the_push_sends_the_planned_target(monkeypatch):
+    from iafd import updaterulesweb
+
+    class FakeGraph:
+        def managed_devices(self):
+            return [{"id": "dev-1", "deviceName": "PC-1", "azureADDeviceId": "aad-1"}]
+
+    class FakeJob:
+        work_dir = None
+        result = None
+
+        def set_step(self, *_):
+            pass
+
+        def set_progress(self, *_):
+            pass
+
+    sent = []
+    monkeypatch.setattr(
+        updaterulesweb.updatepush,
+        "push_all",
+        lambda graph, rules, items, *rest: sent.extend(items) or [{"state": "done"}],
+    )
+    items = _aggregate("user", [("dev-1", "2.0")])
+    planned = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1"])])
+    updaterulesweb._push(FakeGraph(), None, planned, "admin", FakeJob())
+    assert [item.target for item in sent] == ["2.0"]

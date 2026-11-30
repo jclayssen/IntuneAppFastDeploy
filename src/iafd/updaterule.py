@@ -19,6 +19,7 @@ from .appmodel import assignment_for
 TEMPLATE = Path(__file__).parent / "scripts" / "Update-WingetPackage.ps1"
 MODES = ("Install", "Detect", "Requirement")
 NAME = "Update - {id} ({scope})"
+NAME_PREFIX = "Update - "
 PUBLISHER = removal.PUBLISHER
 # First words of the description: what the rule is and when it ends. Written first so that
 # a long device-reported name cut at 1000 characters never cuts it.
@@ -189,6 +190,11 @@ def app_body(config: dict, reported_name: str) -> dict:
     }
     body.update(content_patch(config, reported_name))
     return body
+
+
+def is_update_app(app: dict) -> bool:
+    """An application summary (``appmodel.summarize``) that looks like an update rule."""
+    return app.get("publisher") == PUBLISHER and str(app.get("name") or "").startswith(NAME_PREFIX)
 
 
 def assignments(group: dict) -> list[dict]:

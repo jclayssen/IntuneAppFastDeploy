@@ -7,7 +7,7 @@ the version pushed and the package name come from that aggregate, never from the
 
 from __future__ import annotations
 
-import time
+from collections import Counter
 from collections.abc import Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -21,8 +21,6 @@ from .updaterule import UpdateError
 
 MAX_PACKAGES = 20
 MAX_DEVICES = 2000
-# A push older than this would aim at what the devices reported long ago: read again.
-PUSH_CACHE_SECONDS = 600
 PORTAL = "https://intune.microsoft.com/#view/Microsoft_Intune_Apps/SettingsMenu/~/0/appId/"
 
 
@@ -65,8 +63,23 @@ def _requested(raw: object) -> list[tuple[str, str, list[str]]]:
     return requested
 
 
+def _target(package: dict, rows: list[dict]) -> str:
+    """The version a package is pushed to, from the rows of the devices pushed.
+
+    Machine scope: the highest version reported. User scope: the report comes from a
+    collector the signed-in user controls, so one user claiming an inflated version must
+    not make Detect fail on every device of the rule: the most common version among the
+    devices pushed wins (on a tie, the higher one).
+    """
+    if package["scope"] != "user":
+        return package["available"]
+    counts = Counter(str(row.get("available", "")) for row in rows)
+    most = max(counts.values())
+    return winget.max_version(version for version, count in counts.items() if count == most)
+
+
 def _planned(items: dict, requested: list[tuple[str, str, list[str]]]) -> list[dict]:
-    """Each package as the aggregate knows it, with the device ids picked for it."""
+    """Each package as the aggregate knows it, with the device ids picked and its target."""
     packages = {package["key"]: package for package in items["packages"]}
     planned = []
     for package_id, scope, device_ids in requested:
@@ -74,10 +87,14 @@ def _planned(items: dict, requested: list[tuple[str, str, list[str]]]) -> list[d
         package = packages.get(key)
         if package is None:
             raise UpdateError("error.updates_unknown_package")
-        reported = {str(d.get("device_id", "")).lower() for d in items["devices"].get(key, [])}
+        rows = items["devices"].get(key, [])
+        reported = {str(d.get("device_id", "")).lower() for d in rows}
         if not set(device_ids) <= reported:
             raise UpdateError("error.updates_unknown_device")
-        planned.append({"package": package, "device_ids": device_ids})
+        picked = set(device_ids)
+        pushed = [d for d in rows if str(d.get("device_id", "")).lower() in picked]
+        target = _target(package, pushed)
+        planned.append({"package": package, "device_ids": device_ids, "target": target})
     return planned
 
 
@@ -106,7 +123,7 @@ def _push(graph: Graph, rules: UpdateStore, planned: list[dict], user: str, job:
         item = updatepush.PushItem(
             package["id"],
             package["scope"],
-            package["available"],
+            plan["target"],
             package["name"],
             tuple({field: device.get(field) for field in fields} for device in devices),
         )
@@ -166,9 +183,8 @@ def register(
         session = allowed(allowed(current(request), "updates"), "device_groups")
         # Everything is checked before the job starts, so mistakes show at once.
         requested = _requested(body.get("packages"))
+        # The session cache is read again once older than ``sessioncache.CACHE_TTL``.
         entry = updatesweb.entry_of(session, make_graph)
-        if time.time() - entry["at"] > PUSH_CACHE_SECONDS:
-            entry = updatesweb.entry_of(session, make_graph, refresh=True)
         planned = _planned(entry["items"], requested)
         job = jobs.create(session.user_id)
 

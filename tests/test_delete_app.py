@@ -1,14 +1,15 @@
 """Deleting an application from Intune, from its page."""
 
 import logging
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from iafd import appmodel, publish, removal
+from iafd import appmodel, publish, removal, updaterule
 from iafd.appmodel import FormError
 from iafd.graph import Graph, GraphError
-from iafd.store import RemovalStore, RolloutStore, StoreError
+from iafd.store import RemovalStore, RolloutStore, StoreError, UpdateStore
 
 from .demo import build
 from .fake_intune import BASE, FakeIntune
@@ -101,6 +102,25 @@ def test_the_application_of_a_removal_rule_is_left_to_its_rule(intune, graph, st
         with pytest.raises(FormError) as refused:
             delete(graph, store, removals, app["id"], app["displayName"])
         assert str(refused.value) == "error.app_is_removal"
+        assert app["id"] in intune.apps
+
+
+def test_the_application_of_an_update_rule_is_left_to_its_rule(
+    intune, graph, store, removals, tmp_path
+):
+    """Its rule would lose its application: the rule is ended from Updates instead."""
+    updates = UpdateStore(tmp_path / "config")
+    named = intune.add_app(displayName="Update - Git.Git (machine)", publisher=updaterule.PUBLISHER)
+    renamed = intune.add_app(displayName="Renamed in the portal", publisher=updaterule.PUBLISHER)
+    updates.save({"id": renamed["id"], "app_id": renamed["id"], "package_id": "Git.Git"})
+
+    assert publish.update_rule_of(named, updates) == {"id": None}
+    assert publish.update_rule_of(renamed, updates) == {"id": renamed["id"]}
+    assert publish.update_rule_of(intune.add_app(displayName="Update - x"), updates) is None
+    for app in (named, renamed):
+        with pytest.raises(FormError) as refused:
+            publish.delete_app(graph, store, removals, app["id"], app["displayName"], updates)
+        assert str(refused.value) == "error.app_is_update"
         assert app["id"] in intune.apps
 
 
@@ -323,6 +343,34 @@ def test_the_page_of_a_removal_rule_app_offers_no_deletion_and_the_server_refuse
     assert rule_app["id"] in intune.apps
 
 
+def test_the_page_of_an_update_rule_app_points_to_its_rule_and_offers_no_deletion(client):
+    intune = client.app.state.intune
+    named = intune.add_app(displayName="Update - Git.Git (machine)", publisher=updaterule.PUBLISHER)
+    answer = client.post(
+        "/api/updates/push",
+        json={
+            "packages": [{"id": "Notepad++.Notepad++", "scope": "machine", "device_ids": ["dev-3"]}]
+        },
+    )
+    assert answer.status_code == 200, answer.text
+    for _ in range(200):
+        job = client.get(f"/api/jobs/{answer.json()['id']}").json()
+        if job["state"] in ("done", "error"):
+            break
+        time.sleep(0.05)
+    rule_id = job["result"]["packages"][0]["rule_id"]
+    intune.apps[rule_id]["displayName"] = "Renamed in the portal"
+
+    detail = client.get(f"/api/apps/{named['id']}").json()
+    assert detail["update_rule"] == {"id": None} and detail["removal_rule"] is False
+    assert client.get(f"/api/apps/{rule_id}").json()["update_rule"] == {"id": rule_id}
+    response = client.post(f"/api/apps/{rule_id}/delete", json={"confirm": "Renamed in the portal"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "error.app_is_update"
+    assert rule_id in intune.apps
+
+
 def test_the_page_lists_what_the_app_depends_on(client):
     intune = client.app.state.intune
     runtime = intune.add_app(displayName="Runtime", displayVersion="8.0")
@@ -331,7 +379,7 @@ def test_the_page_lists_what_the_app_depends_on(client):
 
     detail = client.get(f"/api/apps/{tool['id']}").json()
 
-    assert detail["removal_rule"] is False
+    assert detail["removal_rule"] is False and detail["update_rule"] is None
     assert detail["depends_on"] == [{"id": runtime["id"], "name": "Runtime", "version": "8.0"}]
 
 
