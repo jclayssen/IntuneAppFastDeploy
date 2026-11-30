@@ -340,3 +340,39 @@ def test_a_newer_error_or_pending_row_hides_an_older_report(newer: str, counter:
     health = result["health"]["machine"]
     assert health["errors"] == ({"timeout": 1} if counter == "errors" else {})
     assert health["pending"] == (1 if counter == "pending" else 0)
+
+
+def test_counts_are_capped() -> None:
+    cap = winget.MAX_COUNT
+    report = winget.parse_report(json.dumps({"v": 1, "u": [], "n": 10**30, "x": cap, "t": cap + 1}))
+    assert (report.found, report.skipped, report.dropped) == (cap, cap, cap)
+    error = winget.parse_report(json.dumps({"v": 1, "e": "timeout", "x": 10**30}))
+    assert error.skipped == cap
+
+
+def test_health_keeps_the_most_common_detail_of_each_error() -> None:
+    script = collector_script("machine", "system")
+
+    def failed(device: str, detail: str) -> dict:
+        return state(device, json.dumps({"v": 1, "e": "winget_failed", "d": detail}))
+
+    rows = [
+        failed("d1", "0x8A15000F"),
+        failed("d2", "0x8a15000f"),
+        failed("d3", "0x00000001"),
+        failed("d4", ""),
+        state("d5", json.dumps({"v": 1, "e": "no_winget", "d": ""})),
+    ]
+    health = winget.aggregate([found(script, *rows)], NOW)["health"]["machine"]
+    assert health["errors"] == {"winget_failed": 4, "no_winget": 1}
+    assert health["error_details"] == {"winget_failed": "0x8A15000F"}
+    assert winget.aggregate([], NOW)["health"]["machine"]["error_details"] == {}
+
+
+@pytest.mark.parametrize("detection", ["unknown", "notApplicable", "success"])
+def test_a_state_without_output_is_counted_apart(detection: str) -> None:
+    script = collector_script("machine", "system")
+    rows = [state("d1", "", detection=detection), state("d2", "", detection="pending")]
+    health = winget.aggregate([found(script, *rows)], NOW)["health"]["machine"]
+    assert (health["no_output"], health["pending"], health["reporting"]) == (1, 1, 0)
+    assert health["errors"] == {} and health["unreadable"] == 0

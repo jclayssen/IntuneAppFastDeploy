@@ -55,12 +55,13 @@ def _collector_of(graph: Graph, script: dict) -> dict | None:
     return {**info, "id": script_id} if info else None
 
 
-def _assigned(graph: Graph, script_id: str) -> bool:
+def _assigned(graph: Graph, script_id: str) -> bool | None:
+    """Whether the collector has an assignment; None when they could not be read."""
     try:
         return bool(graph.health_script_assignments(script_id))
     except GraphError as exc:
         log.warning("assignments of collector %s not read: %s", script_id, exc)
-        return False
+        return None
 
 
 def load(graph: Graph) -> dict:

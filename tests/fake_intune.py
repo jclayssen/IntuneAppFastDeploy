@@ -43,6 +43,7 @@ class FakeIntune:
         self.list_without_content = False  # the list leaves the script content out
         self.list_null_content = False  # the list gives the script content as null
         self.refuse_health_assign = False
+        self.refuse_health_assignments_read = False  # GET of a script's assignments answers 403
         self.refuse_summaries = False
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_group_read = False  # GET of a group answers 403
@@ -269,6 +270,8 @@ class FakeIntune:
                 return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             return httpx.Response(200, json=self._summary(script_id))
         if rest == "/assignments":
+            if self.refuse_health_assignments_read:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": ""}})
             return httpx.Response(200, json={"value": self.health_assignments[script_id]})
         if rest == "/assign":
             assert method == "POST"

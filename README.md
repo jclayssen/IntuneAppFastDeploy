@@ -600,14 +600,14 @@ If the collection is not set up, the page says so and offers **Set up the collec
 
 ### Reading the page
 
-The **Collection** panel shows, for each scope, the detection script(s) found, whether it is assigned and the date of the last report, then the number of devices that reported, those with updates, those still waiting for a first run, those without a recent report (more than 3 days) and the errors winget gave (not installed, too old, failed, too slow, answer not understood). It also says:
+The **Collection** panel shows, for each scope, the detection script(s) found, whether it is assigned and the date of the last report, then the number of devices that reported, those with updates, those still waiting for a first run, those without a recent report (more than 3 days), those Intune lists without any output (*Without an output*, for instance a device where the script is not applicable) and the errors winget gave (not installed, too old, failed, too slow, answer not understood), each followed by the code most devices gave for it when there is one (an exit code of winget or a Windows error, as `0x…`). It also says:
 
-- **Not assigned**: the script exists but runs nowhere;
-- **Misconfigured**: the account the script runs as does not match its settings (a *machine* script run as the user, or the opposite). The tool ignores it, because it cannot trust what scope it reports;
-- **Script out of date**: an older version of the script than this tool's; its reports are still read, create a new one from the model to get the latest;
+- **Not assigned**: the script exists but runs nowhere; **Assignment unknown** when Intune did not let the tool read its assignments;
+- **Misconfigured**: the account the script runs as does not match its settings (a *machine* script run as the user, or the opposite). The tool ignores it, because it cannot trust what scope it reports. Delete it in the **Scripts** tab, then use **Set up the collection** here;
+- **Script out of date**: an older version of the script than this tool's; its reports are still read. To get the latest, delete it in the **Scripts** tab, then use **Set up the collection** here;
 - devices with a **cut list**, **unreadable reports** and **entries skipped** (see below).
 
-Below, one row per application and scope: name, winget Id, scope, the highest version available (with the versions found installed and how many devices have each), the number of devices. **Devices** opens the devices that reported this update, with their user, installed version and the time of their report; a report older than 3 days is marked *old report*. The search looks in names and Ids; **Reload** reads Intune again (the answers are kept a few minutes).
+Below, one row per application and scope: name, winget Id, scope, the highest version available (with the versions found installed and how many devices have each), the number of devices. **Devices** opens the devices that reported this update, with their user, installed version and the time of their report. In the user scope, the user is the name the device itself reported (the column says *User (as the device reported)*): it is shown, never relied on; a report older than 3 days is marked *old report*. The search looks in names and Ids; **Reload** reads Intune again (the answers are kept a few minutes).
 
 <img src="docs/screenshots/en/24-updates-devices.png" alt="An application of the Updates tab opened: the devices that report the update, with user, installed version and time of the report" width="780">
 
@@ -622,7 +622,7 @@ Below, one row per application and scope: name, winget Id, scope, the highest ve
 - **Latest version only**, from the `winget` source: packages of the Microsoft Store (`msstore`) are not listed, nor are versions other than the latest.
 - **One day behind.** The devices report once a day, and a device answers at its next check-in: what you see can be up to a day or two old.
 - **About 2000 characters per device.** Intune keeps about 2048 characters of a script's output, so the line is kept to 2000 in ASCII: names are dropped first, then entries from the end of the list (sorted by Id). The page says when a list was cut (*Devices with a cut list*). A run may call winget up to three times (version, list, and an export when an Id is cut by winget's table), each with a limit of 300 seconds.
-- **What winget's table lets through.** The table is read whatever the display language of the device. A row whose installed version contains spaces is read by column position, but on rows with wide characters (Chinese, Japanese, Korean) it can only be skipped, and is counted in *Entries skipped*. Packages winget lists only as *needing explicit targeting* can appear when they are the only ones on the device.
+- **What winget's table lets through.** The table is read whatever the display language of the device. A row whose installed version contains spaces is read by column position, but on rows holding a character beyond basic Latin and the common European letters (from U+1100 on: Chinese, Japanese and Korean, but also curly quotes, dashes or ™) it can only be skipped, and is counted in *Entries skipped*. Packages winget lists only as *needing explicit targeting* can appear when they are the only ones on the device.
 - **The user scope reflects the last user who ran the script on that device**, not everyone who has a profile there. It runs in the context of the signed-in user.
 - Everything the devices write is shown as text; the server validates every winget Id and version and takes the scope from the account the script runs as, never from its output.
 

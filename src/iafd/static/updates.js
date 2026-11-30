@@ -58,15 +58,32 @@ function counts(health) {
     ["updates.stale", health.stale],
     ["updates.truncated", health.truncated],
     ["updates.unreadable", health.unreadable],
+    ["updates.no_output", health.no_output],
     ["updates.skipped", health.skipped],
   ];
   return parts.filter(([, count]) => count).map(([key, count]) => h("li", {}, t(key, { count })));
 }
 
-function errorCounts(errors) {
+// One line per error, with the code most devices gave for it (as text: devices wrote it).
+function errorCounts(errors, details) {
   return Object.entries(errors || {})
     .filter(([, count]) => count)
-    .map(([code, count]) => h("li", {}, t(ERROR_KEYS[code] || OTHER_ERROR, { count })));
+    .map(([code, count]) => {
+      const detail = (details || {})[code];
+      return h(
+        "li",
+        {},
+        t(ERROR_KEYS[code] || OTHER_ERROR, { count }),
+        detail ? h("span", { class: "muted" }, " (", t("updates.error_code", { code: detail }), ")") : null,
+      );
+    });
+}
+
+// Assigned, not assigned, or unknown when Intune did not let the assignments be read.
+function assignmentBadge(assigned) {
+  if (assigned === true) return null;
+  if (assigned === false) return h("span", { class: "badge idle" }, t("updates.not_assigned"));
+  return h("span", { class: "badge idle" }, t("updates.assignment_unknown"));
 }
 
 function collectorLine(collector) {
@@ -77,14 +94,14 @@ function collectorLine(collector) {
     " ",
     collector.misconfigured ? h("span", { class: "badge failed" }, t("updates.misconfigured")) : null,
     collector.outdated ? h("span", { class: "badge pilot" }, t("updates.outdated")) : null,
-    collector.assigned ? null : h("span", { class: "badge idle" }, t("updates.not_assigned")),
+    assignmentBadge(collector.assigned),
     h("div", { class: "muted up-sub" }, t("updates.last_run", { time: when(collector.last_run) })),
   );
 }
 
 function scopePanel(scope, health, missing) {
   const notSetUp = missing.includes(scope);
-  const errors = errorCounts(health.errors);
+  const errors = errorCounts(health.errors, health.error_details);
   return h(
     "div",
     { class: "up-scope" },
@@ -146,9 +163,11 @@ function installedLine(installed) {
   return versions.map(([version, count]) => `${version} (${count})`).join(", ");
 }
 
-function deviceTable(devices, available) {
+// In the user scope, the user is the name the device itself wrote: it says so.
+function deviceTable(devices, available, scope) {
   if (!devices.length) return h("p", { class: "muted" }, t("updates.no_devices"));
-  const headers = [t("updates.col_device"), t("updates.col_user"), t("updates.col_installed"), t("updates.col_reported")];
+  const user = t(scope === "user" ? "updates.col_user_reported" : "updates.col_user");
+  const headers = [t("updates.col_device"), user, t("updates.col_installed"), t("updates.col_reported")];
   const rows = devices.map((device) =>
     h(
       "tr",
@@ -178,7 +197,7 @@ function packageRows(pkg, columns, memory) {
       const query = new URLSearchParams({ scope: pkg.scope, id: pkg.id });
       const result = await api("GET", `/api/updates/devices?${query}`);
       state.devices = result.devices;
-      showBody(deviceTable(state.devices, pkg.available));
+      showBody(deviceTable(state.devices, pkg.available, pkg.scope));
     } catch (error) {
       showBody(errorBox(error));
     }
@@ -196,7 +215,7 @@ function packageRows(pkg, columns, memory) {
     toggle.textContent = t(state.open ? "updates.hide_devices" : "updates.show_devices");
   };
   sync();
-  if (state.devices) showBody(deviceTable(state.devices, pkg.available));
+  if (state.devices) showBody(deviceTable(state.devices, pkg.available, pkg.scope));
   else if (state.open) load();
   const row = h(
     "tr",

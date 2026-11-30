@@ -210,3 +210,10 @@ def test_a_script_with_the_collector_name_is_not_created_again(client):
     done = client.post("/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"})
     assert done.json() == {"created": [], "existing": ["machine", "user"], "assigned": True}
     assert len(intune.health_scripts) == count
+
+
+def test_unreadable_assignments_are_unknown_not_missing(client):
+    intune = client.app.state.intune
+    intune.refuse_health_assignments_read = True
+    collectors = client.get("/api/updates").json()["health"]["machine"]["collectors"]
+    assert [c["assigned"] for c in collectors] == [None]

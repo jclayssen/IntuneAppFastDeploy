@@ -1,8 +1,17 @@
-"""Pure helpers for winget data: how winget orders version strings.
+"""Pure helpers for winget data, for the Updates section.
 
-No network, no Graph call. The rules follow winget-cli's ``Version`` class
-(``src/AppInstallerSharedLib/Versions.cpp``), without its approximate versions
-(``< x``, ``> x``), ``Unknown`` and ``Latest``.
+No network, no Graph call:
+
+- versions: how winget orders version strings (``compare_versions``, ``max_version``),
+  following winget-cli's ``Version`` class (``src/AppInstallerSharedLib/Versions.cpp``),
+  without its approximate versions (``< x``, ``> x``), ``Unknown`` and ``Latest``;
+- winget Ids: ``package_id`` checks a PackageIdentifier as winget's manifest schema does;
+- reports: ``parse_report`` reads the one line of JSON a collector printed on a device,
+  which is hostile text: every Id, version, count and name is checked or cleaned;
+- collectors: ``collector`` recognises a deviceHealthScript made from the winget_updates
+  model (from its embedded settings) and tells its scope from the account it runs as;
+- aggregation: ``aggregate`` keeps the newest report of each device and scope, groups the
+  updates per package and scope, and sums the health of the collection.
 """
 
 import base64
@@ -100,6 +109,8 @@ _MAX_VERSION_LENGTH = 64
 _MAX_NAME_LENGTH = 200
 _MAX_USER_LENGTH = 64
 _MAX_ENTRIES = 200
+# A device reports a few hundred rows at most: a larger count is capped, not trusted.
+MAX_COUNT = 100_000
 
 
 @dataclass(frozen=True)
@@ -163,9 +174,9 @@ _DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
 def _count(value: object) -> int:
-    """A non-negative int (not a bool), else 0."""
+    """A non-negative int (not a bool), at most MAX_COUNT, else 0."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
+        return min(value, MAX_COUNT)
     return 0
 
 
@@ -319,8 +330,11 @@ def _bump(counts: dict[str, int], code: str) -> None:
     counts[code] = counts.get(code, 0) + 1
 
 
-def _count_row(health: dict, row: dict, now: datetime) -> Report | None:
-    """Add a row to the health counts; return its report when it is an ok one."""
+def _count_row(
+    health: dict, details: dict[str, Counter], row: dict, now: datetime
+) -> Report | None:
+    """Add a row to the health counts (and the detail codes of its error to ``details``);
+    return its report when it is an ok one."""
     output = row.get("output") or ""
     if row.get("detection") in ("scriptError", "fail"):
         _bump(health["errors"], "script_error")
@@ -331,8 +345,15 @@ def _count_row(health: dict, row: dict, now: datetime) -> Report | None:
     parsed = parse_report(output)
     if parsed.kind == "error":
         _bump(health["errors"], parsed.error)
+        if parsed.detail:
+            # One spelling per code, as the collector writes it: 0x and upper-case digits.
+            code = "0x" + parsed.detail[2:].upper()
+            details.setdefault(parsed.error, Counter())[code] += 1
     elif parsed.kind == "unreadable":
         health["unreadable"] += 1
+    elif parsed.kind == "empty":
+        # Neither waiting for a first run nor an output: not applicable, unknown, ...
+        health["no_output"] += 1
     if parsed.kind != "ok":
         return None
     health["reporting"] += 1
@@ -377,13 +398,16 @@ def _collect_scope(
         "pending": 0,
         "stale": 0,
         "errors": {},
+        "error_details": {},
         "unreadable": 0,
+        "no_output": 0,
         "truncated": 0,
         "skipped": 0,
     }
+    details: dict[str, Counter] = {}
     packages: dict[str, dict] = {}
     for row in _newest_rows(results, scope):
-        parsed = _count_row(health, row, now)
+        parsed = _count_row(health, details, row, now)
         if parsed is None:
             continue
         stale = _is_stale(row["updated"], now)
@@ -396,6 +420,8 @@ def _collect_scope(
             seen.add(key)
             entry = packages.setdefault(key, {"id": update.package_id, "devices": []})
             entry["devices"].append(_device_entry(row, update, who, stale))
+    # For each error, the detail code most devices gave (the first one seen on a tie).
+    health["error_details"] = {code: found.most_common(1)[0][0] for code, found in details.items()}
     return health, packages
 
 
