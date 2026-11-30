@@ -6,8 +6,6 @@ Publish and update Windows applications (MSI / EXE) in Microsoft Intune from a d
 
 You paste the link of the new installer, the tool downloads it, reads what it can from the file, pre-fills everything from the application that already exists in Intune, and you click **Publish**. Nothing is sent to Intune before you confirm.
 
-> ⚠️ **Test version.** This tool is published for testing, not for production use. Only a small part of it has been tried on a real Intune tenant: in a first trial, signing in with a Microsoft account and publishing one new MSI application without assignment worked. Everything else (assignments, both update methods, EXE installers, the inventory, removals, scripts) is only tested against a simulated Intune. The packaging, the workflows and the interface are covered by automated tests, and the requests sent to Intune were checked against Microsoft's API documentation. Do your first publication on an unimportant application and check the result in the Intune portal. If something fails, the **Download the .intunewin** button gives you a package you can upload by hand, and an issue with the message shown is welcome.
-
 ## Contents
 
 - [A quick look](#a-quick-look)

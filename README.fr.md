@@ -6,8 +6,6 @@ Publier et mettre à jour des applications Windows (MSI / EXE) dans Microsoft In
 
 Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il peut dans le fichier, pré-remplit tout à partir de l'application déjà présente dans Intune, et vous cliquez sur **Publier**. Rien n'est envoyé dans Intune avant votre validation.
 
-> ⚠️ **Version de test.** Cet outil est publié pour être testé, pas pour un usage en production. Seule une petite partie a été essayée sur un vrai tenant Intune : lors d'un premier essai, la connexion avec un compte Microsoft et la publication d'une nouvelle application MSI sans affectation ont fonctionné. Tout le reste (affectations, les deux méthodes de mise à jour, installeurs EXE, inventaire, désinstallations, scripts) n'est testé que face à un Intune simulé. La création des paquets, les enchaînements et l'interface sont couverts par des tests automatiques, et les requêtes envoyées à Intune ont été vérifiées par rapport à la documentation de l'API Microsoft. Faites votre première publication sur une application sans importance et vérifiez le résultat dans le portail Intune. En cas d'échec, le bouton **Télécharger le .intunewin** vous donne un paquet à envoyer à la main, et un ticket avec le message affiché est le bienvenu.
-
 ## Sommaire
 
 - [Aperçu](#aperçu)
