@@ -19,10 +19,12 @@ from pathlib import Path
 
 import uvicorn
 
-from iafd import appmodel, scripttemplates
+from iafd import appmodel, scripttemplates, updatepush
 from iafd.auth import Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, Settings
+from iafd.devicegroups import ObjectIds
 from iafd.graph import Graph
+from iafd.store import UpdateStore
 from iafd.web import create_app
 
 from .fake_intune import BASE, FakeIntune
@@ -381,6 +383,57 @@ def seed_updates(intune: FakeIntune) -> None:
         ]
 
 
+def seed_update_rules(intune: FakeIntune, config_dir: Path, work_dir: Path) -> None:
+    """One active update rule with devices in every state, and two ended ones.
+
+    Made through the code that pushes and ends rules, so the stored shapes are the real ones.
+    """
+    graph = Graph(lambda: "test-token", BASE, transport=intune.transport(), sleep=lambda _: None)
+    store = UpdateStore(config_dir)
+    devices = list(intune.devices.values())
+    admin = "admin@example.test"
+
+    def push(package_id: str, scope: str, target: str, name: str, picked: list[dict]) -> str:
+        item = updatepush.PushItem(package_id, scope, target, name, tuple(picked))
+        result = updatepush.push_package(
+            graph,
+            store,
+            item,
+            admin,
+            work_dir / "demo-push",
+            ObjectIds(graph),
+            lambda _: None,
+            lambda *_: None,
+        )
+        return result["rule_id"]
+
+    def backdate(rule_id: str, days: int) -> dict:
+        rule = store.get(rule_id)
+        stamp = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return store.save({**rule, "created_at": stamp})
+
+    # Ended: every device of the rule updated.
+    zoom = push("Zoom.Zoom", "user", "6.3.0", "Zoom Workplace", [devices[3], devices[7]])
+    updatepush.finish_update(graph, store, backdate(zoom, 6), admin, "done")
+    # Ended: 30 days passed with two devices still pending.
+    zip_ = push("7zip.7zip", "machine", "24.09", "7-Zip", [devices[0], devices[2], devices[4]])
+    updatepush.finish_update(graph, store, backdate(zip_, 31), admin, "expired", pending=2)
+
+    # Active: Chrome, one device in each state Intune can report.
+    picked = [devices[0], devices[1], devices[5], devices[6], devices[7]]
+    chrome = push("Google.Chrome", "machine", "132.0.6834.83", "Google Chrome", picked)
+    backdate(chrome, 2)
+    intune.update_results[chrome] = {
+        devices[0]["id"]: "installed",
+        devices[1]["id"]: "failed",
+        devices[5]["id"]: "notApplicable",
+        # devices[7] stays pendingInstall.
+    }
+    # devices[6] is in the rule but not in its group yet: Intune lists no status for it.
+    group = store.get(chrome)["device_group"]
+    intune.groups[group["id"]]["members"].discard(intune._object_id(devices[6]["id"]))
+
+
 def seed_directory(intune: FakeIntune) -> None:
     """Groups of the simulated tenant, found by the search of groups by name."""
     names = [
@@ -404,8 +457,15 @@ def demo_permissions(group_picker: bool = False) -> list[str]:
     return granted
 
 
-def build(group_picker: bool = False, permissions: list[str] | None = None):
-    """The demo application. ``permissions`` stands for what Entra grants the person."""
+def build(
+    group_picker: bool = False,
+    permissions: list[str] | None = None,
+    update_rules: bool = False,
+):
+    """The demo application. ``permissions`` stands for what Entra grants the person.
+
+    ``update_rules`` adds winget update rules (the demo server has them; tests start without).
+    """
     intune = FakeIntune()
     seed(intune)
     seed_devices(intune)
@@ -430,6 +490,8 @@ def build(group_picker: bool = False, permissions: list[str] | None = None):
         ),
         auth=demo_auth,
     )
+    if update_rules:
+        seed_update_rules(intune, settings.config_dir, settings.work_dir)
     # Tests and the screenshot script reach the simulated tenant through these.
     app.state.intune = intune
     app.state.settings = settings
@@ -454,6 +516,7 @@ if __name__ == "__main__":
             permissions=[BASE_PERMISSION]
             if os.environ.get("LOCKED", "").lower() in ("1", "true")
             else None,
+            update_rules=True,
         ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),

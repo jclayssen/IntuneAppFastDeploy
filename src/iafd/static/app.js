@@ -3,6 +3,7 @@
 // The Scripts section lives in scripts.js and uses the helpers exported here.
 
 import { showScript, showScripts } from "./scripts.js";
+import { showUpdateRule } from "./updaterules.js";
 import { showUpdates } from "./updates.js";
 
 const main = document.getElementById("main");
@@ -104,7 +105,7 @@ function openRoute() {
       if (SAFE_ID.test(first)) return showScript(first);
       return showScripts("detections");
     }
-    if (area === "updates") return showUpdates();
+    if (area === "updates") return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
     return showApps();
   } finally {
     replaceRoute = false;
