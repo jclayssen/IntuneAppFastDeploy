@@ -31,7 +31,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 | `src/iafd/intunewin.py` | Build `.intunewin` packages (zip, AES-256-CBC, HMAC) |
 | `src/iafd/appmodel.py` | Pure functions building the Graph payloads for Win32 apps |
 | `src/iafd/graph.py` | Every Microsoft Graph call (beta endpoint) |
-| `src/iafd/publish.py` | Workflows: new app, supersedence, in-place update, promotion, removals |
+| `src/iafd/publish.py` | Workflows: new app, supersedence, in-place update, promotion, deletion, removals |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py` | Removal settings, script rendering, protected software |
 | `src/iafd/removalsweep.py`, `removalsync.py` | Daily end of finished one-off rules; rules read back from Intune by an instance that does not have them |
@@ -70,11 +70,13 @@ Done on a real tenant:
 - Changing the advanced settings of an existing application from its page (**Edit** under **Advanced settings**).
 - Removals.
 - The Scripts tab.
+- Deleting applications (end of November 2026): Intune deletes an app that has assignments; it refuses to delete an app linked by supersedence or dependency, on either side, and deletes it once those links are removed. The tool removes them first (deletion from the page, cleanup of the oldest version); `tests/fake_intune.py` refuses the same way.
 
 Suggested order for the next trials, each on something unimportant:
 
 1. Assigning an application: pilot groups, then **Go to production**.
 2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer.
+   Then deleting one from its page (**Delete**), with the tool itself: an old version superseded by a newer one, the newest one, an app that depends on another; and whether the devices keep the software.
 3. The device inventory alone: are the names what the registry of the devices shows?
 4. Removals, what is still open. For one-off rules ending themselves: whether `deviceStatuses` lists a targeted device before its first check-in (such a device is not waited for), whether it returns `deviceId`, whether it can answer 404 while the application exists (unknown; the tool double-checks with a read of the application), what an administrator whose scope tags do not cover the removal app gets from `deviceStatuses` and `GET mobileApp` (a double 404 would make the tool drop the rule and its group while the app stays), whether `mobileAppInstallStatus.deviceId` is the Intune managed-device id used by the inventory (if not, the inventory check never matches), and an automatic end at the next day's sign-in (the audit log should name the administrator who signed in).
    Rules read back by a new instance (empty `config` folder): whether `GET mobileApp` returns `rules[].scriptContent` and `createdDateTime`, whether `GET /groups/{id}/members?$select=id,deviceId,displayName` returns the devices with their `@odata.type` and `deviceId`, whether `GET /groups/{id}?$select=…,mailNickname` answers with the delegated group permissions, and whether `managedDevices?$select=…,azureADDeviceId` returns that id.
