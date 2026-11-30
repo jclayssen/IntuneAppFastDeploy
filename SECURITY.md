@@ -6,7 +6,7 @@ IntuneAppFastDeploy lets signed-in administrators publish software to the device
 
 ## Supported versions
 
-The project is a **test version** and has a single supported line: the latest image, `ghcr.io/jclayssen/intuneappfastdeploy:latest`, built from the `main` branch. Fixes are published there only; there are no maintenance branches.
+The project has a single supported line: the latest image, `ghcr.io/jclayssen/intuneappfastdeploy:latest`, built from the `main` branch. Fixes are published there only; there are no maintenance branches.
 
 | Version | Supported |
 | --- | --- |
@@ -85,7 +85,7 @@ IntuneAppFastDeploy permet à des administrateurs connectés de publier des logi
 
 ## Versions prises en charge
 
-Le projet est une **version de test** et n'a qu'une seule ligne prise en charge : la dernière image, `ghcr.io/jclayssen/intuneappfastdeploy:latest`, construite à partir de la branche `main`. Les correctifs n'y sont publiés que là ; il n'y a pas de branche de maintenance.
+Le projet n'a qu'une seule ligne prise en charge : la dernière image, `ghcr.io/jclayssen/intuneappfastdeploy:latest`, construite à partir de la branche `main`. Les correctifs n'y sont publiés que là ; il n'y a pas de branche de maintenance.
 
 | Version | Prise en charge |
 | --- | --- |

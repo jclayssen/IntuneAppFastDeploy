@@ -2,7 +2,7 @@
 
 A small Docker web tool that publishes and updates Win32 applications (MSI/EXE) in Microsoft Intune from a download link, shows the software found on the devices, and removes or replaces software through Intune. Public repository, MIT. The maintainer works alone on it and writes in French: answer in French, keep code, comments and commit messages in English.
 
-**Status: test version.** One first trial was made on a real trial tenant at the end of November 2026: the Microsoft sign-in worked, and one new MSI application (7-Zip) was published without assignment and shows in the Intune portal. Nothing else has been run against a real tenant: assignments, both update methods, EXE installers, the inventory, removals and every optional feature are only tested against an in-memory fake (`tests/fake_intune.py`), and the PowerShell scripts on real Windows in CI. Say so plainly whenever a change touches a Graph call; never present such a change as verified.
+**Status:** used on a production tenant. What has been run against a real tenant, and what is still to try, is listed in [What only a real tenant can settle](#what-only-a-real-tenant-can-settle) at the end of this file, and nowhere else: the READMEs describe what the tool does and carry no note about what is left to test. Behaviour exercised only by the in-memory fake (`tests/fake_intune.py`), or by the Pester tests on real Windows in CI, is not verified against Intune: say so plainly in the pull request whenever a change touches a Graph call; never present such a change as verified.
 
 ## Commands
 
@@ -62,19 +62,24 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 ## What only a real tenant can settle
 
-Done in the first trial (end of November 2026, trial tenant):
+Done on a real tenant:
 
-- Sign-in with a real Microsoft account.
+- Sign-in with a real Microsoft account (first trial, end of November 2026, trial tenant).
 - Publishing one new MSI application without assignment; it shows in the Intune portal. That publication sends the value `1607` for `minimumSupportedWindowsRelease` and creates the content version with an empty body, so Intune accepted both.
+- Changing **Install as** with *Modify the existing application* (a PATCH of `installExperience.runAsAccount`).
+- Changing the advanced settings of an existing application from its page (**Edit** under **Advanced settings**).
+- Removals.
+- The Scripts tab.
 
 Suggested order for the next trials, each on something unimportant:
 
 1. Assigning an application: pilot groups, then **Go to production**.
-2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer. Then changing its advanced settings from its page (**Edit** under **Advanced settings**): a PATCH of the application with only the settings that changed.
+2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer.
 3. The device inventory alone: are the names what the registry of the devices shows?
-4. One removal on one or two devices: how Intune handles an Uninstall assignment with a script detection rule, and whether `deviceStatuses` still answers (the interface falls back to a link to the portal). Also for one-off rules ending themselves: whether `deviceStatuses` lists a targeted device before its first check-in (such a device is not waited for), whether it returns `deviceId`, whether it can answer 404 while the application exists (unknown; the tool double-checks with a read of the application), what an administrator whose scope tags do not cover the removal app gets from `deviceStatuses` and `GET mobileApp` (a double 404 would make the tool drop the rule and its group while the app stays), whether `mobileAppInstallStatus.deviceId` is the Intune managed-device id used by the inventory (if not, the inventory check never matches), and an automatic end at the next day's sign-in (the audit log should name the administrator who signed in).
+4. Removals, what is still open. For one-off rules ending themselves: whether `deviceStatuses` lists a targeted device before its first check-in (such a device is not waited for), whether it returns `deviceId`, whether it can answer 404 while the application exists (unknown; the tool double-checks with a read of the application), what an administrator whose scope tags do not cover the removal app gets from `deviceStatuses` and `GET mobileApp` (a double 404 would make the tool drop the rule and its group while the app stays), whether `mobileAppInstallStatus.deviceId` is the Intune managed-device id used by the inventory (if not, the inventory check never matches), and an automatic end at the next day's sign-in (the audit log should name the administrator who signed in).
    Rules read back by a new instance (empty `config` folder): whether `GET mobileApp` returns `rules[].scriptContent` and `createdDateTime`, whether `GET /groups/{id}/members?$select=id,deviceId,displayName` returns the devices with their `@odata.type` and `deviceId`, whether `GET /groups/{id}?$select=…,mailNickname` answers with the delegated group permissions, and whether `managedDevices?$select=…,azureADDeviceId` returns that id.
 5. The device groups (devices picked one by one), which need more permissions.
-6. The Scripts tab: the exact permissions (`DeviceManagementScripts.*`), whether `$expand=managedDevice` on `deviceRunStates` answers with that permission alone, the format Intune accepts for the run schedules (time, date), the real length of the outputs, then creating one detection from a model on a test group.
+6. Multi Admin Approval (Intune, **Tenant administration**) turned on: whether a publication made from the tool waits for the second administrator, and what Graph answers meanwhile.
+7. National clouds (`AUTHORITY_HOST`, `GRAPH_URL`): never tried.
 
 Known open point: the portal URL built for a removal rule.

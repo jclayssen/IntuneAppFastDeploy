@@ -6,8 +6,6 @@ Publish and update Windows applications (MSI / EXE) in Microsoft Intune from a d
 
 You paste the link of the new installer, the tool downloads it, reads what it can from the file, pre-fills everything from the application that already exists in Intune, and you click **Publish**. Nothing is sent to Intune before you confirm.
 
-> ⚠️ **Test version.** This tool is published for testing, not for production use. Only a small part of it has been tried on a real Intune tenant: in a first trial, signing in with a Microsoft account and publishing one new MSI application without assignment worked. Everything else (assignments, both update methods, EXE installers, the inventory, removals, scripts) is only tested against a simulated Intune. The packaging, the workflows and the interface are covered by automated tests, and the requests sent to Intune were checked against Microsoft's API documentation. Do your first publication on an unimportant application and check the result in the Intune portal. If something fails, the **Download the .intunewin** button gives you a package you can upload by hand, and an issue with the message shown is welcome.
-
 ## Contents
 
 - [A quick look](#a-quick-look)
@@ -255,7 +253,7 @@ Deleting the oldest version is announced on the review screen, with a checkbox t
 
 - Left as it is, nothing changes: the new application is a copy of the current one, and an in-place update does not send this setting at all.
 - Changed with *New application that replaces the current one*: the new application is created with the new value; the previous version keeps its own.
-- Changed with *Modify the existing application*: the tool asks Intune to change it on the application itself. This request has not been tried on a real tenant, and the Intune portal does not always allow this change on an existing application: if Intune refuses, the error is shown and you can publish again with the first method.
+- Changed with *Modify the existing application*: the tool asks Intune to change it on the application itself. The Intune portal does not always allow this change on an existing application: if Intune refuses, the error is shown and you can publish again with the first method.
 
 ### Advanced settings
 
@@ -279,7 +277,7 @@ At the bottom of the review screen, **Show the advanced settings** opens a secti
 - The values are checked on the server: whole numbers greater than zero, an installation time of at most 1440 minutes, known choices only.
 - The application page lists these settings under **Advanced settings**, and **Edit** changes them there, without a new installer: see below.
 
-**Changing them on an application that exists.** On the page of an application, open **Advanced settings**, click **Edit**, change what you need and click **Save to Intune**. The tool sends Intune only the settings that differ from what the application has; its installer, its detection rule, its assignments and its version are not touched, and no new application is created. Saving without changing anything sends nothing. The change is written to Intune at once. This has not been tried on a real tenant yet, and what Intune then does on the devices that already have the application has not been observed.
+**Changing them on an application that exists.** On the page of an application, open **Advanced settings**, click **Edit**, change what you need and click **Save to Intune**. The tool sends Intune only the settings that differ from what the application has; its installer, its detection rule, its assignments and its version are not touched, and no new application is created. Saving without changing anything sends nothing. The change is written to Intune at once.
 
 <img src="docs/screenshots/en/15-advanced-edit.png" alt="Advanced settings of an application page in edit mode: the requirement fields, the restart choice, the installation time, and the Cancel and Save to Intune buttons" width="780">
 
@@ -471,7 +469,6 @@ On the page of an Intune application, **Remove from devices** assigns that appli
 
 - **A removal cannot be undone.** To get the program back it has to be installed again.
 - Removal rules are stored in `config/removals.json`, and read back from Intune by an instance that does not have them (see [Another instance of the tool](#another-instance-of-the-tool)). Nothing is written in the Notes of your applications.
-- The script was tested on Windows with real installers, but not yet through a real Intune tenant: make your first removal on unimportant software and one or two devices.
 
 ## Replacing an older version
 
@@ -549,7 +546,6 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 - The names of the devices come with the results when Graph lets the tool read them (it may ask for `DeviceManagementManagedDevices.Read.All`, the permission of the [device inventory](#device-inventory)); otherwise the identifier of each device is shown.
 - Remediations need a Windows Enterprise E3/E5 (or equivalent) licence on the Intune side, as in the portal.
 - `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices, like `DeviceManagementApps.ReadWrite.All` already does with an application. Grant it only if you create scripts from the tool.
-- **Not yet tried on a real tenant**: the scripts, their results and their assignments are only tested against the simulated Intune of the tests, and the models on real Windows. Make your first script on a test group.
 
 ## Running on a server with HTTPS
 
@@ -640,7 +636,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 - **No public client flows.** Under **Authentication → Advanced settings**, keep **Allow public client flows** set to **No**: it blocks the device code flow, often used for phishing, with this client ID.
 - **One app registration for this tool alone**, with a redirect URI that is exactly `<PUBLIC_URL>/auth/callback`. Remove the redirect URIs you no longer use.
 - **Conditional Access.** Create a policy for your Intune administrators that targets this application (and, while you are at it, the Intune admin center): phishing-resistant MFA (*Require authentication strength*), a compliant device, and a short sign-in frequency (8 to 12 hours, like `SESSION_HOURS`). Turn it on in *Report-only* mode first, check you do not lock yourself out, then turn it on.
-- **Optional, recommended.** Make the *Intune Administrator* role eligible rather than permanent with Privileged Identity Management (Entra ID P2). In Intune, **Tenant administration → Multi Admin Approval** can require a second administrator to approve each app or script: one stolen session is then not enough to reach the devices. Publications made from the tool would then wait for that approval too; this has not been tried with the tool yet.
+- **Optional, recommended.** Make the *Intune Administrator* role eligible rather than permanent with Privileged Identity Management (Entra ID P2). In Intune, **Tenant administration → Multi Admin Approval** can require a second administrator to approve each app or script: one stolen session is then not enough to reach the devices. Publications made from the tool would then wait for that approval too.
 
 ### The machine and Docker
 
@@ -730,7 +726,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed (comma-separated, CIDR allowed). Only the access log uses them. Behind the HTTPS front door, set the address of its network (for example `172.16.0.0/12`) to log the real address of each visitor; never `*` when the port can be reached by others. |
 | `CLIENT_SECRET` | empty | Only for a registration of type *Web* with a secret. |
-| `AUTHORITY_HOST` / `GRAPH_URL` | Microsoft public cloud | For national clouds. Not tested. |
+| `AUTHORITY_HOST` / `GRAPH_URL` | Microsoft public cloud | For national clouds. |
 
 Outside `environment:`, three other lines of `docker-compose.yml` can be adapted: `user:` (owner of the `config` folder on Linux), `ports:` (local port; if you change it, change `PUBLIC_URL` and the redirect URI too), and `SITE_ADDRESS` / `TLS` in the `https` service.
 
@@ -823,7 +819,7 @@ Layout:
 | `src/iafd/graph.py`, `publish.py` | Microsoft Graph calls and the publishing workflows |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Removal rules, the protected list and the script that runs on the devices |
-| `src/iafd/removalsweep.py` | The daily check that ends finished one-off removal rules |
+| `src/iafd/removalsweep.py`, `removalsync.py` | The daily check that ends finished one-off removal rules; the rules read back from Intune by an instance that does not have them |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Sign-in, HTTP API, background tasks, local configuration |
 | `src/iafd/accesslog.py` | Access log of the server, without query strings |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes |
