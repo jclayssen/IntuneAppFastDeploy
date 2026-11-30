@@ -819,7 +819,7 @@ Layout:
 | `src/iafd/graph.py`, `publish.py` | Microsoft Graph calls and the publishing workflows |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Removal rules, the protected list and the script that runs on the devices |
-| `src/iafd/removalsweep.py` | The daily check that ends finished one-off removal rules |
+| `src/iafd/removalsweep.py`, `removalsync.py` | The daily check that ends finished one-off removal rules; the rules read back from Intune by an instance that does not have them |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Sign-in, HTTP API, background tasks, local configuration |
 | `src/iafd/accesslog.py` | Access log of the server, without query strings |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes |

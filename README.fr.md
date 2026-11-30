@@ -821,7 +821,7 @@ Organisation :
 | `src/iafd/graph.py`, `publish.py` | Appels Microsoft Graph et enchaînements de publication |
 | `src/iafd/inventory.py` | Regroupement, recherche et pagination de l'inventaire des postes |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Règles de désinstallation, liste protégée et script exécuté sur les postes |
-| `src/iafd/removalsweep.py` | La vérification quotidienne qui termine les règles de désinstallation ponctuelles achevées |
+| `src/iafd/removalsweep.py`, `removalsync.py` | La vérification quotidienne qui termine les règles de désinstallation ponctuelles achevées ; les règles relues dans Intune par une instance qui ne les a pas |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Connexion, API HTTP, tâches de fond, configuration locale |
 | `src/iafd/accesslog.py` | Journal d'accès du serveur, sans les paramètres des requêtes |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Onglet Scripts : lecture des sorties, données Graph, modèles et leurs routes |
