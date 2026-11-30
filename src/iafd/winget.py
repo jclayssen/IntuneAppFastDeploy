@@ -5,11 +5,16 @@ No network, no Graph call. The rules follow winget-cli's ``Version`` class
 (``< x``, ``> x``), ``Unknown`` and ``Latest``.
 """
 
+import base64
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from . import healthscripts
 
 # winget reads digits with strtoull: only ASCII 0-9 are digits ("U+0663" is text).
 _PART = re.compile(r"([0-9]*)(.*)", re.DOTALL)
@@ -225,3 +230,191 @@ def _error_report(data: dict[str, object], common: dict[str, object], skipped: i
     detail = data.get("d")
     kept = detail if isinstance(detail, str) and _HEX_CODE.fullmatch(detail) else ""
     return Report("error", error=code, detail=kept, skipped=skipped, **common)
+
+
+# --- Recognising the collectors ---------------------------------------------
+
+COLLECTOR = "winget_updates"
+STALE_DAYS = 3
+SCOPES = ("machine", "user")
+_RUN_AS = {"system": "machine", "user": "user"}
+_CONFIG_LINE = re.compile(r"^\s*\$ConfigBase64\s*=\s*'([A-Za-z0-9+/=]*)'", re.MULTILINE)
+
+
+def embedded_config(script_text: str) -> dict | None:
+    """The JSON behind ``$ConfigBase64 = '...'``, or None when absent or not an object."""
+    match = _CONFIG_LINE.search(script_text)
+    if not match:
+        return None
+    try:
+        data = json.loads(base64.b64decode(match.group(1)).decode("utf-8-sig"))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def collector(script: dict) -> dict | None:
+    """Describe a deviceHealthScript when it is a winget collector, else None."""
+    config = embedded_config(healthscripts.decode(script.get("detectionScriptContent")))
+    if not config or config.get("collector") != COLLECTOR:
+        return None
+    scope = _RUN_AS.get(str(script.get("runAsAccount") or "").casefold(), "")
+    version = config.get("v")
+    return {
+        "id": script.get("id") or "",
+        "name": script.get("displayName") or "",
+        "scope": scope,
+        "misconfigured": config.get("scope") != scope,
+        "outdated": isinstance(version, bool)
+        or not isinstance(version, int)
+        or version < REPORT_VERSION,
+    }
+
+
+# --- Aggregating what the devices report ------------------------------------
+
+_FRACTION = re.compile(r"(\.\d{6})\d+")
+_MIN_DATE = datetime.min.replace(tzinfo=UTC)
+
+
+def _parse_date(value: str) -> datetime | None:
+    text = _FRACTION.sub(r"\1", (value or "").strip())
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _date_of(value: str) -> datetime:
+    return _parse_date(value) or _MIN_DATE
+
+
+def _is_stale(updated: str, now: datetime) -> bool:
+    parsed = _parse_date(updated)
+    return parsed is None or now - parsed > timedelta(days=STALE_DAYS)
+
+
+def _newest_rows(results: list[tuple[dict, list[dict]]], scope: str) -> list[dict]:
+    """The newest row of each device among the usable collectors of a scope."""
+    best: dict[str, dict] = {}
+    for info, rows in results:
+        if info.get("scope") != scope or info.get("misconfigured"):
+            continue
+        for row in rows:
+            known = best.get(row["device_id"])
+            if known is None or _date_of(row["updated"]) > _date_of(known["updated"]):
+                best[row["device_id"]] = row
+    return list(best.values())
+
+
+def _bump(counts: dict[str, int], code: str) -> None:
+    counts[code] = counts.get(code, 0) + 1
+
+
+def _count_row(health: dict, row: dict, now: datetime) -> Report | None:
+    """Add a row to the health counts; return its report when it is an ok one."""
+    output = row.get("output") or ""
+    if row.get("detection") in ("scriptError", "fail"):
+        _bump(health["errors"], "script_error")
+        return None
+    if row.get("detection") == "pending" and not output.strip():
+        health["pending"] += 1
+        return None
+    parsed = parse_report(output)
+    if parsed.kind == "error":
+        _bump(health["errors"], parsed.error)
+    elif parsed.kind == "unreadable":
+        health["unreadable"] += 1
+    if parsed.kind != "ok":
+        return None
+    health["reporting"] += 1
+    health["skipped"] += parsed.skipped
+    health["truncated"] += 1 if parsed.dropped > 0 else 0
+    health["stale"] += 1 if _is_stale(row["updated"], now) else 0
+    health["with_updates"] += 1 if parsed.updates else 0
+    return parsed
+
+
+def _scope_collectors(results: list[tuple[dict, list[dict]]], scope: str) -> list[dict]:
+    """The collectors of a scope, each with the date of its newest row."""
+    found = []
+    for info, rows in results:
+        if info.get("scope") == scope:
+            last = max((row["updated"] for row in rows), key=_date_of, default="")
+            found.append({**info, "last_run": last})
+    return found
+
+
+def _device_entry(row: dict, update: Update, who: str, stale: bool) -> dict:
+    return {
+        "device_id": row["device_id"],
+        "device": row["device"],
+        "user": who,
+        "installed": update.installed,
+        "available": update.available,
+        "name": update.name,
+        "reported_at": row["updated"],
+        "stale": stale,
+    }
+
+
+def _collect_scope(
+    results: list[tuple[dict, list[dict]]], scope: str, now: datetime
+) -> tuple[dict, dict[str, dict]]:
+    """The health of a scope and, per package key, what its devices reported."""
+    health = {
+        "collectors": _scope_collectors(results, scope),
+        "reporting": 0,
+        "with_updates": 0,
+        "pending": 0,
+        "stale": 0,
+        "errors": {},
+        "unreadable": 0,
+        "truncated": 0,
+        "skipped": 0,
+    }
+    packages: dict[str, dict] = {}
+    for row in _newest_rows(results, scope):
+        parsed = _count_row(health, row, now)
+        if parsed is None:
+            continue
+        stale = _is_stale(row["updated"], now)
+        who = parsed.user if scope == "user" and parsed.user else row["user"]
+        for update in parsed.updates:
+            key = f"{scope}|{update.package_id.casefold()}"
+            entry = packages.setdefault(key, {"id": update.package_id, "devices": []})
+            entry["devices"].append(_device_entry(row, update, who, stale))
+    return health, packages
+
+
+def _package(scope: str, key: str, entry: dict) -> dict:
+    devices = entry["devices"]
+    names = Counter(d["name"] for d in devices if d["name"])
+    return {
+        "key": key,
+        "id": entry["id"],
+        "scope": scope,
+        "name": names.most_common(1)[0][0] if names else entry["id"],
+        "available": max_version(d["available"] for d in devices),
+        "installed": dict(Counter(d["installed"] for d in devices)),
+        "devices": len(devices),
+        "stale": sum(1 for d in devices if d["stale"]),
+    }
+
+
+def aggregate(results: list[tuple[dict, list[dict]]], now: datetime) -> dict:
+    """Merge the reports of every collector into packages, devices and a health summary."""
+    packages: list[dict] = []
+    devices: dict[str, list[dict]] = {}
+    health: dict[str, dict] = {}
+    for scope in SCOPES:
+        health[scope], found = _collect_scope(results, scope, now)
+        for key, entry in found.items():
+            packages.append(_package(scope, key, entry))
+            ordered = sorted(entry["devices"], key=lambda d: d["device"].casefold())
+            devices[key] = [{k: v for k, v in d.items() if k != "name"} for d in ordered]
+    packages.sort(key=lambda p: (p["name"].casefold(), p["scope"]))
+    return {"packages": packages, "devices": devices, "health": health}

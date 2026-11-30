@@ -1,11 +1,13 @@
 """Tests for winget's version ordering (shared fixture with the PowerShell tests)."""
 
+import base64
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from iafd import winget
+from iafd import healthscripts, winget
 
 CASES = json.loads(
     (Path(__file__).parent / "fixtures" / "winget_versions.json").read_text(encoding="utf-8")
@@ -173,3 +175,125 @@ def test_user_and_counts_are_bounded() -> None:
 def test_the_winget_version_of_a_report_must_look_like_a_version() -> None:
     report = winget.parse_report('{"v":1,"w":"<img src=x>","u":[]}')
     assert report.winget == ""
+
+
+# --- Collectors and their aggregation ---------------------------------------
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def collector_script(scope: str, run_as: str, v: int = 1, name: str = "Anything") -> dict:
+    settings = json.dumps({"collector": "winget_updates", "v": v, "scope": scope})
+    encoded = base64.b64encode(settings.encode()).decode()
+    text = f"# header\n$ConfigBase64 = '{encoded}'\nWrite-Output 'x'\n"
+    content = base64.b64encode(text.encode()).decode()
+    return {
+        "id": f"s-{scope}-{name}",
+        "displayName": name,
+        "runAsAccount": run_as,
+        "detectionScriptContent": content,
+    }
+
+
+def state(device: str, output: str, updated: str = "2026-11-30T08:00:00Z", **extra: str) -> dict:
+    return {
+        "id": f"s:{device}",
+        "managedDevice": {"id": device, "deviceName": device.upper(), "userPrincipalName": "a@x"},
+        "detectionState": extra.get("detection", "success"),
+        "lastStateUpdateDateTime": updated,
+        "preRemediationDetectionScriptOutput": output,
+    }
+
+
+def report(*updates: list[str], **extra: object) -> str:
+    return json.dumps({"v": 1, "u": list(updates), **extra})
+
+
+def found(script: dict, *states: dict, assigned: bool = True) -> tuple[dict, list[dict]]:
+    info = winget.collector(script)
+    assert info is not None
+    return {**info, "assigned": assigned}, [healthscripts.device_row(s) for s in states]
+
+
+def test_a_collector_is_found_by_its_settings_not_its_name() -> None:
+    info = winget.collector(collector_script("machine", "system", name="Renamed"))
+    assert info is not None
+    assert (info["scope"], info["misconfigured"], info["outdated"]) == ("machine", False, False)
+    other = base64.b64encode(b"$ConfigBase64 = '" + base64.b64encode(b'{"names": []}') + b"'")
+    assert winget.collector({"id": "x", "detectionScriptContent": other.decode()}) is None
+    assert winget.collector({"id": "x"}) is None
+
+
+def test_a_collector_with_the_wrong_account_is_ignored() -> None:
+    script = collector_script("machine", "user")
+    info = winget.collector(script)
+    assert info is not None
+    assert info["misconfigured"] is True
+    row = state("d1", report(["A.B", "1.0", "2.0", "AB"]))
+    result = winget.aggregate([found(script, row)], NOW)
+    assert result["packages"] == []
+    assert len(result["health"]["user"]["collectors"]) == 1
+
+
+def test_an_old_collector_is_outdated() -> None:
+    info = winget.collector(collector_script("user", "user", v=0))
+    assert info is not None
+    assert info["outdated"] is True
+
+
+def test_updates_are_grouped_per_package_and_scope() -> None:
+    machine = collector_script("machine", "system")
+    user = collector_script("user", "user")
+    np = "Notepad++.Notepad++"
+    states = [
+        state("d1", report([np, "8.6.9", "8.7.1", "Notepad++"])),
+        state("d2", report([np, "8.5", "8.7.0", "Notepad++"])),
+    ]
+    zoom = state("d3", report(["Zoom.Zoom", "6.0", "6.1"], us="jdoe"))
+    result = winget.aggregate([found(machine, *states), found(user, zoom)], NOW)
+    assert [p["key"] for p in result["packages"]] == [
+        "machine|notepad++.notepad++",
+        "user|zoom.zoom",
+    ]
+    first = result["packages"][0]
+    assert first["available"] == "8.7.1"
+    assert first["installed"] == {"8.6.9": 1, "8.5": 1}
+    assert (first["devices"], first["name"]) == (2, "Notepad++")
+    assert result["packages"][1]["name"] == "Zoom.Zoom"
+    json.dumps(result)
+
+
+def test_the_newest_state_per_device_wins() -> None:
+    first = collector_script("machine", "system", name="One")
+    second = collector_script("machine", "system", name="Two")
+    old = state("d1", report(["A.B", "1.0", "2.0"]), updated="2026-11-29T08:00:00.0000000Z")
+    new = state("d1", report(), updated="2026-11-30T08:00:00Z")
+    result = winget.aggregate([found(first, old), found(second, new)], NOW)
+    assert result["packages"] == []
+    assert result["health"]["machine"]["reporting"] == 1
+    assert result["health"]["machine"]["with_updates"] == 0
+
+
+def test_health_counts_errors_pending_stale_and_truncated() -> None:
+    script = collector_script("machine", "system")
+    pending = state("d2", "", detection="pending")
+    failed = state("d3", "", detection="scriptError")
+    old = state("d4", report(["A.B", "1", "2"]), updated="2026-11-25T08:00:00Z")
+    cut = state("d5", report(["C.D", "1", "2"], t=3))
+    rows = [state("d1", json.dumps({"v": 1, "e": "no_winget"})), pending, failed, old, cut]
+    result = winget.aggregate([found(script, *rows)], NOW)
+    health = result["health"]["machine"]
+    assert health["errors"] == {"no_winget": 1, "script_error": 1}
+    assert (health["pending"], health["stale"], health["truncated"]) == (1, 1, 1)
+    assert (health["reporting"], health["with_updates"]) == (2, 2)
+    assert health["collectors"][0]["last_run"] == "2026-11-30T08:00:00Z"
+    assert result["health"]["user"]["collectors"] == []
+    stale = {r["device_id"]: r["stale"] for r in result["devices"]["machine|a.b"]}
+    assert stale == {"d4": True}
+
+
+def test_the_user_scope_shows_who_reported() -> None:
+    script = collector_script("user", "user")
+    row = state("d1", report(["Zoom.Zoom", "6.0", "6.1"], us="jdoe"))
+    result = winget.aggregate([found(script, row)], NOW)
+    assert result["devices"]["user|zoom.zoom"][0]["user"] == "jdoe"
