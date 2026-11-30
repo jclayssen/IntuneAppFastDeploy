@@ -6,7 +6,10 @@
 #   Set-WingetFake -Folder <dir> ...    chooses what it does on its next runs
 #
 # The program reads its behaviour from files next to it:
-#   arguments.txt   written by it: its arguments, joined by spaces
+#   arguments.txt   written by it: its arguments, one per line (LF between them)
+#   child.txt       seconds: first start a copy of itself that sleeps that long and keeps
+#                   the standard output open (a child winget left running); the copy
+#                   writes its process id to child.pid
 #   sleep.txt       seconds to wait before anything else (a winget that hangs)
 #   version.txt     printed for "--version"
 #   export.json     copied to the path after -o / --output for "export"
@@ -20,6 +23,7 @@ function New-WingetFake {
     if (Test-Path -LiteralPath $exe -PathType Leaf) { return $exe }
     $source = @'
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -29,7 +33,22 @@ public static class IafdFakeWinget
     public static int Main(string[] args)
     {
         string here = AppDomain.CurrentDomain.BaseDirectory;
-        File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join(" ", args));
+        if (args.Length == 2 && args[0] == "--iafd-child")
+        {
+            string id = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture);
+            File.WriteAllText(Path.Combine(here, "child.pid"), id);
+            Thread.Sleep(TimeSpan.FromSeconds(double.Parse(args[1], CultureInfo.InvariantCulture)));
+            return 0;
+        }
+        File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join("\n", args));
+        string child = Path.Combine(here, "child.txt");
+        if (File.Exists(child))
+        {
+            // Not redirected: the copy inherits this program's standard output.
+            ProcessStartInfo start = new ProcessStartInfo(Path.Combine(here, "winget.exe"), "--iafd-child " + File.ReadAllText(child).Trim());
+            start.UseShellExecute = false;
+            Process.Start(start).Dispose();
+        }
         string sleep = Path.Combine(here, "sleep.txt");
         if (File.Exists(sleep))
         {
@@ -79,17 +98,19 @@ public static class IafdFakeWinget
 
 function Set-WingetFake {
     # Each file not asked for is removed, so the fake starts from its defaults: no output,
-    # no version, no export, no wait, exit code 0. arguments.txt is removed too.
+    # no version, no export, no child, no wait, exit code 0. arguments.txt and child.pid
+    # are removed too.
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
         [string]$Output,
         [int]$ExitCode,
         [string]$Version,
         [string]$Export,
-        [double]$Sleep
+        [double]$Sleep,
+        [double]$Child
     )
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    foreach ($name in @('arguments.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt')) {
+    foreach ($name in @('arguments.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt', 'child.txt', 'child.pid')) {
         $path = Join-Path $Folder $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
@@ -109,5 +130,9 @@ function Set-WingetFake {
     if ($PSBoundParameters.ContainsKey('Sleep') -and $Sleep -gt 0) {
         $text = $Sleep.ToString([System.Globalization.CultureInfo]::InvariantCulture)
         [System.IO.File]::WriteAllText((Join-Path $Folder 'sleep.txt'), $text, $utf8)
+    }
+    if ($PSBoundParameters.ContainsKey('Child') -and $Child -gt 0) {
+        $text = $Child.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        [System.IO.File]::WriteAllText((Join-Path $Folder 'child.txt'), $text, $utf8)
     }
 }

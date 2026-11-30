@@ -51,6 +51,14 @@ BeforeAll {
         param([string]$Version, [string]$Arch)
         return ('Microsoft.DesktopAppInstaller_' + $Version + '_' + $Arch + '__8wekyb3d8bbwe')
     }
+
+    # A line laid out like winget's tables: each cell but the last padded to its width.
+    function Format-Line {
+        param([int[]]$Widths, [string[]]$Cells)
+        $text = ''
+        for ($i = 0; $i -lt $Cells.Count - 1; $i++) { $text += $Cells[$i].PadRight($Widths[$i]) }
+        return ($text + $Cells[$Cells.Count - 1])
+    }
 }
 
 AfterAll {
@@ -89,7 +97,9 @@ Describe 'Reading the upgrade table' {
                 'Mozilla.Firefox.fr|132.0.2|133.0|Mozilla Firefox (x64 fr)|skip=False|cut=False',
                 'VideoLAN.VLC|3.0.20|3.0.21|VLC media player|skip=False|cut=False',
                 'Google.Chrome|131.0.6778.86|131.0.6778.109|Google Chrome|skip=False|cut=False',
-                'Python.Python.3.13|3.13.0|3.13.1-rc.1|Python 3.13.0 (64-bit)|skip=False|cut=False'
+                'Python.Python.3.13|3.13.0|3.13.1-rc.1|Python 3.13.0 (64-bit)|skip=False|cut=False',
+                # A version holding a space, kept whole by the column positions of the header.
+                'Zoom.Zoom|5.17.11 (34827)|6.3.0|Zoom Workplace|skip=False|cut=False'
             ) -join "`n")
     }
 
@@ -119,10 +129,12 @@ Describe 'Reading the upgrade table' {
         Resolve-TruncatedId -Prefix 'Contoso.Nothing' -Export $export | Should -BeNullOrEmpty
         Resolve-TruncatedId -Prefix $script:Ellipsis -Export $export | Should -BeNullOrEmpty
         Resolve-TruncatedId -Prefix 'Git' -Export $null | Should -BeNullOrEmpty
+        Resolve-TruncatedId -Prefix 'Git' -Export ([pscustomobject]@{ WinGetVersion = '1.29.380' }) | Should -BeNullOrEmpty
     }
 
     It 'counts an Id listed twice in the export as one match' {
-        $export = '{"Sources":[{"Packages":[{"PackageIdentifier":"Contoso.App"}]},{"Packages":[{"PackageIdentifier":"contoso.app"},{"PackageIdentifier":"Other.App"}]}]}' | ConvertFrom-Json
+        # Also a source without packages and an empty package entry, which are passed over.
+        $export = '{"Sources":[{"Packages":[{"PackageIdentifier":"Contoso.App"}]},{"SourceDetails":{}},{"Packages":[null,{"PackageIdentifier":"contoso.app"},{"PackageIdentifier":"Other.App"}]}]}' | ConvertFrom-Json
         Resolve-TruncatedId -Prefix 'Contoso.A' -Export $export | Should -Be 'Contoso.App'
     }
 
@@ -213,6 +225,126 @@ Describe 'Pieces of the table reader' {
         $row = ConvertFrom-UpgradeRow -Line ('App Contos' + $script:Ellipsis + ' 1.0 2.0') -HasSource $false
         $row.Truncated | Should -BeTrue
         $row.Skip | Should -BeFalse
+    }
+}
+
+Describe 'Reading by column positions' {
+    BeforeAll {
+        # Name, Id, Version, Available: columns start at 0, 16, 27 and 44.
+        $script:Widths = @(16, 11, 17)
+        $script:Header = Format-Line -Widths $script:Widths -Cells @('Name', 'Id', 'Version', 'Available')
+        $script:Dashes = '-' * 53
+        $script:Git = Format-Line -Widths $script:Widths -Cells @('Git', 'Git.Git', '2.45.2', '2.47.1')
+        $script:GitRow = 'Git.Git|2.45.2|2.47.1|Git|skip=False|cut=False'
+        $script:Columns = @(0, 16, 27, 44)
+    }
+
+    It 'keeps a version holding a space whole' {
+        $zoom = Format-Line -Widths $script:Widths -Cells @('Zoom Workplace', 'Zoom.Zoom', '5.17.11 (34827)', '6.3.0')
+        $zoom | Should -Be 'Zoom Workplace  Zoom.Zoom  5.17.11 (34827)  6.3.0'
+        $beta = Format-Line -Widths $script:Widths -Cells @('Beta App', 'Contoso.B', '1.0 beta', '2.0')
+        $lines = @($script:Header, $script:Dashes, $zoom, $beta, $script:Git, '3 upgrades available.')
+        Format-Table -Rows @(ConvertFrom-WingetOutput -Lines $lines) | Should -Be (@(
+                'Zoom.Zoom|5.17.11 (34827)|6.3.0|Zoom Workplace|skip=False|cut=False',
+                'Contoso.B|1.0 beta|2.0|Beta App|skip=False|cut=False',
+                $script:GitRow
+            ) -join "`n")
+    }
+
+    It 'marks such a row Skip when it can only be read as words, and goes on' {
+        # Read from the right, the first word of the version lands in the place of the Id.
+        $zoom = ConvertFrom-UpgradeRow -Line 'Zoom Workplace  Zoom.Zoom  5.17.11 (34827)  6.3.0' -HasSource $false
+        $zoom.Id | Should -Be '5.17.11'
+        $zoom.Skip | Should -BeTrue
+        $beta = ConvertFrom-UpgradeRow -Line 'Beta App  Contoso.B  1.0 beta  2.0' -HasSource $false
+        $beta.Skip | Should -BeTrue
+        (ConvertFrom-UpgradeRow -Line 'App Contoso.A latest 2.0' -HasSource $false).Skip | Should -BeTrue
+        (ConvertFrom-UpgradeRow -Line 'App Contoso.A 1.0 latest' -HasSource $false).Skip | Should -BeTrue
+    }
+
+    It 'reads a row with wide characters as words, and the next row still' {
+        $wide = [string][char]0x5FAE + [char]0x4FE1 + ' WeChat'
+        $widths = @(16, 15, 13)
+        $lines = @(
+            (Format-Line -Widths $widths -Cells @('Name', 'Id', 'Version', 'Available')),
+            ('-' * 50),
+            (Format-Line -Widths $widths -Cells @($wide, 'Tencent.WeChat', '3.9.12 (51)', '4.0.0')),
+            (Format-Line -Widths $widths -Cells @('Git', 'Git.Git', '2.45.2', '2.47.1')))
+        $rows = @(ConvertFrom-WingetOutput -Lines $lines)
+        $rows.Count | Should -Be 2
+        $rows[0].Skip | Should -BeTrue
+        Format-Row -Row $rows[1] | Should -Be $script:GitRow
+    }
+
+    It 'reads words when the header does not give four or five columns' {
+        # "Package name" and "Installed version": six starts, so no positions.
+        $widths = @(16, 11, 19)
+        $zoom = Format-Line -Widths $widths -Cells @('Zoom Workplace', 'Zoom.Zoom', '5.17.11 (34827)', '6.3.0')
+        $lines = @(
+            (Format-Line -Widths $widths -Cells @('Package name', 'Id', 'Installed version', 'Available')),
+            ('-' * 55), $zoom, $script:Git)
+        $rows = @(ConvertFrom-WingetOutput -Lines $lines)
+        $rows.Count | Should -Be 2
+        $rows[0].Skip | Should -BeTrue
+        Format-Row -Row $rows[1] | Should -Be $script:GitRow
+    }
+
+    It 'does not use positions the rows contradict' {
+        # A header of four columns over rows that end with a source: Available is not "2.0 winget".
+        $widths = @(8, 11, 9)
+        $lines = @(
+            (Format-Line -Widths $widths -Cells @('Name', 'Id', 'Version', 'Available')),
+            ('-' * 40),
+            (Format-Line -Widths $widths -Cells @('App', 'Contoso.A', '1.0', '2.0 winget')))
+        Format-Table -Rows @(ConvertFrom-WingetOutput -Lines $lines) | Should -Be 'Contoso.A|1.0|2.0|App|skip=False|cut=False'
+    }
+
+    It 'finds the columns of a header' {
+        (Get-WingetColumn -Header $script:Header) -join ',' | Should -Be '0,16,27,44'
+        (Get-WingetColumn -Header ($script:Header + '  Source')) -join ',' | Should -Be '0,16,27,44,55'
+        Get-WingetColumn -Header (' ' + $script:Header) | Should -BeNullOrEmpty
+        Get-WingetColumn -Header 'Name  Id  Version' | Should -BeNullOrEmpty
+        Get-WingetColumn -Header 'Name  Id  Version  Available  Source  More' | Should -BeNullOrEmpty
+        Get-WingetColumn -Header ('Name  Id  Version  Available  ' + [char]0x6E90) | Should -BeNullOrEmpty
+        Get-WingetColumn -Header '' | Should -BeNullOrEmpty
+    }
+
+    It 'tells wide characters from narrow ones' {
+        Test-WingetWide -Text ('Lecteur multim' + [char]0x00E9 + 'dia VLC') | Should -BeFalse
+        Test-WingetWide -Text ('Microsoft.VCRedist.2015+.x' + $script:Ellipsis) | Should -BeFalse
+        Test-WingetWide -Text ([string][char]0x5FAE) | Should -BeTrue
+        Test-WingetWide -Text ([string][char]0xAC00) | Should -BeTrue
+        Test-WingetWide -Text ([string][char]0xD83D + [char]0xDE00) | Should -BeTrue
+        Test-WingetWide -Text '' | Should -BeFalse
+    }
+
+    It 'reads words for a row that does not fit the columns' {
+        $fits = Format-Line -Widths $script:Widths -Cells @('Beta App', 'Contoso.B', '1.0 beta', '2.0')
+        (ConvertFrom-UpgradeRow -Line $fits -HasSource $false -Columns $script:Columns).Installed | Should -Be '1.0 beta'
+        $misfits = @(
+            # The Id one column late, the name running into the Id column.
+            (Format-Line -Widths @(17, 10, 17) -Cells @('Beta App', 'Contoso.B', '1.0 beta', '2.0')),
+            (Format-Line -Widths $script:Widths -Cells @('Beta Application', 'Contoso.B', '1.0 beta', '2.0')),
+            # An Id that is not one, a version without a digit.
+            (Format-Line -Widths $script:Widths -Cells @('Beta App', 'Contoso..B', '1.0 beta', '2.0')),
+            (Format-Line -Widths $script:Widths -Cells @('Beta App', 'Contoso.B', 'latest', '2.0')),
+            # No Available column at all.
+            (Format-Line -Widths $script:Widths -Cells @('Beta App', 'Contoso.B', '1.0 beta')))
+        foreach ($line in $misfits) {
+            $row = ConvertFrom-UpgradeRow -Line $line -HasSource $false -Columns $script:Columns
+            $row | Should -Not -BeNullOrEmpty -Because $line
+            $row.Skip | Should -BeTrue -Because $line
+        }
+        # Three positions are not a table: words.
+        (ConvertFrom-UpgradeRow -Line $fits -HasSource $false -Columns @(0, 16, 27)).Skip | Should -BeTrue
+    }
+
+    It 'refuses a source other than winget by position too' {
+        $columns = @(0, 16, 27, 44, 52)
+        $winget = Format-Line -Widths @(16, 11, 17, 8) -Cells @('Beta App', 'Contoso.B', '1.0 beta', '2.0', 'winget')
+        $store = Format-Line -Widths @(16, 11, 17, 8) -Cells @('Beta App', 'Contoso.B', '1.0 beta', '2.0', 'msstore')
+        (ConvertFrom-UpgradeRow -Line $winget -HasSource $true -Columns $columns).Installed | Should -Be '1.0 beta'
+        ConvertFrom-UpgradeRow -Line $store -HasSource $true -Columns $columns | Should -BeNullOrEmpty
     }
 }
 
@@ -324,6 +456,17 @@ Describe 'Finding winget' {
         Find-Winget -Scope machine -Architecture 'x64' | Should -Be (Join-Path (Join-Path (Join-Path $native 'WindowsApps') $folder) 'winget.exe')
         $env:ProgramW6432 = $null
         Find-Winget -Scope machine -Architecture 'x64' | Should -Be (Join-Path (Join-Path (Join-Path $x86 'WindowsApps') $folder) 'winget.exe')
+        $env:ProgramFiles = $null
+        Find-Winget -Scope machine -Architecture 'x64' | Should -BeNullOrEmpty
+    }
+
+    It 'passes over a folder whose version is not one' {
+        $root = Join-Path $TestDrive 'BadVersion'
+        $v21 = Get-AppInstallerFolder -Version '1.21.3482.0' -Arch 'x64'
+        # A part past 2^31 - 1 is not a [version]: that folder is left out, not taken as the highest.
+        $huge = Get-AppInstallerFolder -Version '1.99999999999.0.0' -Arch 'x64'
+        New-WindowsApps -Root $root -Folders @($v21, $huge)
+        Find-Winget -Scope machine -Root $root -Architecture 'x64' | Should -Be (Join-Path (Join-Path $root $v21) 'winget.exe')
     }
 
     It 'never looks in PATH as SYSTEM' {
@@ -376,6 +519,15 @@ Describe 'Running winget' {
     BeforeAll {
         $script:FakeFolder = Join-Path $script:Work 'fake'
         $script:Fake = New-WingetFake -Folder $script:FakeFolder
+
+        # The child copy the fake started (child.pid), if it still runs: only a process
+        # that is this fake, so a process id used again by Windows is never touched.
+        function Get-FakeChild {
+            $pidFile = Join-Path $script:FakeFolder 'child.pid'
+            if (-not (Test-Path -LiteralPath $pidFile)) { return }
+            $id = [int](Get-Content -LiteralPath $pidFile)
+            Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $script:Fake }
+        }
     }
 
     It 'quotes the arguments for the command line' {
@@ -386,7 +538,8 @@ Describe 'Running winget' {
 
     It 'returns the exit code and the lines, read as UTF-8' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-fr.txt') -ExitCode -1978335231
-        $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade', '--source', 'winget', 'a b', 'say "hi"') -TimeoutSeconds 30
+        $sent = @('upgrade', '--source', 'winget', 'a b', '', 'say "hi"', 'C:\my dir\')
+        $result = Invoke-Winget -Path $script:Fake -Arguments $sent -TimeoutSeconds 30
         $result.TimedOut | Should -BeFalse
         $result.ExitCode | Should -Be -1978335231
         $footer = '2 mises ' + [char]0x00E0 + ' niveau disponibles.'
@@ -394,7 +547,28 @@ Describe 'Running winget' {
         # Lone carriage returns of the spinner stay in the line, for ConvertTo-CleanLine.
         $result.Lines[0] | Should -Match "`r"
         @(ConvertFrom-WingetOutput -Lines $result.Lines).Count | Should -Be 2
-        [System.IO.File]::ReadAllText((Join-Path $script:FakeFolder 'arguments.txt')) | Should -Be 'upgrade --source winget a b say "hi"'
+        # One argument per line: each one arrived whole, the empty one included.
+        $received = @([System.IO.File]::ReadAllLines((Join-Path $script:FakeFolder 'arguments.txt')))
+        $received.Count | Should -Be $sent.Count
+        $received -join '|' | Should -Be ($sent -join '|')
+    }
+
+    It 'gives up the output of a child left running, a few seconds after winget ended' {
+        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -ExitCode 3 -Child 30
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -TimeoutSeconds 60
+            $clock.Stop()
+            $result.TimedOut | Should -BeFalse
+            $result.ExitCode | Should -Be 3
+            @($result.Lines).Count | Should -Be 0
+            $clock.Elapsed.TotalSeconds | Should -BeGreaterThan 4.5
+            $clock.Elapsed.TotalSeconds | Should -BeLessThan 15
+        }
+        finally {
+            Get-FakeChild | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 300
+        }
     }
 
     It 'returns no line when winget prints nothing' {
@@ -404,15 +578,21 @@ Describe 'Running winget' {
         @($result.Lines).Count | Should -Be 0
     }
 
-    It 'stops a run past its time-out' {
-        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -Sleep 60
+    It 'stops a run past its time-out, with the processes it started' {
+        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -Sleep 60 -Child 60
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -TimeoutSeconds 2
         $clock.Stop()
         $result.TimedOut | Should -BeTrue
         $result.ExitCode | Should -BeNullOrEmpty
         $clock.Elapsed.TotalSeconds | Should -BeLessThan 7
-        # The process is gone: its folder can be written again.
+        # The child winget started is ended too (taskkill /T), not only winget itself.
+        $pidFile = Join-Path $script:FakeFolder 'child.pid'
+        Test-Path -LiteralPath $pidFile | Should -BeTrue
+        $alive = Get-FakeChild
+        if ($alive) { $alive | Stop-Process -Force -ErrorAction SilentlyContinue }
+        $alive | Should -BeNullOrEmpty
+        # The processes are gone: their folder can be written again.
         { Set-WingetFake -Folder $script:FakeFolder } | Should -Not -Throw
         @(Get-Process -Name 'winget' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $script:Fake }).Count | Should -Be 0
     }

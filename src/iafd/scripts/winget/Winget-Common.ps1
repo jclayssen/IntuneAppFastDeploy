@@ -221,15 +221,105 @@ function Test-WingetSourceColumn {
     return $true
 }
 
-function ConvertFrom-UpgradeRow {
-    # One row of "winget upgrade", read from the right whatever the display language:
-    # [Source,] Available, Version, Id (no spaces, by winget's schema), and the rest is the
-    # Name. $null when the line is not a row (a footer, a note, the header of another
-    # table). Skip is set for a version winget only approximates ("< 1.2", "> 1.2") or
-    # cut with an ellipsis; Truncated for an Id cut with an ellipsis (see Resolve-TruncatedId).
-    param([AllowEmptyString()][string]$Line, [bool]$HasSource)
+function Test-WingetWide {
+    # Whether a line holds a character winget may draw two columns wide: anything from
+    # U+1100 on, apart from the ellipsis winget itself adds when it cuts a value (one
+    # column). winget pads its columns by display width, so character positions only
+    # match the header's for a line without such characters.
+    param([AllowEmptyString()][string]$Text)
+    return ([string]$Text -cmatch '[\u1100-\u2025\u2027-\uffff]')
+}
+
+function Get-WingetColumn {
+    # Where each column of a table starts, read from its header (the line above the
+    # dashes): a column starts at 0 and wherever a word follows a space. Only a header of
+    # 4 columns (Name, Id, Version, Available) or 5 (and Source) is used; $null otherwise,
+    # or when the header starts with a space or holds a wide character.
+    param([AllowEmptyString()][string]$Header)
+    $text = [string]$Header
+    if (Test-WingetWide -Text $text) { return $null }
+    $starts = New-Object System.Collections.Generic.List[int]
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        if ([char]::IsWhiteSpace($text, $i)) { continue }
+        if ($i -eq 0 -or [char]::IsWhiteSpace($text, $i - 1)) { $starts.Add($i) }
+    }
+    if ($starts.Count -lt 4 -or $starts.Count -gt 5 -or $starts[0] -ne 0) { return $null }
+    return , $starts.ToArray()
+}
+
+function Test-WingetId {
+    # winget's PackageIdentifier pattern (the same as winget.package_id on the server), or,
+    # for an Id cut with an ellipsis, a start made of characters an Id may hold.
+    param([AllowEmptyString()][string]$Id)
+    $text = [string]$Id
+    if ($text.EndsWith([string][char]0x2026, [System.StringComparison]::Ordinal)) {
+        return ($text.Substring(0, $text.Length - 1) -cmatch '^[^\s\\/:*?"<>|\x01-\x1f]+\z')
+    }
+    return ($text -cmatch '^[^.\s\\/:*?"<>|\x01-\x1f]{1,32}(?:\.[^.\s\\/:*?"<>|\x01-\x1f]{1,32}){1,7}\z')
+}
+
+function ConvertTo-WingetRow {
+    # A row object. Skip is set when the row cannot be trusted or acted on: a version
+    # winget only approximates ("< 1.2", "> 1.2"), cut with an ellipsis or without any
+    # digit, or an Id made of numbers only (a version read in the place of the Id).
+    # Truncated is set for an Id cut with an ellipsis (see Resolve-TruncatedId).
+    param([string]$Id, [string]$Installed, [string]$Available, [string]$Name)
     $ellipsis = [string][char]0x2026
     $ordinal = [System.StringComparison]::Ordinal
+    $skip = $Id -match '^[0-9]+(?:\.[0-9]+)+\z'
+    foreach ($version in @($Installed, $Available)) {
+        if ($version -notmatch '[0-9]') { $skip = $true }
+        if ($version.StartsWith('<', $ordinal) -or $version.StartsWith('>', $ordinal)) { $skip = $true }
+        if ($version.EndsWith($ellipsis, $ordinal)) { $skip = $true }
+    }
+    return [pscustomobject]@{
+        Id        = $Id
+        Installed = $Installed
+        Available = $Available
+        Name      = $Name
+        Skip      = $skip
+        Truncated = $Id.EndsWith($ellipsis, $ordinal)
+    }
+}
+
+function Read-WingetColumnRow {
+    # A row cut at the column positions of the header, so a version holding a space
+    # ("5.17.11 (34827)") stays whole. $null when the line does not fit those columns: a
+    # value not starting at its column, a missing column, an Id that is not one, a version
+    # without a digit, a source other than winget.
+    param([string]$Line, [int[]]$Columns)
+    $count = $Columns.Count
+    if ($Line.Length -le $Columns[$count - 1]) { return $null }
+    for ($c = 1; $c -lt $count; $c++) {
+        $at = $Columns[$c]
+        if (-not [char]::IsWhiteSpace($Line, $at - 1) -or [char]::IsWhiteSpace($Line, $at)) { return $null }
+    }
+    $cells = @()
+    for ($c = 0; $c -lt $count; $c++) {
+        $end = $Line.Length
+        if ($c + 1 -lt $count) { $end = $Columns[$c + 1] }
+        $cells += $Line.Substring($Columns[$c], $end - $Columns[$c]).Trim()
+    }
+    if ($count -eq 5 -and $cells[4] -ne 'winget') { return $null }
+    if (-not (Test-WingetId -Id $cells[1])) { return $null }
+    if ($cells[2] -notmatch '[0-9]' -or $cells[3] -notmatch '[0-9]') { return $null }
+    return ConvertTo-WingetRow -Id $cells[1] -Installed $cells[2] -Available $cells[3] -Name $cells[0]
+}
+
+function ConvertFrom-UpgradeRow {
+    # One row of "winget upgrade", whatever the display language, or $null when the line
+    # is not a row (a footer, a note, the header of another table).
+    # With Columns (from Get-WingetLayout) and no wide character, the row is cut at those
+    # positions first. Otherwise, or when it does not fit them, it is read as words from
+    # the right: [Source,] Available, Version, Id (no spaces, by winget's schema), and the
+    # rest is the Name; a version holding a space then lands in the wrong place, which
+    # ConvertTo-WingetRow marks Skip. Refused only when the word in the place of the Id
+    # cannot be an Id: that is what ends the table at a footer.
+    param([AllowEmptyString()][string]$Line, [bool]$HasSource, [int[]]$Columns = $null)
+    if ($null -ne $Columns -and ($Columns.Count -eq 4 -or $Columns.Count -eq 5) -and -not (Test-WingetWide -Text $Line)) {
+        $row = Read-WingetColumnRow -Line $Line -Columns $Columns
+        if ($null -ne $row) { return $row }
+    }
     $tokens = Get-WingetToken -Line $Line
     $last = $tokens.Count - 1
     if ($HasSource) {
@@ -247,61 +337,58 @@ function ConvertFrom-UpgradeRow {
         $at--
     }
     if ($at -lt 0) { return $null }
-    $skip = $false
-    foreach ($version in @($installed, $available)) {
-        if ($version.StartsWith('<', $ordinal) -or $version.StartsWith('>', $ordinal)) { $skip = $true }
-        if ($version.EndsWith($ellipsis, $ordinal)) { $skip = $true }
-    }
     $id = $tokens[$at].Value
-    $truncated = $id.EndsWith($ellipsis, $ordinal)
-    if ($truncated) {
-        # Only the start is left: it must still be made of characters an Id may hold.
-        if ($id.Substring(0, $id.Length - 1) -cnotmatch '^[^\s\\/:*?"<>|\x01-\x1f]+\z') { return $null }
+    if (-not (Test-WingetId -Id $id)) { return $null }
+    return ConvertTo-WingetRow -Id $id -Installed $installed -Available $available -Name $Line.Substring(0, $tokens[$at].Index).Trim()
+}
+
+function Get-WingetLayout {
+    # Where the first table is: the index of the line after its first line of dashes
+    # (First), the column starts read from the header above the dashes (Columns, $null when
+    # unusable), and whether there is a Source column (HasSource: the first row ends with
+    # the word winget). When the header and the first row disagree on the Source column,
+    # the positions are not used. $null when there is no line of dashes.
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+    $dashes = -1
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -match '^-{10,}$') { $dashes = $i; break }
     }
-    elseif ($id -cnotmatch '^[^.\s\\/:*?"<>|\x01-\x1f]{1,32}(?:\.[^.\s\\/:*?"<>|\x01-\x1f]{1,32}){1,7}\z') {
-        # winget's PackageIdentifier pattern, the same as winget.package_id on the server.
-        return $null
-    }
-    return [pscustomobject]@{
-        Id        = $id
-        Installed = $installed
-        Available = $available
-        Name      = $Line.Substring(0, $tokens[$at].Index).Trim()
-        Skip      = $skip
-        Truncated = $truncated
-    }
+    if ($dashes -lt 0) { return $null }
+    $columns = $null
+    if ($dashes -gt 0) { $columns = Get-WingetColumn -Header $Lines[$dashes - 1] }
+    $hasSource = $false
+    if ($dashes + 1 -lt $Lines.Count) { $hasSource = Test-WingetSourceColumn -Rows @($Lines[$dashes + 1]) }
+    if ($null -ne $columns -and (($columns.Count -eq 5) -ne $hasSource)) { $columns = $null }
+    return [pscustomobject]@{ First = $dashes + 1; Columns = $columns; HasSource = $hasSource }
 }
 
 function Get-WingetTable {
     # The rows (text) of the first table: the lines after the first line of dashes, until
     # a blank line or a line that is not a row, which leaves out the footer, the notes and
-    # the second table (packages that need explicit targeting). The header above the
-    # dashes is never read: its words depend on the display language.
+    # the second table (packages that need explicit targeting). The words of the header
+    # are never read (they depend on the display language), only where they start.
     # Lines: cleaned by ConvertTo-CleanLine.
     param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
-    $inTable = $false
-    $first = $false
-    $hasSource = $false
-    foreach ($line in $Lines) {
-        if (-not $inTable) {
-            if ($line -match '^-{10,}$') { $inTable = $true; $first = $true }
-            continue
-        }
+    $layout = Get-WingetLayout -Lines $Lines
+    if ($null -eq $layout) { return }
+    for ($i = $layout.First; $i -lt $Lines.Count; $i++) {
+        $line = $Lines[$i]
         if ([string]::IsNullOrWhiteSpace($line)) { return }
-        # The first row says whether there is a Source column; every row must agree.
-        if ($first) { $hasSource = Test-WingetSourceColumn -Rows @($line); $first = $false }
-        if ($null -eq (ConvertFrom-UpgradeRow -Line $line -HasSource $hasSource)) { return }
+        if ($null -eq (ConvertFrom-UpgradeRow -Line $line -HasSource $layout.HasSource -Columns $layout.Columns)) { return }
         $line
     }
 }
 
 function ConvertFrom-WingetOutput {
-    # The rows of "winget upgrade" as objects (see ConvertFrom-UpgradeRow), from the lines
+    # The rows of "winget upgrade" as objects (see ConvertTo-WingetRow), from the lines
     # Invoke-Winget returned. None when there is no table (nothing to update).
     param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
-    $rows = @(Get-WingetTable -Lines @(ConvertTo-CleanLine -Lines $Lines))
-    $hasSource = Test-WingetSourceColumn -Rows $rows
-    foreach ($row in $rows) { ConvertFrom-UpgradeRow -Line $row -HasSource $hasSource }
+    $clean = @(ConvertTo-CleanLine -Lines $Lines)
+    $layout = Get-WingetLayout -Lines $clean
+    if ($null -eq $layout) { return }
+    foreach ($row in @(Get-WingetTable -Lines $clean)) {
+        ConvertFrom-UpgradeRow -Line $row -HasSource $layout.HasSource -Columns $layout.Columns
+    }
 }
 
 function Resolve-TruncatedId {

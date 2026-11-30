@@ -15,7 +15,7 @@ rewriting them.
 | File | Case |
 |---|---|
 | `upgrade-en.txt` | English, with the Source column, the `N upgrades available.` footer and the unknown-version note |
-| `upgrade-nosource.txt` | English, no Source column: the shape winget 1.29 prints with `--source winget` |
+| `upgrade-nosource.txt` | English, no Source column: the shape winget 1.29 prints with `--source winget`; its last row has an installed version holding a space (`5.17.11 (34827)`), read whole through the column positions of the header |
 | `upgrade-range.txt` | An approximate installed version (`< 6.2.11`), then an ordinary row |
 | `upgrade-explicit-en.txt` | English, followed by the table of packages that need explicit targeting |
 | `upgrade-truncated-en.txt` | A narrow console: names, Ids and one version cut with `…` |
@@ -38,6 +38,8 @@ not kept. It showed:
   the line `1 package(s) have version numbers that cannot be determined. Use
   --include-unknown to see all results.`.
 - An approximate installed version printed as `< x.y.z`, with a space after `<`.
+- An installed version starting with a letter (`v2.0.3`). The Zoom-style version with
+  a space (`5.17.11 (34827)`) was not in that capture.
 - No spinner, no progress bar and no escape code at all when the output is
   redirected; no BOM; UTF-8 for accented names; CRLF line ends.
 - Nothing cut: a 128-character table was printed whole (no `…`) through the pipe.
