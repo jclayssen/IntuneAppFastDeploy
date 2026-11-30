@@ -140,11 +140,16 @@ def package_id(value: object) -> str:
 
 
 def _is_version(value: object) -> bool:
+    """Printable ASCII, 64 characters at most, with an ASCII digit somewhere.
+
+    Not necessarily first: devices report versions such as "v2.0.3" or "5.17.11 (34827)".
+    The collector (Get-WingetUpdates.ps1, Test-ReportedVersion) applies the same rule.
+    """
     return (
         isinstance(value, str)
         and 0 < len(value) <= _MAX_VERSION_LENGTH
         and _is_printable_ascii(value)
-        and "0" <= value[0] <= "9"
+        and _DIGIT.search(value) is not None
     )
 
 

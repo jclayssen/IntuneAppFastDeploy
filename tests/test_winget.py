@@ -132,7 +132,7 @@ def test_hostile_entries_are_skipped_and_counted() -> None:
     "entry",
     [
         ["Ok.App", "", "2"],
-        ["Ok.App", "1", "v2"],
+        ["Ok.App", "1", "beta"],
         ["Ok.App", "1", "2" * 65],
         ["Ok.App", "1", "2\u00e9"],
         ["Ok.App", "1", "2\n"],
@@ -148,6 +148,16 @@ def test_hostile_entries_are_skipped_and_counted() -> None:
 def test_each_kind_of_bad_entry_is_skipped(entry: object) -> None:
     report = winget.parse_report(json.dumps({"v": 1, "u": [entry]}))
     assert (report.kind, report.updates, report.skipped) == ("ok", (), 1)
+
+
+@pytest.mark.parametrize("version", ["v2.0.3", "5.17.11 (34827)", "1.0-beta", "2" * 64])
+def test_a_version_needs_a_digit_anywhere(version: str) -> None:
+    # Real installed versions start with a letter ("v2.0.3") or hold a space (Zoom).
+    report = winget.parse_report(
+        json.dumps({"v": 1, "w": version, "u": [["Ok.App", version, "2"]]})
+    )
+    assert (report.skipped, report.winget) == (0, version)
+    assert report.updates == (winget.Update("Ok.App", version, "2", ""),)
 
 
 def test_a_name_loses_control_characters_and_is_cut() -> None:
@@ -175,6 +185,7 @@ def test_user_and_counts_are_bounded() -> None:
 def test_the_winget_version_of_a_report_must_look_like_a_version() -> None:
     report = winget.parse_report('{"v":1,"w":"<img src=x>","u":[]}')
     assert report.winget == ""
+    assert winget.parse_report('{"v":1,"w":"beta","u":[]}').winget == ""
 
 
 # --- Collectors and their aggregation ---------------------------------------
