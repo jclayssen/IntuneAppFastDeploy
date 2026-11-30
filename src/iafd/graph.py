@@ -133,8 +133,11 @@ class Graph:
 
     # ----------------------------------------------------------------- apps
 
+    def win32_apps(self) -> list[dict]:
+        return self.get_all("/deviceAppManagement/mobileApps", {"$filter": WIN32_FILTER})
+
     def list_apps(self) -> list[dict]:
-        apps = self.get_all("/deviceAppManagement/mobileApps", {"$filter": WIN32_FILTER})
+        apps = self.win32_apps()
         return sorted(
             (appmodel.summarize(app) for app in apps), key=lambda app: app["name"].lower()
         )

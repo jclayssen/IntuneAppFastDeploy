@@ -567,6 +567,11 @@ def rename_for_version(name: str, old_version: str, new_version: str) -> str:
     return name
 
 
+def default_name(analysis: dict) -> str:
+    """Name proposed for a new app: product name, else the file name without extension."""
+    return analysis.get("product_name") or analysis["file_name"].rsplit(".", 1)[0]
+
+
 def propose_form(analysis: dict, existing: dict | None) -> dict:
     """Pre-fill the review form from the installer and, on update, the current app."""
     version = analysis.get("version", "")
@@ -585,7 +590,7 @@ def propose_form(analysis: dict, existing: dict | None) -> dict:
                 "check32": False,
             }
         return {
-            "display_name": analysis.get("product_name") or file_name.rsplit(".", 1)[0],
+            "display_name": default_name(analysis),
             "description": "",
             "publisher": analysis.get("publisher", ""),
             "version": version,

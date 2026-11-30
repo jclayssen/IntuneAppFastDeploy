@@ -278,6 +278,7 @@
   "error.app_needed_by": "Une autre application dépend de celle-ci : retirez d'abord cette dépendance dans Intune",
   "error.job_not_found": "Cette tâche n'existe plus, recommencez",
   "error.job_busy": "Une tâche est encore en cours",
+  "error.not_a_candidate": "Cette application ne peut pas être choisie ici",
   "error.job_not_ready": "Le fichier n'est pas encore prêt",
   "error.bad_mode": "Méthode de mise à jour inconnue",
   "error.name_required": "Le nom est obligatoire",
@@ -638,5 +639,12 @@
   "scripts.realigned": "Les affectations disent maintenant si la remédiation s'exécute ({count}).",
   "scripts.unknown_targets": "Ce script a des affectations que l'outil ne sait pas afficher : modifiez-les dans le portail Intune, enregistrer ici les supprimerait.",
   "scripts.mixed_schedules": "Les cibles de ce script tournent selon des planifications différentes : enregistrer leur donne à toutes la planification ci-dessous.",
-  "scripts.states": "Détection, remédiation"
+  "scripts.states": "Détection, remédiation",
+  "match.found": "{name} {version} est déjà dans Intune : cette version va la remplacer.",
+  "match.separate": "Publier comme application séparée",
+  "match.several": "Plusieurs applications de ce logiciel sont dans Intune. Laquelle cette version remplace-t-elle ?",
+  "match.none": "Aucune : application séparée",
+  "match.use": "La remplacer",
+  "match.already": "Déjà dans Intune dans cette version ou une plus récente : {names}",
+  "match.one": "{name} {version} est déjà dans Intune. Cette version peut la remplacer."
 }
