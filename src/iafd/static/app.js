@@ -1731,6 +1731,26 @@ function describeVersions(rule) {
   return t("removal.versions_any");
 }
 
+// The history of the rules that ended, or null when there is none.
+function endedPanel(ended) {
+  if (!ended.length) return null;
+  const how = (entry) => {
+    const parts = [t(entry.automatic ? "removal.ended_auto" : "removal.ended_manual", { account: entry.ended_by })];
+    if (entry.app_already_gone) parts.push(t("removal.ended_app_gone"));
+    if (entry.group_left) parts.push(t("removal.ended_group_left", { name: entry.group_left }));
+    return parts.join(" · ");
+  };
+  return h(
+    "div",
+    { class: "panel" },
+    h("h2", {}, t("removal.ended_title")),
+    table(
+      [t("removal.software"), t("removal.ended_on"), t("removal.ended_how")],
+      ended.map((entry) => h("tr", {}, h("td", {}, entry.names.join(", ")), h("td", {}, when(entry.ended_at)), h("td", {}, how(entry)))),
+    ),
+  );
+}
+
 async function showRemovals() {
   if (!config.device_inventory) return showLocked("device_inventory", "removals");
   setRoute("#/removals");
@@ -1738,16 +1758,20 @@ async function showRemovals() {
   const body = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
   show(h("div", { class: "head" }, h("h1", {}, t("removal.title"))), h("p", { class: "muted" }, t("removal.intro")), body);
   let rules;
+  let ended;
   try {
-    rules = (await api("GET", "/api/removals")).rules;
+    ({ rules, ended } = await api("GET", "/api/removals"));
   } catch (error) {
     body.replaceChildren(errorBox(error));
     return;
   }
+  const history = endedPanel(ended || []);
   if (!rules.length) {
     body.replaceChildren(h("p", { class: "empty muted" }, t("removal.none")), h("div", { class: "row end" }, button(t("removal.open_inventory"), () => showInventory("software"))));
+    if (history) body.after(history);
     return;
   }
+  if (history) body.after(history);
   body.replaceChildren(
     table(
       [t("removal.software"), t("removal.kind"), t("removal.duration"), t("removal.targets"), t("removal.created")],
