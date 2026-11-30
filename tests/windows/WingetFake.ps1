@@ -15,6 +15,8 @@
 #   version.txt     printed for "--version"
 #   export.json     copied to the path after -o / --output for "export"
 #   output.txt      written to standard output byte for byte for anything else
+#   first.txt       present: output.txt is written first, before the child and the wait
+#                   (a winget that printed something, then hung)
 #   exitcode.txt    its exit code, a decimal int32 (may be negative), default 0
 
 function New-WingetFake {
@@ -43,6 +45,8 @@ public static class IafdFakeWinget
         }
         File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join("\n", args));
         File.WriteAllText(Path.Combine(here, "env.txt"), Environment.GetEnvironmentVariable("PATH") + "\n" + Environment.CurrentDirectory);
+        bool printed = File.Exists(Path.Combine(here, "first.txt"));
+        if (printed) { WriteRaw(Path.Combine(here, "output.txt")); }
         string child = Path.Combine(here, "child.txt");
         if (File.Exists(child))
         {
@@ -73,7 +77,7 @@ public static class IafdFakeWinget
                 }
             }
         }
-        else
+        else if (!printed)
         {
             WriteRaw(Path.Combine(here, "output.txt"));
         }
@@ -128,8 +132,8 @@ public static class IafdLongPath
 
 function Set-WingetFake {
     # Each file not asked for is removed, so the fake starts from its defaults: no output,
-    # no version, no export, no child, no wait, exit code 0. arguments.txt, env.txt and
-    # child.pid are removed too.
+    # no version, no export, no child, no wait, exit code 0, output last. arguments.txt,
+    # env.txt and child.pid are removed too.
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
         [string]$Output,
@@ -137,10 +141,11 @@ function Set-WingetFake {
         [string]$Version,
         [string]$Export,
         [double]$Sleep,
-        [double]$Child
+        [double]$Child,
+        [switch]$OutputFirst
     )
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    foreach ($name in @('arguments.txt', 'env.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt', 'child.txt', 'child.pid')) {
+    foreach ($name in @('arguments.txt', 'env.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt', 'child.txt', 'child.pid', 'first.txt')) {
         $path = Join-Path $Folder $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
@@ -164,5 +169,8 @@ function Set-WingetFake {
     if ($PSBoundParameters.ContainsKey('Child') -and $Child -gt 0) {
         $text = $Child.ToString([System.Globalization.CultureInfo]::InvariantCulture)
         [System.IO.File]::WriteAllText((Join-Path $Folder 'child.txt'), $text, $utf8)
+    }
+    if ($OutputFirst) {
+        [System.IO.File]::WriteAllText((Join-Path $Folder 'first.txt'), '', $utf8)
     }
 }

@@ -329,7 +329,7 @@ def stamp_of(value: object) -> str | None:
     if not isinstance(value, str) or not _GRAPH_TIME.match(value):
         return None
     stamp = value[:19] + "Z"
-    return stamp if _moment(stamp) is not None else None
+    return stamp if moment(stamp) is not None else None
 
 
 # --------------------------------------------------------------------------- older versions
@@ -449,7 +449,7 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"  # UTC, how ``created_at`` and ``changed_at`` are w
 EVERYONE = ("allDevices", "allUsers")
 
 
-def _moment(value: object) -> float | None:
+def moment(value: object) -> float | None:
     """Seconds since the epoch of a stored stamp; None when it is missing or malformed."""
     if not isinstance(value, str):
         return None
@@ -471,10 +471,10 @@ def auto_end_eligible(rule: dict, now: float) -> bool:
         return False
     if rule.get("incomplete"):
         return False
-    created = _moment(rule.get("created_at"))
+    created = moment(rule.get("created_at"))
     if created is None:
         return False
-    changed = _moment(rule.get("changed_at"))
+    changed = moment(rule.get("changed_at"))
     since = created if changed is None else max(created, changed)
     return now - since >= MIN_RULE_AGE
 

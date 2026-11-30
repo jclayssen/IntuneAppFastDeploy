@@ -217,3 +217,36 @@ def test_unreadable_assignments_are_unknown_not_missing(client):
     intune.refuse_health_assignments_read = True
     collectors = client.get("/api/updates").json()["health"]["machine"]["collectors"]
     assert [c["assigned"] for c in collectors] == [None]
+
+
+@pytest.mark.parametrize("list_without_content", [True, False])
+def test_updates_list_skips_unreadable_script(client, list_without_content):
+    # The script itself (read alone when the list leaves its content out) or its states.
+    intune = client.app.state.intune
+    intune.list_without_content = list_without_content
+    for script_id, script in intune.health_scripts.items():
+        if winget.collector(script) and script["runAsAccount"] == "user":
+            intune.unreadable_health_scripts.add(script_id)
+    answer = client.get("/api/updates")
+    assert answer.status_code == 200
+    health = answer.json()["health"]
+    assert len(health["machine"]["collectors"]) == 1
+    assert health["user"]["collectors"] == []
+    assert package(client, "machine", "Notepad++.Notepad++")["devices"] == 3
+    # The collector exists: unreadable, not missing, so it is not offered for setup.
+    assert health["missing"] == []
+    assert health["unreadable"] == ["user"]
+    assert health["unreadable_scripts"] == 0
+
+
+def test_an_unreadable_script_of_another_name_is_only_counted(client):
+    intune = client.app.state.intune
+    intune.list_without_content = True
+    for script_id, script in intune.health_scripts.items():
+        if winget.collector(script) and script["runAsAccount"] == "user":
+            script["displayName"] = "Renamed by hand"
+            intune.unreadable_health_scripts.add(script_id)
+    health = client.get("/api/updates").json()["health"]
+    assert health["unreadable"] == []
+    assert health["unreadable_scripts"] == 1
+    assert health["missing"] == ["user"]

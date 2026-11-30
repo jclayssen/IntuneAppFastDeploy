@@ -41,12 +41,6 @@ $ErrorActionPreference = 'Stop'
 # Settings chosen in the tool, as base64-encoded JSON: data, never code.
 $ConfigBase64 = '@@CONFIG@@'
 
-# The first winget-cli release with --disable-interactivity is v1.4.3132-preview
-# (2022-11-15): the argument is absent from src/AppInstallerCLICore/Argument.cpp at the
-# tag v1.4.2161-preview and present at v1.4.3132-preview (the release notes do not name
-# it). A preview build prints "-preview" after its version, which ranks below the same
-# version without it, hence the suffix here.
-$MinimumWingetVersion = '1.4.3132-preview'
 $WingetTimeoutSeconds = 300
 # Intune keeps about 2048 characters of the output.
 $MaxReportLength = 2000
@@ -73,13 +67,6 @@ function ConvertTo-JsonText {
     }
     [void]$builder.Append('"')
     return $builder.ToString()
-}
-
-function Format-ExitCode {
-    # An exit code or a Windows error as winget's documentation writes them: 0x and the
-    # eight hexadecimal digits of the int32 (-1978335217 is 0x8A15000F).
-    param([int]$Code)
-    return '0x' + $Code.ToString('X8', [System.Globalization.CultureInfo]::InvariantCulture)
 }
 
 function Format-WingetError {
@@ -172,7 +159,7 @@ function Format-WingetReport {
 }
 
 function Test-ReportedVersion {
-    # A version the server accepts (winget._is_version): printable ASCII, 64 characters at
+    # A version the server accepts (winget.is_version): printable ASCII, 64 characters at
     # most, with an ASCII digit somewhere ("v2.0.3" and "5.17.11 (34827)" are real).
     param([AllowEmptyString()][string]$Version)
     return ($Version.Length -le 64 -and $Version -cmatch '^[\x20-\x7E]+\z' -and $Version -cmatch '[0-9]')
@@ -221,18 +208,6 @@ function Get-RunFailure {
         return Format-WingetError -Code 'winget_failed' -Detail (Format-ExitCode -Code $Run.ExitCode) -Winget $Winget -User $User
     }
     if ($Run.TimedOut) { return Format-WingetError -Code 'timeout' -Winget $Winget -User $User }
-    return $null
-}
-
-function Read-WingetVersion {
-    # The version "winget --version" printed ("v1.29.380" gives 1.29.380), or $null.
-    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
-    foreach ($line in @(ConvertTo-CleanLine -Lines $Lines)) {
-        $text = $line.Trim()
-        if ($text.Length -eq 0) { continue }
-        if ($text -cmatch '^[vV]?([0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z]+)?)\z') { return $Matches[1] }
-        return $null
-    }
     return $null
 }
 
@@ -315,7 +290,7 @@ function Invoke-Collector {
     if ($null -eq $winget) {
         return Format-WingetError -Code 'winget_failed' -Detail (Format-ExitCode -Code $run.ExitCode) -User $user
     }
-    if ((Compare-WingetVersion -A $winget -B $MinimumWingetVersion) -lt 0) {
+    if (-not (Test-WingetSupported -Version $winget)) {
         return Format-WingetError -Code 'winget_too_old' -Winget $winget -User $user
     }
     $arguments = @('upgrade', '--source', 'winget', '--scope', $Scope, '--accept-source-agreements', '--disable-interactivity')

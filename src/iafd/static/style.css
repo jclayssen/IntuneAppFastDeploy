@@ -910,3 +910,16 @@ td.sc-error { color: var(--danger); }
 .up-sub { font-size: 12px; margin-top: 4px; }
 .up-setup { border-top: 1px solid var(--line); padding-top: 16px; }
 td code.mono { overflow-wrap: anywhere; }
+/* Picking updates: the boxes, the bar that pushes them (an .actions-bar), the progress. */
+td.up-pick { width: 32px; padding-right: 0; }
+th > input[type="checkbox"] { vertical-align: middle; }
+.up-bar .row { flex-wrap: nowrap; }
+.up-bar [aria-live] { font-variant-numeric: tabular-nums; font-weight: 500; }
+.up-bar button:disabled { cursor: not-allowed; }
+.up-progress { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+.up-failed { color: var(--danger); overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  td.up-pick { width: auto; }
+  .up-bar .row { flex-wrap: wrap; }
+}
+.up-bar .notice ul { margin-bottom: 12px; }
