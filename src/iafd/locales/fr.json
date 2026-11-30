@@ -630,6 +630,7 @@
   "error.script_duplicate_target": "La même cible est choisie deux fois",
   "error.template_names": "Trop de noms, ou un nom trop long (20 maximum)",
   "error.template_paths": "Donnez au moins un dossier (20 maximum)",
+  "error.template_scope": "Choisissez la portée : machine ou utilisateur",
   "error.template_unknown": "Modèle inconnu",
   "error.updates_bad_id": "Ce n'est pas un identifiant de paquet winget valide",
   "scripts.note": "Lu dans Intune le {time} ; gardé quelques minutes (Rafraîchir pour relire).",

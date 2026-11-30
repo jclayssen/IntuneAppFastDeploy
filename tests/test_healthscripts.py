@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from iafd import healthscripts, scripttemplates
+from iafd import healthscripts, scripttemplates, winget
 from iafd.appmodel import FormError
 from iafd.healthscripts import (
     assignments_body,
@@ -317,11 +317,85 @@ def test_templates_settings_are_checked():
 
 
 def test_every_template_targets_windows_powershell_5_1():
-    for template in scripttemplates.TEMPLATES.values():
-        text = (scripttemplates.FOLDER / template["file"]).read_text(encoding="utf-8")
+    texts = {
+        template["file"]: (scripttemplates.FOLDER / template["file"]).read_text(encoding="utf-8")
+        for template in scripttemplates.TEMPLATES.values()
+    }
+    # The collector as it is sent, with the shared winget functions pasted in.
+    for scope in winget.SCOPES:
+        texts[f"winget_updates ({scope})"] = scripttemplates.render(
+            "winget_updates", {"scope": scope}
+        )
+    for name, text in texts.items():
         for token in ("??", "?.", "&&", "||"):
-            assert token not in text, (template["file"], token)
+            assert token not in text, (name, token)
         assert "exit 0" in text
+
+
+def collector_payload(script: str, run_as: str) -> dict:
+    content = base64.b64encode(script.encode("utf-8-sig")).decode()
+    return {"id": "s1", "detectionScriptContent": content, "runAsAccount": run_as}
+
+
+@pytest.mark.parametrize(("scope", "run_as"), [("machine", "system"), ("user", "user")])
+def test_the_winget_template_embeds_its_scope(scope, run_as):
+    script = scripttemplates.render("winget_updates", {"scope": scope})
+    assert embedded(script) == {"collector": "winget_updates", "v": 1, "scope": scope}
+    info = winget.collector(collector_payload(script, run_as))
+    assert info is not None
+    assert (info["scope"], info["misconfigured"], info["outdated"]) == (scope, False, False)
+
+
+@pytest.mark.parametrize("raw", [{}, {"scope": "all"}, {"scope": "Machine"}, {"scope": 3}, None])
+def test_the_winget_template_refuses_another_scope(raw):
+    with pytest.raises(FormError) as caught:
+        scripttemplates.render("winget_updates", raw)
+    assert caught.value.args[0] == "error.template_scope"
+
+
+def test_the_winget_template_is_not_offered_in_the_scripts_tab():
+    offered = [template["id"] for template in scripttemplates.catalogue()]
+    assert "winget_updates" not in offered
+    assert offered == ["uptime", "installed_apps", "folder_size"]
+
+
+def test_the_winget_template_carries_the_shared_functions_once():
+    script = scripttemplates.render("winget_updates", {"scope": "machine"})
+    common = (scripttemplates.COMMON).read_text(encoding="utf-8")
+    assert "@@WINGET-COMMON@@" not in script and "@@CONFIG@@" not in script
+    assert script.count("function Find-Winget {") == 1
+    assert script.count("function Invoke-Collector {") == 1
+    assert common.strip() in script
+    # The server finds the settings by this one line (winget.embedded_config).
+    assert len(re.findall(r"^\s*\$ConfigBase64\s*=", script, re.MULTILINE)) == 1
+    # Windows PowerShell reads a file without BOM in the ANSI code page: ASCII only.
+    assert script.isascii()
+    assert len(script.encode("utf-8")) <= healthscripts.MAX_SCRIPT_BYTES
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "# @@WINGET-COMMON@@\n# @@WINGET-COMMON@@\n",
+        "Write-Output 1 # @@WINGET-COMMON@@\n",
+        "# @@WINGET-COMMON@@ and more\n",
+    ],
+)
+def test_a_damaged_include_line_is_refused(tmp_path, monkeypatch, body):
+    template = f"$ConfigBase64 = '@@CONFIG@@'\n{body}exit 0\n"
+    (tmp_path / "Get-Uptime.ps1").write_bytes(template.replace("\n", "\r\n").encode())
+    monkeypatch.setattr(scripttemplates, "FOLDER", tmp_path)
+    with pytest.raises(RuntimeError):
+        scripttemplates.render("uptime")
+
+
+def test_the_include_line_may_be_indented(tmp_path, monkeypatch):
+    template = "$ConfigBase64 = '@@CONFIG@@'\r\n  # @@WINGET-COMMON@@\r\nexit 0\r\n"
+    (tmp_path / "Get-Uptime.ps1").write_bytes(template.encode())
+    monkeypatch.setattr(scripttemplates, "FOLDER", tmp_path)
+    script = scripttemplates.render("uptime")
+    assert "function Compare-WingetVersion {" in script
+    assert "@@WINGET-COMMON@@" not in script and script.endswith("exit 0\n")
 
 
 def test_issues_left_after_the_remediation_are_counted_once():
