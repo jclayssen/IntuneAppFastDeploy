@@ -44,6 +44,8 @@ class FakeIntune:
         self.refuse_health_assign = False
         self.refuse_summaries = False
         self.refuse_group_delete = False  # DELETE of a group answers 403
+        self.refuse_group_read = False  # GET of a group answers 403
+        self.refuse_app_list = False  # the list of applications answers 503
         self.refuse_app_delete = False  # DELETE of an application answers 403
         self.detected_list_empty = False  # a new tenant: Intune has no software list yet
         self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
@@ -436,8 +438,29 @@ class FakeIntune:
             assert body["securityEnabled"] is True and body["mailEnabled"] is False
             assert re.fullmatch(r"[A-Za-z0-9-]{1,64}", body["mailNickname"])
             group_id = f"44444444-4444-4444-4444-{len(self.groups) + 1:012d}"
-            self.groups[group_id] = {"name": body["displayName"], "members": set()}
+            self.groups[group_id] = {
+                "name": body["displayName"],
+                "nickname": body["mailNickname"],
+                "members": set(),
+            }
             return httpx.Response(201, json={"id": group_id, **body})
+        match = re.fullmatch(r"/groups/([^/]+)/members", path)
+        if match and method == "GET" and match.group(1) in self.groups:
+            assert "deviceId" in request.url.params["$select"].split(",")
+            by_object = {self._object_id(d): device for d, device in self.devices.items()}
+            members = [
+                {
+                    "@odata.type": "#microsoft.graph.device",
+                    "id": object_id,
+                    "deviceId": by_object[object_id]["azureADDeviceId"],
+                    "displayName": by_object[object_id]["deviceName"],
+                }
+                for object_id in sorted(self.groups[match.group(1)]["members"])
+                if object_id in by_object
+            ]
+            # A person in the group proves that only devices are kept.
+            members.append({"@odata.type": "#microsoft.graph.user", "id": "user-1"})
+            return httpx.Response(200, json={"value": members})
         match = re.fullmatch(r"/groups/([^/]+)/members/\$ref", path)
         if match and method == "POST" and match.group(1) in self.groups:
             object_id = body["@odata.id"].rsplit("/", 1)[1]
@@ -455,6 +478,25 @@ class FakeIntune:
             members.add(object_id)
             return httpx.Response(204)
         match = re.fullmatch(r"/groups/([^/]+)", path)
+        if match and method == "GET":
+            group_id = match.group(1)
+            if self.refuse_group_read:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
+            if group_id in self.groups:
+                group = self.groups[group_id]
+                found = {
+                    "id": group_id,
+                    "displayName": group["name"],
+                    "mailNickname": group["nickname"],
+                }
+                return httpx.Response(200, json=found)
+            if group_id in self.directory:
+                found = {
+                    "id": group_id,
+                    "displayName": self.directory[group_id],
+                    "mailNickname": "x",
+                }
+                return httpx.Response(200, json=found)
         if match and method == "DELETE" and self.refuse_group_delete:
             return httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
         if match and method == "DELETE" and self.groups.pop(match.group(1), None) is not None:
@@ -547,6 +589,8 @@ class FakeIntune:
         method = request.method
 
         if path == "" and method == "GET":
+            if self.refuse_app_list:
+                return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             return httpx.Response(200, json={"value": list(self.apps.values())})
         if path == "" and method == "POST":
             for forbidden in ("id", "committedContentVersion", "isAssigned", "detectionRules"):
@@ -554,7 +598,8 @@ class FakeIntune:
             assert body["displayName"] and body["publisher"] and body["description"]
             assert body["rules"], "an app needs a detection rule"
             self._check_settings(body)
-            app = self.add_app(**body)
+            # Graph writes its dates with seven digits of a second.
+            app = self.add_app(**body, createdDateTime="2026-11-28T23:10:54.1234567Z")
             return httpx.Response(201, json=app)
 
         match = re.fullmatch(r"/([^/]+)(/.*)?", path)

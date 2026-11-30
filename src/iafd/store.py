@@ -129,8 +129,10 @@ HISTORY_LIMIT = 200  # ended removal rules kept in removals.json
 class RemovalStore:
     """Removal rules created by the tool, in ``config/removals.json``.
 
-    Nothing about them is written in Intune beyond the objects they need: this
-    file is how the tool knows which Intune applications are its own rules.
+    Nothing about them is written in Intune beyond the objects they need. An instance
+    started with an empty folder reads the rules back from those objects (``removalsync``):
+    the application, its description (duration), its script (settings), its assignments
+    and the tool's device group. Who created a rule is only known from this file.
     """
 
     def __init__(self, config_dir: Path) -> None:
@@ -177,6 +179,35 @@ class RemovalStore:
             data = self._read()
             if data["rules"].pop(rule_id, None) is not None:
                 self._write(data)
+
+    def known_ids(self) -> set[str]:
+        """Rules stored or ended here: their applications are not read back from Intune."""
+        with self._lock:
+            data = self._read()
+        ended = {str(entry.get("id")) for entry in data.get("ended", [])}
+        return set(data["rules"]) | ended
+
+    def adopt(self, rule: dict) -> bool:
+        """Store a rule read back from Intune, unless this one is already known here."""
+        with self._lock:
+            data = self._read()
+            if rule["id"] in data["rules"] or any(
+                entry.get("id") == rule["id"] for entry in data.get("ended", [])
+            ):
+                return False
+            data["rules"][rule["id"]] = rule
+            self._write(data)
+        return True
+
+    def replace(self, expected: dict, rule: dict) -> bool:
+        """Save ``rule`` only if what is stored is still ``expected``."""
+        with self._lock:
+            data = self._read()
+            if data["rules"].get(rule["id"]) != expected:
+                return False
+            data["rules"][rule["id"]] = rule
+            self._write(data)
+        return True
 
     def ended(self) -> list[dict]:
         """Ended rules, newest first; files written before the history existed have none."""

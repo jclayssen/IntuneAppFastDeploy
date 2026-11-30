@@ -283,6 +283,19 @@ class Graph:
     def delete_group(self, group_id: str) -> None:
         self.request("DELETE", f"/groups/{group_id}")
 
+    def group_details(self, group_id: str) -> dict:
+        """Name and mail nickname of a group: the nickname marks the tool's own groups."""
+        return self.request(
+            "GET", f"/groups/{group_id}", params={"$select": "id,displayName,mailNickname"}
+        )
+
+    def group_devices(self, group_id: str) -> list[dict]:
+        """The devices that are direct members of a group, with their Entra device id."""
+        members = self.get_all(
+            f"/groups/{group_id}/members", {"$select": "id,deviceId,displayName"}
+        )
+        return [item for item in members if item.get("@odata.type") == "#microsoft.graph.device"]
+
     # ----------------------------------------------------------------- device inventory
 
     def detected_apps(self) -> list[dict]:
@@ -305,7 +318,7 @@ class Graph:
             {
                 "$filter": "operatingSystem eq 'Windows'",
                 "$select": "id,deviceName,userPrincipalName,osVersion,lastSyncDateTime,"
-                "manufacturer,model",
+                "manufacturer,model,azureADDeviceId",
             },
         )
 

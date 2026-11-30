@@ -135,7 +135,7 @@ def test_version_key_reads_leading_numbers_only(text, expected):
 
 
 def test_removal_application_only_knows_how_to_uninstall():
-    body = removal.app_body({"names": ["Zoom Workplace"], "kind": "user"})
+    body = removal.app_body({"names": ["Zoom Workplace"], "kind": "user"}, False)
     assert body["displayName"] == "Removal - Zoom Workplace"
     assert body["installCommandLine"] == "cmd.exe /c exit 0"
     assert body["uninstallCommandLine"].endswith(
@@ -148,7 +148,8 @@ def test_removal_application_only_knows_how_to_uninstall():
     script = base64.b64decode(rule["scriptContent"])
     assert script.startswith(b"\xef\xbb\xbf")
     assert "[string]$Mode = 'Detect'" in script.decode("utf-8-sig")
-    assert removal.app_body({"names": ["VLC"]})["installExperience"]["runAsAccount"] == "system"
+    vlc = removal.app_body({"names": ["VLC"]}, True)
+    assert vlc["installExperience"]["runAsAccount"] == "system"
 
 
 def test_uninstall_replaces_what_a_target_had_and_can_be_withdrawn():

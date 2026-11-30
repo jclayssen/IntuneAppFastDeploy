@@ -278,7 +278,7 @@ def publish_removal(
     step("step.package")
     package = _removal_package(config, work_dir)
     step("step.create")
-    app_id = graph.create_app(removal.app_body(config))["id"]
+    app_id = graph.create_app(removal.app_body(config, bool(permanent)))["id"]
     try:
         step("step.upload")
         version = graph.upload_content(app_id, package, progress)
@@ -321,7 +321,8 @@ def update_removal(
     version = graph.upload_content(rule["app_id"], package, progress)
     step("step.commit")
     patch = {"@odata.type": appmodel.WIN32, "committedContentVersion": version}
-    patch.update(removal.content_fields(config))
+    # The description keeps saying how long the rule lasts (unknown stays unknown).
+    patch.update(removal.content_fields(config, rule.get("permanent")))
     graph.patch_app(rule["app_id"], patch)
     return store.save(
         {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}

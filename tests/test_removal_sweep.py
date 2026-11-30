@@ -435,6 +435,7 @@ def test_a_session_ended_during_a_check_stops_it_without_completing_it(
         sweeper.read_inventory = read_then_sign_out
     sign_in(client)
     assert sweeper.running is False and sweeper.last_done is None
+    monkeypatch.undo()  # signed in again: the list reads Intune too
     assert sorted(rule_ids(client)) == sorted([first, second])
     assert first in intune.apps and second in intune.apps
     # One line says why, without a traceback, instead of one per remaining rule.
