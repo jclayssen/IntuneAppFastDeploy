@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -317,6 +318,69 @@ def seed_scripts(intune: FakeIntune) -> None:
     )
 
 
+def seed_updates(intune: FakeIntune) -> None:
+    """The two winget collectors and what the devices of the fleet reported to them."""
+    devices = list(intune.devices)
+    now = datetime.now(UTC)
+
+    def stamp(days: float = 0.1) -> str:
+        return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def report(entries: list[list[str]], **extra) -> str:
+        data = {"v": 1, "w": "1.9.25200", "u": entries, "n": len(entries), "x": 0, "t": 0}
+        return json.dumps({**data, **extra}, separators=(",", ":"))
+
+    npp = ["Notepad++.Notepad++", "8.6", "8.7.4", "Notepad++"]
+    chrome = ["Google.Chrome", "131.0.6778.86", "132.0.6834.83", "Google Chrome"]
+    zip_ = ["7zip.7zip", "23.01", "24.09", "7-Zip"]
+    zoom = ["Zoom.Zoom", "6.2.11", "6.3.0", "Zoom Workplace"]
+    machine = [
+        (devices[0], report([zip_, chrome]), 0.1),
+        (devices[1], report([chrome, npp], t=3), 0.2),
+        (devices[2], report([npp, zip_]), 0.1),
+        (devices[3], '{"v":1,"e":"no_winget","d":""}', 0.3),
+        (devices[4], report([zip_]), 5),
+        (devices[5], report([npp, chrome]), 0.1),
+        (devices[7], report([chrome]), 0.2),
+    ]
+    users = [
+        (devices[3], report([zoom], us="direction"), 0.1),
+        (devices[7], report([zoom]), 0.4),
+    ]
+    for scope, run_as, rows in (("machine", "system", machine), ("user", "user", users)):
+        states = [
+            {
+                "device": device,
+                "preRemediationDetectionScriptOutput": output,
+                "lastStateUpdateDateTime": stamp(days),
+            }
+            for device, output, days in rows
+        ]
+        if scope == "machine":
+            states.append({"device": devices[6], "detectionState": "pending"})
+        script = intune.add_health_script(
+            f"IntuneAppFastDeploy - winget updates ({scope})",
+            scripttemplates.render("winget_updates", {"scope": scope}),
+            states=states,
+            runAsAccount=run_as,
+            publisher="IntuneAppFastDeploy",
+        )
+        intune.health_assignments[script["id"]] = [
+            {
+                "id": f"w-{scope}",
+                "@odata.type": "#microsoft.graph.deviceHealthScriptAssignment",
+                "target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"},
+                "runRemediationScript": False,
+                "runSchedule": {
+                    "@odata.type": "#microsoft.graph.deviceHealthScriptDailySchedule",
+                    "interval": 1,
+                    "time": "09:00:00.0000000",
+                    "useUtc": False,
+                },
+            }
+        ]
+
+
 def seed_directory(intune: FakeIntune) -> None:
     """Groups of the simulated tenant, found by the search of groups by name."""
     names = [
@@ -346,6 +410,7 @@ def build(group_picker: bool = False, permissions: list[str] | None = None):
     seed(intune)
     seed_devices(intune)
     seed_scripts(intune)
+    seed_updates(intune)
     seed_directory(intune)
     # WinRAR stands for an EXE whose uninstaller has no silent mode declared.
     intune.no_silent = {"WinRAR 5.91 (64-bit)"}

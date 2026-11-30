@@ -26,6 +26,7 @@ from . import (
     removalsync,
     sameapp,
     scriptsweb,
+    updatesweb,
 )
 from .accesslog import log_config
 from .analyze import analyze
@@ -591,6 +592,7 @@ def create_app(
     # ------------------------------------------------------------------ scripts
 
     scriptsweb.register(app, current, allowed, identifier, make_graph)
+    updatesweb.register(app, current, allowed, identifier, make_graph)
 
     # ------------------------------------------------------------------ removals
 

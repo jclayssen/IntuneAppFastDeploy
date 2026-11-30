@@ -1,0 +1,164 @@
+"""HTTP routes of the Updates section: pending winget updates, as the collectors report them.
+
+Two detection scripts (machine scope as SYSTEM, user scope as the person) print the updates
+their device could install. This section reads their results (permissions of ``scripts`` and
+``device_inventory``) and, with ``scripts_write``, creates the collectors that are missing.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from fastapi import Body, FastAPI, HTTPException, Request
+
+from . import healthscripts, inventory, scripttemplates, sessioncache, winget
+from .auth import Session
+from .config import missing_permissions
+from .graph import Graph, GraphError
+
+log = logging.getLogger("iafd.updates")
+
+CACHE_KEY = "updates"
+SCRIPTS_KEY = "scripts"
+NAME = "IntuneAppFastDeploy - winget updates ({scope})"
+DESCRIPTION = (
+    "Lists the winget updates that are pending on the device; read by IntuneAppFastDeploy."
+)
+PUBLISHER = "IntuneAppFastDeploy"
+RUN_AS = {"machine": "system", "user": "user"}
+
+
+def _bad_id() -> HTTPException:
+    return HTTPException(400, {"code": "error.updates_bad_id", "detail": ""})
+
+
+def _collector_of(graph: Graph, script: dict) -> dict | None:
+    """The collector a listed script is, with its (valid) id; the list may lack its content."""
+    try:
+        script_id = inventory.safe_id(script.get("id", ""))
+    except ValueError:
+        return None
+    if "detectionScriptContent" not in script:
+        script = graph.health_script(script_id)
+    info = winget.collector(script)
+    return {**info, "id": script_id} if info else None
+
+
+def _assigned(graph: Graph, script_id: str) -> bool:
+    try:
+        return bool(graph.health_script_assignments(script_id))
+    except GraphError as exc:
+        log.warning("assignments of collector %s not read: %s", script_id, exc)
+        return False
+
+
+def load(graph: Graph) -> dict:
+    """Read every collector with its device states and assignments, then aggregate."""
+    results = []
+    for script in graph.health_scripts():
+        info = _collector_of(graph, script)
+        if info is None:
+            continue
+        rows = [healthscripts.device_row(s) for s in graph.health_script_states(info["id"])]
+        results.append(({**info, "assigned": _assigned(graph, info["id"])}, rows))
+    found = winget.aggregate(results, datetime.now(UTC))
+    usable = {info["scope"] for info, _ in results if not info["misconfigured"]}
+    found["health"]["missing"] = [scope for scope in winget.SCOPES if scope not in usable]
+    return found
+
+
+def register(
+    app: FastAPI,
+    current: Callable[[Request], Session],
+    allowed: Callable[[Session, str], Session],
+    identifier: Callable[[str], str],
+    make_graph: Callable[[Session], Graph],
+) -> None:
+    def with_graph(session: Session, work: Callable[[Graph], object]):
+        graph = make_graph(session)
+        try:
+            return work(graph)
+        finally:
+            graph.close()
+
+    def entry_of(session: Session, refresh: bool = False) -> dict:
+        return sessioncache.cached(session, CACHE_KEY, refresh, lambda: with_graph(session, load))
+
+    @app.get("/api/updates")
+    def updates_list(request: Request, refresh: bool = False) -> dict:
+        session = allowed(current(request), "updates")
+        entry = entry_of(session, refresh)
+        return {
+            "fetched_at": entry["at"],
+            "health": entry["items"]["health"],
+            "packages": entry["items"]["packages"],
+            "can_setup": not missing_permissions("scripts_write", session.permissions),
+        }
+
+    @app.get("/api/updates/devices")
+    def updates_devices(request: Request, scope: str = "", id: str = "") -> dict:  # noqa: A002
+        session = allowed(current(request), "updates")
+        if scope not in winget.SCOPES:
+            raise _bad_id()
+        try:
+            package_id = winget.package_id(id)
+        except ValueError as exc:
+            raise _bad_id() from exc
+        devices = entry_of(session)["items"]["devices"].get(f"{scope}|{package_id.casefold()}")
+        if devices is None:
+            raise HTTPException(400, {"code": "error.updates_unknown_package", "detail": ""})
+        return {"devices": devices}
+
+    def collector_body(scope: str) -> dict:
+        clean = {
+            "name": NAME.format(scope=scope),
+            "description": DESCRIPTION,
+            "publisher": PUBLISHER,
+            "detection": scripttemplates.render(winget.COLLECTOR, {"scope": scope}),
+            "remediation": "",
+            "run_as": RUN_AS[scope],
+            "run_32bit": False,
+            "signature_check": False,
+        }
+        return healthscripts.script_body(clean)
+
+    @app.post("/api/updates/collectors")
+    def updates_collectors(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
+        session = allowed(current(request), "scripts_write")
+        allowed(session, "updates")
+        time = str(body.get("time") or "")
+        if not healthscripts.TIME.fullmatch(time):
+            raise healthscripts.FormError("error.script_bad_time")
+        schedule = {"type": "daily", "interval": 1, "time": time}
+        targets = body.get("targets") or []
+        if not isinstance(targets, list):
+            raise healthscripts.FormError("error.script_bad_targets")
+        assignments = healthscripts.assignments_body(
+            [{**t, "schedule": schedule} if isinstance(t, dict) else t for t in targets], False
+        )
+
+        def work(graph: Graph) -> dict:
+            missing = load(graph)["health"]["missing"]
+            done = {"created": [], "existing": [s for s in winget.SCOPES if s not in missing]}
+            assigned = True
+            for scope in missing:
+                created = graph.create_health_script(collector_body(scope))
+                done["created"].append(scope)
+                script_id = inventory.safe_id(created.get("id", ""))
+                if not assignments:
+                    continue
+                try:
+                    graph.assign_health_script(script_id, assignments)
+                except GraphError as exc:
+                    # The script exists: say so, so that a second click makes no duplicate.
+                    log.warning("assignment of collector %s refused: %s", script_id, exc)
+                    assigned = False
+            return {**done, "assigned": assigned}
+
+        try:
+            return with_graph(session, work)
+        finally:
+            session.data.pop(CACHE_KEY, None)
+            session.data.pop(SCRIPTS_KEY, None)

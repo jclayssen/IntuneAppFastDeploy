@@ -633,6 +633,7 @@
   "error.template_scope": "Choisissez la portée : machine ou utilisateur",
   "error.template_unknown": "Modèle inconnu",
   "error.updates_bad_id": "Ce n'est pas un identifiant de paquet winget valide",
+  "error.updates_unknown_package": "Ce paquet n'est pas parmi les mises à jour en attente",
   "scripts.note": "Lu dans Intune le {time} ; gardé quelques minutes (Rafraîchir pour relire).",
   "scripts.before": "Avant",
   "scripts.after": "Après",
