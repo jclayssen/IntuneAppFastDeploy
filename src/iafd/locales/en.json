@@ -665,7 +665,7 @@
   "nav.updates": "Updates",
   "locked.about_updates": "Lists the winget updates waiting on the devices, per application, from two detection scripts that Intune runs on them.",
   "updates.title": "Updates",
-  "updates.intro": "Lists the applications that winget says can be updated on the devices. Two detection scripts (one for the whole device, one for each user) collect it and Intune brings the answers here. Nothing is installed from this page.",
+  "updates.intro": "Lists the applications that winget says can be updated on the devices. Two detection scripts (one for the whole device, one for each user) collect it and Intune brings the answers here. Tick some to push their update through Intune.",
   "updates.setup_intro": "Nothing is collected yet. Set up the collection: the tool creates the two detection scripts in Intune and assigns them, then the devices report their pending updates after their next run.",
   "updates.collection": "Collection",
   "updates.scope_machine": "Device (all users)",
