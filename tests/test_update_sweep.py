@@ -139,11 +139,25 @@ def test_403_stops_check_not_completed(tmp_path):
     setup.finish(first)
     setup.finish(second)
     setup.intune.refuse_app_delete = True
+    touched: list[str] = []
+
+    def make_graph(_session):
+        graph = setup._graph()
+        real = graph.device_statuses
+
+        def statuses(app_id):
+            touched.append(app_id)
+            return real(app_id)
+
+        graph.device_statuses = statuses
+        return graph
+
+    setup.sweeper.make_graph = make_graph
     result = setup.sweeper.run(setup.session)
     assert not result.completed and result.ended == []
-    # The loop stopped: the second rule, which would end too, is still stored.
+    # Only the first rule was looked at: the check stopped at its 403.
+    assert len(touched) == 1 and touched[0] in (first, second)
     assert setup.store.get(first) is not None and setup.store.get(second) is not None
-    assert setup.intune.apps.keys() >= {first, second}
 
 
 def test_without_device_groups_not_completed(tmp_path):
