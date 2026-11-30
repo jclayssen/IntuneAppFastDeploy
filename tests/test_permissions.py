@@ -42,7 +42,14 @@ def test_each_section_names_the_permissions_it_needs():
         "scripts": {"available": False, "missing": [SCRIPTS]},
         # Writing scripts needs reading them too.
         "scripts_write": {"available": False, "missing": [SCRIPTS, SCRIPTS_WRITE]},
+        # Pending updates read the scripts' results and the device inventory.
+        "updates": {"available": False, "missing": [SCRIPTS, INVENTORY]},
     }
+
+
+def test_the_updates_section_needs_scripts_and_the_inventory():
+    assert config.features([BASE, SCRIPTS])["updates"]["missing"] == [INVENTORY]
+    assert config.features([BASE, SCRIPTS_WRITE, INVENTORY])["updates"]["available"] is True
 
 
 def test_a_section_opens_when_all_its_permissions_are_granted():
