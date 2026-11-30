@@ -884,3 +884,24 @@ td.sc-error { color: var(--danger); }
   .topbar button.tab { padding: 4px 8px; }
   .brand { margin-right: 4px; }
 }
+
+/* ================================================================ updates
+   Winget updates waiting on the devices, per application. */
+:root[data-section="updates"] {
+  --accent: #0d7a6b;
+  --accent-hover: #0a6155;
+  --accent-soft: #e0f3f0;
+}
+:root[data-theme="dark"][data-section="updates"] {
+  --accent: #5fd3c2;
+  --accent-hover: #86e0d2;
+  --accent-soft: #11332e;
+  --accent-text: #04201c;
+}
+.up-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 32px; margin: 8px 0 16px; }
+.up-scope h3 { margin: 0 0 8px; font-size: 15px; }
+.up-collector { margin-bottom: 8px; overflow-wrap: anywhere; }
+.up-counts { margin: 4px 0 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
+.up-sub { font-size: 12px; margin-top: 4px; }
+.up-setup { border-top: 1px solid var(--line); padding-top: 16px; }
+td code.mono { overflow-wrap: anywhere; }
