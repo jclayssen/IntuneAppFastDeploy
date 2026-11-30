@@ -1246,10 +1246,10 @@ function replaceEditor(seed, version) {
   const chips = h("div", { class: "chips" });
   const found = h("div", { class: "results" });
   const search = h("input", { type: "search", placeholder: t("removal.add_name"), "aria-label": t("removal.add_name") });
-  const below = input(version || "", { placeholder: "24.0" });
-  const mode = select([["upgrade", t("replace.upgrade")], ["reinstall", t("replace.reinstall")]], "upgrade");
+  const below = input(seed?.below || version || "", { placeholder: "24.0" });
+  const mode = select([["upgrade", t("replace.upgrade")], ["reinstall", t("replace.reinstall")]], seed?.mode || "upgrade");
   const modeHint = h("p", { class: "hint" });
-  const command = input("", { class: "mono", placeholder: "{UninstallString} /S" });
+  const command = input(seed?.command || "", { class: "mono", placeholder: "{UninstallString} /S" });
   const commandBlock = h("div", {}, field(t("removal.command"), command, t("replace.command_hint")));
   const body = h("div", {});
   const drawNames = () => {
@@ -1296,6 +1296,32 @@ function replaceEditor(seed, version) {
     node: h("div", { class: "panel" }, h("h2", {}, t("replace.title")), h("label", { class: "check" }, enabled, h("span", {}, t("replace.enable"))), body),
     value: () => ({ enabled: enabled.checked, names: state.names, below: below.value.trim(), mode: mode.value, command: command.value }),
   };
+}
+
+// Banner of the review screen: the app of the same software this version supersedes, and the way to change it.
+function matchNotice(job, onChange) {
+  const match = job.result.match;
+  if (!match || (!match.chosen && !match.candidates?.length && !match.already?.length)) return null;
+  const message = h("div", {});
+  const change = (control, appIdToUse) => async () => {
+    try {
+      onChange(await busy(control, () => api("POST", `/api/jobs/${job.id}/existing`, { app_id: appIdToUse() })));
+    } catch (error) {
+      message.replaceChildren(errorBox(error));
+    }
+  };
+  const { existing } = job.result;
+  let choice = null;
+  if (match.chosen && existing) {
+    const separate = button(t("match.separate"), () => change(separate, () => null)(), "ghost");
+    choice = h("div", { class: "row" }, h("span", {}, t("match.found", { name: existing.name, version: existing.version || "?" })), separate);
+  } else if (match.candidates?.length) {
+    const pick = select([["", t("match.none")], ...match.candidates.map((item) => [item.id, `${item.name} ${item.version || "?"}`])], "", { "aria-label": t("match.several") });
+    const use = button(t("match.use"), () => change(use, () => pick.value || null)());
+    choice = h("div", {}, h("p", {}, t("match.several")), h("div", { class: "row" }, pick, use));
+  }
+  const already = match.already?.length ? h("p", {}, t("match.already", { names: match.already.map((item) => `${item.name} ${item.version || "?"}`).join(", ") })) : null;
+  return h("div", { class: "notice", role: "status" }, choice, already, message);
 }
 
 function showReview(job, appId) {
@@ -1417,6 +1443,11 @@ function showReview(job, appId) {
         isUpdate ? [h("dt", {}, t("review.current")), h("dd", {}, `${existing.name} — ${existing.version || "?"}`)] : null,
       ),
     ),
+    matchNotice(job, (updated) => {
+      const current = replace?.value();
+      if (current?.enabled) pendingReplace = current;
+      showReview(updated, appId);
+    }),
     form.warnings.length
       ? h("div", { class: "notice" }, t("review.check"), h("ul", {}, form.warnings.map((key) => h("li", {}, t(key)))))
       : null,

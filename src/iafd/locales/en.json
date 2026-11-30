@@ -626,5 +626,11 @@
   "scripts.realigned": "The assignments now say whether the remediation runs ({count}).",
   "scripts.unknown_targets": "This script has assignments the tool cannot show: change them in the Intune portal, saving here would remove them.",
   "scripts.mixed_schedules": "The targets of this script run on different schedules: saving gives all of them the schedule below.",
-  "scripts.states": "Detection, remediation"
+  "scripts.states": "Detection, remediation",
+  "match.found": "{name} {version} is already in Intune: this version will supersede it.",
+  "match.separate": "Publish as a separate app",
+  "match.several": "Several applications of this software are in Intune. Which one does this version supersede?",
+  "match.none": "None: a separate app",
+  "match.use": "Supersede it",
+  "match.already": "Already in Intune at this version or a newer one: {names}"
 }
