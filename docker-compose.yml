@@ -30,7 +30,7 @@ services:
 
       # --- Options ------------------------------------------------------------
       DEFAULT_LANGUAGE: "en"          # en, fr
-      # The optional sections (search of groups, device inventory, removals) have no
+      # The optional sections (search of groups, device inventory, removals, scripts) have no
       # setting here: each one opens when its permission is granted on the app
       # registration in Microsoft Entra ID, and is shown as locked otherwise (README).
       # Les sections facultatives n'ont pas de réglage ici : chacune s'ouvre quand son

@@ -6,7 +6,7 @@ Publish and update Windows applications (MSI / EXE) in Microsoft Intune from a d
 
 You paste the link of the new installer, the tool downloads it, reads what it can from the file, pre-fills everything from the application that already exists in Intune, and you click **Publish**. Nothing is sent to Intune before you confirm.
 
-> ⚠️ **Test version.** This tool has not yet been validated against a real Intune tenant: it is published for testing, not for production use. The packaging, the workflows and the interface are covered by automated tests, and the requests sent to Intune were checked against Microsoft's API documentation, but the tests run against a simulated Intune. Do your first publication on an unimportant application and check the result in the Intune portal. If something fails, the **Download the .intunewin** button gives you a package you can upload by hand, and an issue with the message shown is welcome.
+> ⚠️ **Test version.** This tool is published for testing, not for production use. Only a small part of it has been tried on a real Intune tenant: in a first trial, signing in with a Microsoft account and publishing one new MSI application without assignment worked. Everything else (assignments, both update methods, EXE installers, the inventory, removals, scripts) is only tested against a simulated Intune. The packaging, the workflows and the interface are covered by automated tests, and the requests sent to Intune were checked against Microsoft's API documentation. Do your first publication on an unimportant application and check the result in the Intune portal. If something fails, the **Download the .intunewin** button gives you a package you can upload by hand, and an issue with the message shown is welcome.
 
 ## Contents
 
@@ -691,7 +691,7 @@ How new images are produced, for whoever maintains the repository (or a fork):
 - **CodeQL** scans the tool's own code on each change.
 - The HTTPS front door uses the official `caddy:2-alpine` image, which follows Caddy 2.x: each new release reaches the servers with `docker compose pull`, without a pull request. The **HTTPS front door** workflow starts `docker-compose.yml` with the `https` profile on each pull request and every Monday, and goes through Caddy to the tool (certificate from Caddy's authority, HSTS header, redirect from HTTP): a Caddy release that breaks it shows there.
 
-For Renovate's security pull requests, enable **Settings → Code security → Dependabot alerts** on the repository.
+Renovate's security pull requests rely on GitHub's **Dependabot alerts**, which are on for this repository. A fork has to turn them on in **Settings → Code security**.
 
 What still needs a person: merging the pull requests, looking at one whose tests fail, and running the update command on the server.
 
@@ -806,6 +806,7 @@ Layout:
 | `src/iafd/graph.py`, `publish.py` | Microsoft Graph calls and the publishing workflows |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Removal rules, the protected list and the script that runs on the devices |
+| `src/iafd/removalsweep.py` | The daily check that ends finished one-off removal rules |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Sign-in, HTTP API, background tasks, local configuration |
 | `src/iafd/accesslog.py` | Access log of the server, without query strings |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes |

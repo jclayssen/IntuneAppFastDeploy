@@ -6,7 +6,7 @@ Publier et mettre à jour des applications Windows (MSI / EXE) dans Microsoft In
 
 Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il peut dans le fichier, pré-remplit tout à partir de l'application déjà présente dans Intune, et vous cliquez sur **Publier**. Rien n'est envoyé dans Intune avant votre validation.
 
-> ⚠️ **Version de test.** Cet outil n'a pas encore été validé sur un vrai tenant Intune : il est publié pour être testé, pas pour un usage en production. La création des paquets, les enchaînements et l'interface sont couverts par des tests automatiques, et les requêtes envoyées à Intune ont été vérifiées par rapport à la documentation de l'API Microsoft, mais les tests tournent face à un Intune simulé. Faites votre première publication sur une application sans importance et vérifiez le résultat dans le portail Intune. En cas d'échec, le bouton **Télécharger le .intunewin** vous donne un paquet à envoyer à la main, et un ticket avec le message affiché est le bienvenu.
+> ⚠️ **Version de test.** Cet outil est publié pour être testé, pas pour un usage en production. Seule une petite partie a été essayée sur un vrai tenant Intune : lors d'un premier essai, la connexion avec un compte Microsoft et la publication d'une nouvelle application MSI sans affectation ont fonctionné. Tout le reste (affectations, les deux méthodes de mise à jour, installeurs EXE, inventaire, désinstallations, scripts) n'est testé que face à un Intune simulé. La création des paquets, les enchaînements et l'interface sont couverts par des tests automatiques, et les requêtes envoyées à Intune ont été vérifiées par rapport à la documentation de l'API Microsoft. Faites votre première publication sur une application sans importance et vérifiez le résultat dans le portail Intune. En cas d'échec, le bouton **Télécharger le .intunewin** vous donne un paquet à envoyer à la main, et un ticket avec le message affiché est le bienvenu.
 
 ## Sommaire
 
@@ -421,10 +421,10 @@ Une règle créée avec **Durée : Ponctuelle** (« Ponctuelle : clôturée auto
   - ni sur aucun des postes que l'outil sait visés par la règle, même ceux qu'Intune ne liste pas encore : un poste choisi un par un qui a encore le logiciel garde la règle (Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre du groupe), de même que tout poste qui l'a encore quand la règle vise tous les appareils ou tous les utilisateurs.
 - **Le risque** : un poste d'un groupe existant visé par la règle, qui ne s'est jamais connecté, peut ne pas être listé par Intune, et n'est donc pas attendu (l'outil ne lit pas les membres de ces groupes). Si un poste compte, terminez la règle à la main une fois qu'il a agi.
 - **Elle n'est pas terminée** quand son rapport d'état ne peut pas être lu : cette règle est gardée jusqu'à la vérification du lendemain, et le journal du conteneur dit pourquoi. Quand l'inventaire ne peut pas être lu, ou qu'il est vide ou incomplet (la lecture poste par poste s'est arrêtée à 200 postes), aucune règle n'est terminée : la vérification du jour ne compte pas, la connexion suivante réessaie, et le journal du conteneur dit pourquoi. Si Intune répond que le rapport d'état n'existe pas, l'outil vérifie si l'application existe encore avant de la tenir pour disparue. Une vérification s'arrête aussi, sans compter, quand la session de l'administrateur qui l'a lancée se termine (déconnexion ou expiration).
-- **Si une suppression est refusée (403)** avant que l'application soit supprimée, ses attributions sont remises telles que la règle les enregistre, la vérification du jour ne compte pas et la connexion suivante réessaie.
+- **Si une suppression est refusée (403)** avant que l'application soit supprimée, ses affectations sont remises telles que la règle les enregistre, la vérification du jour ne compte pas et la connexion suivante réessaie.
 - **Une règle avec un groupe de postes** est laissée à un administrateur autorisé à supprimer des groupes (les autorisations du [choix des postes un par un](#choisir-les-postes-un-par-un)) : quand celui qui s'est connecté ne peut pas supprimer son groupe, la règle est gardée et la vérification du jour ne compte pas.
 
-La fin fait ce que fait **Terminer la règle**. Une fois l'application supprimée, la règle est terminée ; un groupe de postes qu'Entra ID refuse ensuite de supprimer est noté dans l'historique (« supprimez-le à la main ») et n'arrête pas la vérification. Si Intune refuse de supprimer l'application, à la main ou automatiquement, la règle reste telle quelle et son application est de nouveau attribuée à ses cibles.
+La fin fait ce que fait **Terminer la règle**. Une fois l'application supprimée, la règle est terminée ; un groupe de postes qu'Entra ID refuse ensuite de supprimer est noté dans l'historique (« supprimez-le à la main ») et n'arrête pas la vérification. Si Intune refuse de supprimer l'application, à la main ou automatiquement, la règle reste telle quelle et son application est de nouveau affectée à ses cibles.
 
 #### Historique des règles terminées
 
@@ -599,7 +599,7 @@ Si votre organisation a déjà un proxy inverse (*reverse proxy* : IIS, nginx, H
    Un proxy installé sur le serveur Docker lui-même garde `127.0.0.1:8080:8080`.
 
 2. Mettez dans `PUBLIC_URL` l'adresse servie par le proxy, par exemple `https://intune-deploy.exemple.fr`, et ajoutez `https://intune-deploy.exemple.fr/auth/callback` à l'inscription d'application Entra comme à l'étape 2 plus haut. L'outil construit son URI de redirection et rend son cookie de session `Secure` à partir de `PUBLIC_URL` seul : il n'attend rien d'autre du proxy.
-3. Faites pointer le proxy vers `http://10.0.0.12:8080`. Laissez-le accepter des requêtes jusqu'à `MAX_DOWNLOAD_MB` (8192 Mo par défaut) pour les installateurs envoyés avec **choisir un fichier** (`client_max_body_size` sur nginx, `maxAllowedContentLength` sur IIS), avec des délais de plusieurs minutes pour les gros fichiers.
+3. Faites pointer le proxy vers `http://10.0.0.12:8080`. Laissez-le accepter des requêtes jusqu'à `MAX_DOWNLOAD_MB` (8192 Mo par défaut) pour les installeurs envoyés avec **choisir un fichier** (`client_max_body_size` sur nginx, `maxAllowedContentLength` sur IIS), avec des délais de plusieurs minutes pour les gros fichiers.
 4. Facultatif : mettez l'adresse du proxy dans `FORWARDED_ALLOW_IPS` pour journaliser l'adresse réelle de chaque visiteur.
 
 Entre le proxy et le serveur Docker, le trafic passe en HTTP, cookie de session compris. Gardez ce tronçon sur un réseau de confiance ; sinon gardez Caddy avec votre propre certificat derrière le proxy, pour que le trafic reste chiffré jusqu'au serveur.
@@ -693,7 +693,7 @@ Comment les nouvelles images sont produites, pour la personne qui maintient le d
 - **CodeQL** analyse le code de l'outil lui-même à chaque modification.
 - Le frontal HTTPS utilise l'image officielle `caddy:2-alpine`, qui suit Caddy 2.x : chaque nouvelle version arrive sur les serveurs avec `docker compose pull`, sans demande de fusion. Le workflow **HTTPS front door** démarre `docker-compose.yml` avec le profil `https` à chaque demande de fusion et chaque lundi, et passe par Caddy jusqu'à l'outil (certificat de l'autorité de Caddy, en-tête HSTS, redirection depuis HTTP) : une version de Caddy qui le casse s'y voit.
 
-Pour les demandes de sécurité de Renovate, activez **Settings → Code security → Dependabot alerts** sur le dépôt.
+Les demandes de sécurité de Renovate s'appuient sur les **alertes Dependabot** de GitHub, actives sur ce dépôt. Un fork doit les activer dans **Settings → Code security**.
 
 Ce qui demande encore une personne : fusionner les demandes, regarder celle dont les tests échouent, et lancer la commande de mise à jour sur le serveur.
 
@@ -713,7 +713,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(vide)* | Réseaux privés qu'un lien de téléchargement peut atteindre, en notation CIDR séparée par des virgules (par exemple `10.0.5.0/24`). Par défaut, le serveur ne télécharge que depuis des adresses publiques : un lien, ou une redirection, vers une adresse privée, locale ou le service de métadonnées cloud (`169.254.169.254`) est refusé, pour que l'outil ne permette pas d'atteindre ce que seul le serveur peut atteindre. N'indiquez un réseau ici que pour un partage de logiciels. Les proxys définis dans l'environnement ne sont pas utilisés pour les téléchargements. |
 | `MAX_BUSY_JOBS` | `8` | Téléchargements et publications que le serveur exécute à la fois, pour toutes les personnes ensemble. Au-delà, un nouveau est refusé avec un message invitant à réessayer dans quelques minutes. Ne l'augmentez que si le serveur a le disque, la mémoire et la bande passante nécessaires. |
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Adresses dont les en-têtes `X-Forwarded-For` et `X-Forwarded-Proto` sont crus (séparées par des virgules, CIDR accepté). Seul le journal d'accès s'en sert. Derrière la porte d'entrée HTTPS, indiquez l'adresse de son réseau (par exemple `172.16.0.0/12`) pour journaliser l'adresse réelle de chaque visiteur ; jamais `*` si d'autres peuvent atteindre le port. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Adresses dont les en-têtes `X-Forwarded-For` et `X-Forwarded-Proto` sont crus (séparées par des virgules, CIDR accepté). Seul le journal d'accès s'en sert. Derrière le frontal HTTPS, indiquez l'adresse de son réseau (par exemple `172.16.0.0/12`) pour journaliser l'adresse réelle de chaque visiteur ; jamais `*` si d'autres peuvent atteindre le port. |
 | `CLIENT_SECRET` | vide | Uniquement pour une inscription de type *Web* avec secret. |
 | `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. Non testé. |
 
@@ -808,6 +808,7 @@ Organisation :
 | `src/iafd/graph.py`, `publish.py` | Appels Microsoft Graph et enchaînements de publication |
 | `src/iafd/inventory.py` | Regroupement, recherche et pagination de l'inventaire des postes |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Règles de désinstallation, liste protégée et script exécuté sur les postes |
+| `src/iafd/removalsweep.py` | La vérification quotidienne qui termine les règles de désinstallation ponctuelles achevées |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Connexion, API HTTP, tâches de fond, configuration locale |
 | `src/iafd/accesslog.py` | Journal d'accès du serveur, sans les paramètres des requêtes |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Onglet Scripts : lecture des sorties, données Graph, modèles et leurs routes |
