@@ -218,6 +218,42 @@ def test_third_version_removes_the_oldest_and_keeps_two(intune, graph, store, pa
     assert "step.cleanup" in seen
 
 
+def test_the_oldest_version_drops_its_own_dependency_before_it_is_deleted(
+    intune, graph, store, package
+):
+    """Intune deletes no app that still has links: the oldest one kept its dependency."""
+    dependency = intune.add_app(displayName="Runtime")
+    depends = {
+        "@odata.type": "#microsoft.graph.mobileAppDependency",
+        "targetId": dependency["id"],
+        "dependencyType": "autoInstall",
+    }
+    oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
+    intune.relationships[oldest["id"]] = [depends]
+    current = existing_app(intune)
+    intune.relationships[current["id"]] = [
+        {
+            "@odata.type": appmodel.SUPERSEDENCE,
+            "targetId": oldest["id"],
+            "supersedenceType": "update",
+        },
+        depends,
+    ]
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, current)
+    form.update(mode="supersede", rollout="none", cleanup_old=True)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert outcome["cleanup_failed"] == []
+    assert [item["id"] for item in outcome["removed"]] == [oldest["id"]]
+    assert oldest["id"] not in intune.apps
+    assert dependency["id"] in intune.apps
+
+
 def test_cleanup_can_be_declined(intune, graph, store, package):
     oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
     current = existing_app(intune)

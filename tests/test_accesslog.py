@@ -98,10 +98,10 @@ def test_the_automatic_end_of_a_removal_rule_reaches_the_server_log(served):
     assert "WARNING" in logged and "r2 not checked" in logged
 
 
-def test_only_the_removals_logger_is_added_to_the_uvicorn_levels():
+def test_only_the_removals_and_apps_loggers_are_added_to_the_uvicorn_levels():
     levels = {name: entry.get("level") for name, entry in log_config()["loggers"].items()}
     expected = {name: entry.get("level") for name, entry in LOGGING_CONFIG["loggers"].items()}
-    assert levels == {**expected, REMOVALS_LOGGER: "INFO"}
+    assert levels == {**expected, REMOVALS_LOGGER: "INFO", "iafd.apps": "INFO"}
 
 
 def record(*args):
