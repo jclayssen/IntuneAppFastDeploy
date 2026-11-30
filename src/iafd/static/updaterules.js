@@ -88,7 +88,7 @@ export function rulesTables(rules, ended) {
 function resultsBody(results) {
   if (!results.available) return [h("div", { class: "notice" }, t("updates.results_unavailable"), results.detail ? ` ${results.detail}` : "")];
   const counts = Object.entries(results.counts || {})
-    .map(([state, count]) => `${t((STATES[state] || STATES.unknown)[1])} : ${count}`)
+    .map(([state, count]) => t("updates.count_line", { state: t((STATES[state] || STATES.unknown)[1]), count }))
     .join(" · ");
   const headers = [t("inventory.device"), t("inventory.user"), t("apps.status"), t("removal.error"), t("inventory.last_sync")];
   const rows = results.rows.map((row) =>

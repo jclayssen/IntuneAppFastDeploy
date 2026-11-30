@@ -772,5 +772,6 @@
   "updates.state_unknown": "Unknown",
   "updates.finish": "End now",
   "updates.finish_confirm": "End the update rule of {name}? Its Intune application and its device group are deleted; devices that have not installed the update yet will not get it.",
-  "updates.finished": "The update rule of {name} is ended."
+  "updates.finished": "The update rule of {name} is ended.",
+  "updates.count_line": "{state}: {count}"
 }

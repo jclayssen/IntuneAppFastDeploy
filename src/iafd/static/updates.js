@@ -38,6 +38,8 @@ const ERROR_KEYS = {
   script_error: "updates.error_script_error",
 };
 const OTHER_ERROR = "updates.error_other";
+// The most packages one push takes (updaterulesweb.MAX_PACKAGES).
+const MAX_PACKAGES = 20;
 const DEFAULT_TIME = "09:00";
 
 function scopeLabel(scope) {
@@ -178,9 +180,10 @@ function makeSelection(onChange) {
       onChange();
     },
     // Picking devices switches the package to those devices; none left unticks it.
-    setDevices(key, ids, on) {
+    // From "all", unpicking a device keeps every other device of the package (``allIds``).
+    setDevices(key, ids, on, allIds) {
       const current = picks.get(key);
-      const next = new Set(current instanceof Set ? current : []);
+      const next = new Set(current instanceof Set ? current : current === "all" ? allIds : []);
       ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
       put(key, next.size ? next : null);
       onChange();
@@ -225,10 +228,11 @@ function deviceTable(devices, pkg, ctx) {
   if (!devices.length) return h("p", { class: "muted" }, t("updates.no_devices"));
   const user = t(pkg.scope === "user" ? "updates.col_user_reported" : "updates.col_user");
   const headers = [t("updates.col_device"), user, t("updates.col_installed"), t("updates.col_reported")];
+  const allIds = devices.map((device) => device.device_id);
   const boxes = ctx.canPush
     ? devices.map((device) => {
         const box = h("input", { type: "checkbox", "aria-label": t("updates.select_device", { name: device.device || device.device_id }) });
-        box.addEventListener("change", () => ctx.selection.setDevices(pkg.key, [device.device_id], box.checked));
+        box.addEventListener("change", () => ctx.selection.setDevices(pkg.key, [device.device_id], box.checked, allIds));
         return box;
       })
     : [];
@@ -246,11 +250,12 @@ function deviceTable(devices, pkg, ctx) {
   if (!ctx.canPush) return table(headers, rows);
   const node = table(["", ...headers], rows);
   const all = h("input", { type: "checkbox", "aria-label": t("updates.select_all_devices", { name: pkg.name }) });
-  all.addEventListener("change", () => ctx.selection.setDevices(pkg.key, devices.map((device) => device.device_id), all.checked));
+  all.addEventListener("change", () => ctx.selection.setDevices(pkg.key, allIds, all.checked, allIds));
   node.querySelector("thead th").append(all);
   const sync = () => {
     const picked = ctx.selection.get(pkg.key);
-    const chosen = picked instanceof Set ? picked : new Set();
+    // "All devices concerned" shows every box ticked: what is shown is what will be sent.
+    const chosen = picked instanceof Set ? picked : new Set(picked === "all" ? allIds : []);
     devices.forEach((device, index) => {
       boxes[index].checked = chosen.has(device.device_id);
     });
@@ -398,7 +403,7 @@ function progressLines(job, chosen) {
       state === "running" && job.step ? h("span", { class: "muted" }, " — ", t(job.step)) : null,
       state === "done" && result.rule_id ? [" ", button(t("updates.rule_open"), () => showUpdateRule(result.rule_id), "linkish")] : null,
       missing.length ? h("div", { class: "muted up-sub" }, t("updates.missing", { count: missing.length, names: missing.join(", ") })) : null,
-      state === "failed" ? h("div", { class: "up-sub up-failed" }, errorLine(result.error)) : null,
+      state === "failed" || result?.error ? h("div", { class: "up-sub up-failed" }, errorLine(result?.error)) : null,
     );
   });
 }
@@ -470,7 +475,7 @@ function pushBar(ctx, getPackages, onPushed) {
   };
   const ask = () => {
     const chosen = getPackages().filter((pkg) => ctx.selection.get(pkg.key));
-    if (!chosen.length) return;
+    if (!chosen.length || chosen.length > MAX_PACKAGES) return;
     confirmInline(host, confirmContent(chosen, ctx.selection), t("updates.push"), () => push(chosen));
   };
   const update = button(t("updates.update"), ask);
@@ -478,9 +483,13 @@ function pushBar(ctx, getPackages, onPushed) {
     const chosen = getPackages().filter((pkg) => ctx.selection.get(pkg.key));
     const devices = chosen.reduce((sum, pkg) => sum + deviceCount(pkg, ctx.selection.get(pkg.key)), 0);
     count.textContent = t("updates.bar", { apps: chosen.length, devices });
-    update.disabled = pushing || !chosen.length;
+    const tooMany = chosen.length > MAX_PACKAGES;
+    limit.textContent = tooMany ? t("error.updates_too_many") : "";
+    limit.hidden = !tooMany;
+    update.disabled = pushing || !chosen.length || tooMany;
   };
-  const node = h("div", { class: "actions-bar up-bar", role: "region", "aria-label": t("updates.bar_label") }, host, h("div", { class: "row" }, count, update));
+  const limit = h("p", { class: "up-sub up-failed", hidden: true });
+  const node = h("div", { class: "actions-bar up-bar", role: "region", "aria-label": t("updates.bar_label") }, host, limit, h("div", { class: "row" }, count, update));
   return { node, sync, setBusy: (value) => ((pushing = value), sync()) };
 }
 

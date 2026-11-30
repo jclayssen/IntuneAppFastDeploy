@@ -177,3 +177,17 @@ def test_finish_of_a_rule_changed_meanwhile_is_refused(client, monkeypatch):
     answer = client.post(f"/api/updates/rules/{rule_id}/finish")
     assert answer.status_code == 409
     assert answer.json()["error"]["code"] == "error.updates_rule_changed"
+
+
+def test_demo_server_has_update_rules_to_show():
+    """The demo (and so the screenshots) shows one active rule and two ended ones."""
+    with make_client(update_rules=True) as demo:
+        listed = demo.get("/api/updates/rules").json()
+        [active] = listed["rules"]
+        assert active["package_id"] == CHROME
+        assert sorted(entry["reason"] for entry in listed["ended"]) == ["done", "expired"]
+        states = {
+            row["state"]
+            for row in demo.get(f"/api/updates/rules/{active['id']}").json()["results"]["rows"]
+        }
+        assert states == {"updated", "failed", "not_applicable", "pending", "waiting"}

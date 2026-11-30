@@ -772,5 +772,6 @@
   "updates.state_unknown": "Inconnu",
   "updates.finish": "Terminer maintenant",
   "updates.finish_confirm": "Terminer la règle de mise à jour de {name} ? Son application Intune et son groupe d'appareils sont supprimés ; les appareils qui n'ont pas encore installé la mise à jour ne la recevront pas.",
-  "updates.finished": "La règle de mise à jour de {name} est terminée."
+  "updates.finished": "La règle de mise à jour de {name} est terminée.",
+  "updates.count_line": "{state} : {count}"
 }
