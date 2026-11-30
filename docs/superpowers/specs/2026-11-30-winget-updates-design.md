@@ -108,6 +108,10 @@ Route `#/updates` (tab after Removals), `#/updates/rules/<guid>`. Collection pan
 
 - **Part 1 — collection and read-only view**: version comparator, parsing and aggregation, the collector and its template, the `updates` section with its health panel and collector set-up, demo data, documentation. Independent of the pending removal read-back work (PR #44).
 - **Part 2 — pushing**, after PR #44 is merged: shared rule store, daily-check base and device-group helpers taken out of the removal code (no behaviour change), `Update-WingetPackage.ps1`, the push job, rule pages, the sweep with expiry, selection in the interface.
+  Carried over from the part-1 reviews:
+  - `Invoke-Winget` picks the restricted `PATH` from the scope setting, not from who runs it. `Update-WingetPackage.ps1` runs community installers as SYSTEM: decide the `PATH` from `[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem` and refuse the user scope when running as SYSTEM.
+  - If `taskkill` fails, nothing falls back to `Process.Kill()`; and when the output wait gives up, all output is dropped. Both matter for install runs.
+  - A `GraphError` on one per-script read fails the whole Updates list; skip that script instead.
 
 ## Only a real tenant can settle
 
