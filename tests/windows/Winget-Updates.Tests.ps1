@@ -13,6 +13,7 @@ BeforeAll {
     $script:Fixtures = Join-Path $PSScriptRoot 'fixtures\winget'
     $script:Work = Join-Path $env:TEMP ('iafd-collector-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:Work -Force | Out-Null
+    $script:Work = Get-LongPath -Path $script:Work
     $script:Counter = 0
     $script:Ellipsis = [string][char]0x2026
     $script:EAcute = [string][char]0x00E9

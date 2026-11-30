@@ -98,6 +98,34 @@ public static class IafdFakeWinget
     return $exe
 }
 
+function Get-LongPath {
+    # The long form of an existing path. On the CI runners TEMP is an 8.3 short name
+    # (C:\Users\RUNNER~1\...) while the scripts list folders in their long form: the tests
+    # build their expected paths from the long form too.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not ('IafdLongPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class IafdLongPath
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint size);
+
+    public static string Get(string path)
+    {
+        StringBuilder buffer = new StringBuilder(32768);
+        uint length = GetLongPathName(path, buffer, (uint)buffer.Capacity);
+        if (length == 0 || length >= buffer.Capacity) { return path; }
+        return buffer.ToString();
+    }
+}
+'@
+    }
+    return [IafdLongPath]::Get($Path)
+}
+
 function Set-WingetFake {
     # Each file not asked for is removed, so the fake starts from its defaults: no output,
     # no version, no export, no child, no wait, exit code 0. arguments.txt, env.txt and
