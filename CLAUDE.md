@@ -62,21 +62,24 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 ## What only a real tenant can settle
 
-Done in the first trial (end of November 2026, trial tenant):
+Done on a real tenant:
 
-- Sign-in with a real Microsoft account.
+- Sign-in with a real Microsoft account (first trial, end of November 2026, trial tenant).
 - Publishing one new MSI application without assignment; it shows in the Intune portal. That publication sends the value `1607` for `minimumSupportedWindowsRelease` and creates the content version with an empty body, so Intune accepted both.
+- Changing **Install as** with *Modify the existing application* (a PATCH of `installExperience.runAsAccount`).
+- Changing the advanced settings of an existing application from its page (**Edit** under **Advanced settings**).
+- Removals.
+- The Scripts tab.
 
 Suggested order for the next trials, each on something unimportant:
 
 1. Assigning an application: pilot groups, then **Go to production**.
-2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer. Then changing its advanced settings from its page (**Edit** under **Advanced settings**): a PATCH of the application with only the settings that changed, and what Intune then does on the devices that already have it. Also changing **Install as** with the in-place method (a PATCH of `installExperience.runAsAccount`, which the portal does not always allow on an existing application).
+2. Updating an application, with each of the two methods (new application that supersedes the current one, then in place), and a new application from an EXE installer.
 3. The device inventory alone: are the names what the registry of the devices shows?
-4. One removal on one or two devices: how Intune handles an Uninstall assignment with a script detection rule, and whether `deviceStatuses` still answers (the interface falls back to a link to the portal). Also for one-off rules ending themselves: whether `deviceStatuses` lists a targeted device before its first check-in (such a device is not waited for), whether it returns `deviceId`, whether it can answer 404 while the application exists (unknown; the tool double-checks with a read of the application), what an administrator whose scope tags do not cover the removal app gets from `deviceStatuses` and `GET mobileApp` (a double 404 would make the tool drop the rule and its group while the app stays), whether `mobileAppInstallStatus.deviceId` is the Intune managed-device id used by the inventory (if not, the inventory check never matches), and an automatic end at the next day's sign-in (the audit log should name the administrator who signed in).
+4. Removals, what is still open. For one-off rules ending themselves: whether `deviceStatuses` lists a targeted device before its first check-in (such a device is not waited for), whether it returns `deviceId`, whether it can answer 404 while the application exists (unknown; the tool double-checks with a read of the application), what an administrator whose scope tags do not cover the removal app gets from `deviceStatuses` and `GET mobileApp` (a double 404 would make the tool drop the rule and its group while the app stays), whether `mobileAppInstallStatus.deviceId` is the Intune managed-device id used by the inventory (if not, the inventory check never matches), and an automatic end at the next day's sign-in (the audit log should name the administrator who signed in).
    Rules read back by a new instance (empty `config` folder): whether `GET mobileApp` returns `rules[].scriptContent` and `createdDateTime`, whether `GET /groups/{id}/members?$select=id,deviceId,displayName` returns the devices with their `@odata.type` and `deviceId`, whether `GET /groups/{id}?$select=…,mailNickname` answers with the delegated group permissions, and whether `managedDevices?$select=…,azureADDeviceId` returns that id.
 5. The device groups (devices picked one by one), which need more permissions.
-6. The Scripts tab: the exact permissions (`DeviceManagementScripts.*`), whether `$expand=managedDevice` on `deviceRunStates` answers with that permission alone, the format Intune accepts for the run schedules (time, date), the real length of the outputs, then creating one detection from a model on a test group.
-7. Multi Admin Approval (Intune, **Tenant administration**) turned on: whether a publication made from the tool waits for the second administrator, and what Graph answers meanwhile.
-8. National clouds (`AUTHORITY_HOST`, `GRAPH_URL`): never tried.
+6. Multi Admin Approval (Intune, **Tenant administration**) turned on: whether a publication made from the tool waits for the second administrator, and what Graph answers meanwhile.
+7. National clouds (`AUTHORITY_HOST`, `GRAPH_URL`): never tried.
 
 Known open point: the portal URL built for a removal rule.
