@@ -332,6 +332,31 @@ def retarget_removal(graph: Graph, store: RemovalStore, rule: dict, targets: lis
     return store.save({**rule, "targets": wanted})
 
 
+def removal_devices(
+    graph: Graph, groups: list[dict], owners: dict | None, config: dict
+) -> dict[str, dict]:
+    """Managed devices that have the software of a removal, by managed device id.
+
+    ``groups`` is the software list of the inventory; ``owners`` maps its version
+    identifiers to their devices when the list was built from the devices themselves.
+    """
+    wanted = {name.casefold() for name in config["names"]}
+    owners = owners or {}
+    found: dict[str, dict] = {}
+    for group in groups:
+        if group["name"].casefold() not in wanted:
+            continue
+        for entry in group["versions"]:
+            if not removal.version_wanted(config["versions"], entry["version"]):
+                continue
+            devices = owners.get(entry["id"])
+            if devices is None:
+                devices = graph.detected_app_devices(entry["id"])
+            for device in devices:
+                found.setdefault(device["id"], {**device, "_version": entry["version"]})
+    return found
+
+
 def target_devices(
     graph: Graph, store: RemovalStore, rule: dict, devices: list[dict]
 ) -> tuple[dict, list[str]]:

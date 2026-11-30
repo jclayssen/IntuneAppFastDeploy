@@ -824,6 +824,15 @@ def test_a_status_without_device_id_is_not_finished():
     )
 
 
+def test_device_ids_are_compared_whatever_their_case():
+    # Two Graph resources may not write the same identifier in the same case.
+    status = {"deviceId": "ABCD-0001", "installState": "notInstalled"}
+    assert removal.finished_on_devices([status], {"abcd-0001"}) is False
+    assert (
+        removal.finished_on_devices([{**status, "deviceId": "abcd-0001"}], {"ABCD-0001"}) is False
+    )
+
+
 def _created(seconds_ago: float, now: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - seconds_ago))
 

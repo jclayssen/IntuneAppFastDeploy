@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import time
 from collections.abc import Callable
@@ -33,6 +34,7 @@ from .graph import Graph, GraphError
 from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
+from .removalsweep import Inventory, RemovalSweeper
 from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
 
 HERE = Path(__file__).parent
@@ -44,6 +46,10 @@ UPLOAD_PATH = "/api/analyze/upload"
 MAX_JSON_BODY = 1024 * 1024
 # Room for the multipart boundaries, part headers and form fields around the file.
 MULTIPART_OVERHEAD = 1024 * 1024
+# Devices read one by one while Intune has no tenant-wide software list yet.
+DEVICE_SCAN_LIMIT = 200
+
+removal_log = logging.getLogger("iafd.removals")
 
 
 def available_languages() -> dict[str, str]:
@@ -231,6 +237,11 @@ def create_app(
             )
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
+        try:
+            # The first sign-in of the day ends the removals that are done; never waited for.
+            removal_sweeper.on_sign_in(session)
+        except Exception:
+            removal_log.exception("The check of the removal rules could not start")
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -440,8 +451,6 @@ def create_app(
     # ------------------------------------------------------------------ inventory
 
     INVENTORY_TTL = 300
-    # Devices read one by one while Intune has no tenant-wide software list yet.
-    DEVICE_SCAN_LIMIT = 200
 
     def load_detected(session: Session) -> Callable[[Graph], list]:
         """The software list: Intune's own, or built from the devices while it is empty."""
@@ -450,9 +459,13 @@ def create_app(
             groups = inventory.group_apps(graph.detected_apps())
             if groups:
                 session.data["detected_owners"] = None
+                session.data["detected_complete"] = True
                 return groups
+            managed = graph.managed_devices()
+            # Past the limit, the list leaves devices out: it cannot say what is gone.
+            session.data["detected_complete"] = len(managed) <= DEVICE_SCAN_LIMIT
             devices = []
-            for device in graph.managed_devices()[:DEVICE_SCAN_LIMIT]:
+            for device in managed[:DEVICE_SCAN_LIMIT]:
                 try:
                     device_id = inventory.safe_id(device.get("id", ""))
                 except ValueError:
@@ -478,6 +491,18 @@ def create_app(
                 graph.close()
             session.data[key] = entry
         return entry
+
+    def read_inventory(session: Session) -> Inventory:
+        """The software list read afresh, for the check of the removal rules."""
+        items = cached(session, "detected", True, load_detected(session))["items"]
+        return Inventory(
+            items,
+            session.data.get("detected_owners"),
+            session.data.get("detected_complete", True),
+        )
+
+    removal_sweeper = RemovalSweeper(removals, make_graph, read_inventory)
+    app.state.removal_sweeper = removal_sweeper
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
@@ -662,23 +687,9 @@ def create_app(
 
     def config_devices(session: Session, graph: Graph, config: dict) -> dict[str, dict]:
         """Managed devices that have the software of a removal, by managed device id."""
-        wanted = {name.casefold() for name in config["names"]}
-        groups = detected_groups(session)
         # Built from the devices while Intune has no tenant-wide list: devices are known.
-        owners = session.data.get("detected_owners") or {}
-        found: dict[str, dict] = {}
-        for group in groups:
-            if group["name"].casefold() not in wanted:
-                continue
-            for entry in group["versions"]:
-                if not removal.version_wanted(config["versions"], entry["version"]):
-                    continue
-                devices = owners.get(entry["id"])
-                if devices is None:
-                    devices = graph.detected_app_devices(entry["id"])
-                for device in devices:
-                    found.setdefault(device["id"], {**device, "_version": entry["version"]})
-        return found
+        owners = session.data.get("detected_owners")
+        return publish.removal_devices(graph, detected_groups(session), owners, config)
 
     def rule_devices(session: Session, graph: Graph, rule: dict) -> dict[str, dict]:
         return config_devices(session, graph, rule["config"])

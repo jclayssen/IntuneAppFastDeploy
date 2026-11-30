@@ -384,9 +384,11 @@ def finished_on_devices(statuses: list[dict], with_software: set[str]) -> bool:
     """True when every listed device reports the removal done and none still has the software."""
     if not statuses:
         return False
+    # Graph resources do not always write an identifier in the same case.
+    still_there = {device_id.casefold() for device_id in with_software}
     for status in statuses:
         device_id = status.get("deviceId")
-        if not device_id or device_id in with_software:
+        if not device_id or device_id.casefold() in still_there:
             return False
         if STATES.get(status.get("installState", ""), "unknown") not in (
             "removed",

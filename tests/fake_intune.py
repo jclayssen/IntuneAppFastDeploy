@@ -45,6 +45,7 @@ class FakeIntune:
         self.refuse_summaries = False
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_app_delete = False  # DELETE of an application answers 403
+        self.detected_list_empty = False  # a new tenant: Intune has no software list yet
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -463,6 +464,8 @@ class FakeIntune:
         assert request.method == "GET", "the inventory is read-only"
         public = lambda row: {k: v for k, v in row.items() if not k.startswith("_")}  # noqa: E731
         if path == "/detectedApps":
+            if self.detected_list_empty:
+                return httpx.Response(200, json={"value": []})
             rows = [public(row) for row in self._detected()]
             # An iPhone app proves that other platforms are filtered out.
             rows.append(
