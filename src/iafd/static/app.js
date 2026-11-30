@@ -3,6 +3,7 @@
 // The Scripts section lives in scripts.js and uses the helpers exported here.
 
 import { showScript, showScripts } from "./scripts.js";
+import { showUpdates } from "./updates.js";
 
 const main = document.getElementById("main");
 export let config = {};
@@ -68,6 +69,8 @@ let screenNumber = 0;
 // Whether someone is signed in: the sections a person may open come with their profile.
 let signedIn = false;
 
+export const currentScreen = () => screenNumber;
+
 export function setRoute(hash) {
   screenNumber += 1;
   if (location.hash === hash) return;
@@ -101,6 +104,7 @@ function openRoute() {
       if (SAFE_ID.test(first)) return showScript(first);
       return showScripts("detections");
     }
+    if (area === "updates") return showUpdates();
     return showApps();
   } finally {
     replaceRoute = false;
@@ -362,6 +366,7 @@ export function drawNav(current) {
     tab("inventory", t("nav.inventory"), () => showInventory("software"), locked),
     tab("removals", t("nav.removals"), showRemovals, locked),
     tab("scripts", t("nav.scripts"), () => showScripts("detections"), !config.scripts),
+    tab("updates", t("nav.updates"), () => showUpdates(), !config.updates),
   );
 }
 
@@ -374,6 +379,7 @@ const LOCKED_ABOUT = {
   device_groups: "locked.about_device_groups",
   scripts: "locked.about_scripts",
   scripts_write: "locked.about_scripts_write",
+  updates: "locked.about_updates",
 };
 const LOCKED_TITLES = {
   group_picker: "groups.setup_show",
@@ -411,6 +417,7 @@ const LOCKED_TABS = {
   inventory: ["#/inventory/software", "nav.inventory"],
   removals: ["#/removals", "nav.removals"],
   scripts: ["#/scripts/detections", "nav.scripts"],
+  updates: ["#/updates", "nav.updates"],
 };
 
 export function showLocked(feature, tab) {
@@ -1549,7 +1556,7 @@ export function when(value) {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(document.documentElement.lang, { dateStyle: "short", timeStyle: "short" });
 }
 
-function table(headers, rows) {
+export function table(headers, rows) {
   // On a narrow screen each row is shown as a card: every cell then carries the name of its column.
   // The roles are spelled out because that layout removes what a screen reader knows of a table.
   for (const row of rows) {

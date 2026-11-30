@@ -877,10 +877,36 @@ input[type="number"], input[type="time"], input[type="date"] {
 td.sc-error { color: var(--danger); }
 .sc-sub { font-size: 12px; margin-top: 4px; }
 .sc-badges { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-/* Four sections, the theme, the language and sign-out: tighter before the header wraps. */
+/* Five sections, the theme, the language and sign-out: tighter before the header wraps. */
 @media (max-width: 1250px) {
   .topbar { gap: 8px; }
   .topbar .tabs { gap: 2px; }
   .topbar button.tab { padding: 4px 8px; }
   .brand { margin-right: 4px; }
 }
+/* Where the five sections no longer fit beside the controls (French labels are longer),
+   they take a row of their own instead of pushing one control alone onto a second line. */
+@media (max-width: 1440px) {
+  .topbar .tabs { order: 5; flex: 1 0 100%; }
+}
+
+/* ================================================================ updates
+   Winget updates waiting on the devices, per application. */
+:root[data-section="updates"] {
+  --accent: #0d7a6b;
+  --accent-hover: #0a6155;
+  --accent-soft: #e0f3f0;
+}
+:root[data-theme="dark"][data-section="updates"] {
+  --accent: #5fd3c2;
+  --accent-hover: #86e0d2;
+  --accent-soft: #11332e;
+  --accent-text: #04201c;
+}
+.up-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 32px; margin: 8px 0 16px; }
+.up-scope h3 { margin: 0 0 8px; font-size: 15px; }
+.up-collector { margin-bottom: 8px; overflow-wrap: anywhere; }
+.up-counts { margin: 4px 0 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
+.up-sub { font-size: 12px; margin-top: 4px; }
+.up-setup { border-top: 1px solid var(--line); padding-top: 16px; }
+td code.mono { overflow-wrap: anywhere; }

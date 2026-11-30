@@ -1,0 +1,2 @@
+[?25l   -    \    |       [?25hAucune mise à niveau disponible n’a été trouvée.
+Aucune version de package plus récente n’est disponible à partir des sources configurées.

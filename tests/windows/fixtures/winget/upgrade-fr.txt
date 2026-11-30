@@ -1,0 +1,11 @@
+[?25l   -    \    |    /   [96m██████████████████████████████[0m  2.50 MB / 2.50 MB                                        ]9;4;0;0\[?25hNom                    ID                  Version Disponible Source
+--------------------------------------------------------------------
+Notepad++ (64-bit x64) Notepad++.Notepad++ 8.6.9   8.7.1      winget
+Lecteur multimédia VLC VideoLAN.VLC        3.0.20  3.0.21     winget
+2 mises à niveau disponibles.
+
+Les packages suivants ont une mise à niveau disponible, mais nécessitent un ciblage explicite pour la mise à niveau :
+Nom     ID              Version  Disponible Source
+--------------------------------------------------
+Discord Discord.Discord 1.0.9163 1.0.9173   winget
+1 package(s) ont des numéros de version qui ne peuvent pas être déterminés. Utilisez --include-unknown pour voir tous les résultats.

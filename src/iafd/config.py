@@ -19,9 +19,14 @@ FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "device_groups": ("Group.ReadWrite.All", "Device.Read.All"),
     "scripts": ("DeviceManagementScripts.Read.All",),
     "scripts_write": ("DeviceManagementScripts.ReadWrite.All",),
+    "updates": (),  # nothing of its own: it reads what the scripts and the inventory hold
 }
-# Sections that only make sense with another one: they need its permissions too.
-FEATURE_NEEDS = {"device_groups": "device_inventory", "scripts_write": "scripts"}
+# Sections that only make sense with others: they need those sections' permissions too.
+FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
+    "device_groups": ("device_inventory",),
+    "scripts_write": ("scripts",),
+    "updates": ("scripts", "device_inventory"),
+}
 
 
 def is_granted(permission: str, held: Iterable[str]) -> bool:
@@ -34,11 +39,20 @@ def is_granted(permission: str, held: Iterable[str]) -> bool:
 
 
 def missing_permissions(feature: str, held: Iterable[str]) -> list[str]:
-    """What a section still lacks, the section it depends on included."""
+    """What a section still lacks, the sections it depends on included."""
     held = list(held)
-    parent = FEATURE_NEEDS.get(feature)
-    needed = [*FEATURE_PERMISSIONS.get(parent, ()), *FEATURE_PERMISSIONS[feature]]
+    needed = dict.fromkeys(_needed_permissions(feature))
     return [permission for permission in needed if not is_granted(permission, held)]
+
+
+def _needed_permissions(feature: str) -> list[str]:
+    """The permissions of the sections a section depends on, then its own."""
+    inherited = [
+        permission
+        for parent in FEATURE_NEEDS.get(feature, ())
+        for permission in _needed_permissions(parent)
+    ]
+    return [*inherited, *FEATURE_PERMISSIONS[feature]]
 
 
 def features(held: Iterable[str]) -> dict[str, dict]:

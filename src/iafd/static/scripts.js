@@ -67,7 +67,7 @@ function stateBadge(map, value) {
 }
 
 // A message at the top of a screen: a string (done), or { text, error } (to look at).
-function flashBox(flash) {
+export function flashBox(flash) {
   if (!flash) return null;
   if (typeof flash === "string") return h("div", { class: "notice ok", role: "status" }, flash);
   return h("div", { class: `notice ${flash.error ? "error" : "ok"}`, role: flash.error ? "alert" : "status" }, flash.text);

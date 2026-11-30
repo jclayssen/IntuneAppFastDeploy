@@ -1,0 +1,9 @@
+Name                     Id                 Version         Available
+--------------------------------------------------------------------------
+Mozilla Firefox (x64 fr) Mozilla.Firefox.fr 132.0.2         133.0
+VLC media player         VideoLAN.VLC       3.0.20          3.0.21
+Google Chrome            Google.Chrome      131.0.6778.86   131.0.6778.109
+Python 3.13.0 (64-bit)   Python.Python.3.13 3.13.0          3.13.1-rc.1
+Zoom Workplace           Zoom.Zoom          5.17.11 (34827) 6.3.0
+5 upgrades available.
+1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.

@@ -10,21 +10,19 @@ import csv
 import io
 import logging
 import re
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
-from . import healthscripts, inventory, scriptoutput, scripttemplates
+from . import healthscripts, inventory, scriptoutput, scripttemplates, sessioncache
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
 
 log = logging.getLogger("iafd.scripts")
 
-CACHE_TTL = 300
 KEPT_RESULTS = 5
 SUMMARY_WORKERS = 4
 MAX_QUERY = 100
@@ -113,11 +111,7 @@ def register(
 
     def cached(session: Session, key: str, refresh: bool, load: Callable[[Graph], list]) -> dict:
         """Results change a few times a day: keep them a few minutes per person."""
-        entry = session.data.get(key)
-        if refresh or entry is None or time.time() - entry["at"] > CACHE_TTL:
-            entry = {"at": time.time(), "items": with_graph(session, load)}
-            session.data[key] = entry
-        return entry
+        return sessioncache.cached(session, key, refresh, lambda: with_graph(session, load))
 
     def forget(session: Session, script_id: str | None = None) -> None:
         session.data.pop("scripts", None)

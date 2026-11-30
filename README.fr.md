@@ -19,6 +19,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Désinstaller des logiciels des postes](#désinstaller-des-logiciels-des-postes)
 - [Remplacer une version antérieure](#remplacer-une-version-antérieure)
 - [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation)
+- [Mises à jour winget en attente](#mises-à-jour-winget-en-attente)
 - [Sur un serveur, en HTTPS](#sur-un-serveur-en-https)
 - [Qui peut se connecter](#qui-peut-se-connecter)
 - [Sécuriser l'installation](#sécuriser-linstallation)
@@ -109,6 +110,7 @@ Ces écrans viennent de la démonstration intégrée, qui tourne face à un Intu
 - **Inventaire des postes** (facultatif, en lecture seule) : les logiciels trouvés sur vos postes Windows, par logiciel ou par poste, y compris ceux qui n'ont pas été installés par Intune.
 - **Supprimer une application** d'Intune, depuis sa page, une fois son nom tapé. Le logiciel reste sur les postes.
 - **Désinstallation de logiciels** (facultatif) : retirer un logiciel des postes en passant par Intune, y compris un logiciel qu'Intune n'a pas installé, avec le résultat par poste.
+- **Mises à jour winget en attente** (facultatif, en lecture seule) : les mises à jour que winget dit en attente sur les postes, par application, avec l'état de santé de la collecte.
 - **Remplacement d'anciennes versions** (facultatif) : publier une nouvelle version uniquement pour les postes qui en ont une plus ancienne, en retirant d'abord l'ancienne quand son installeur ne sait pas mettre à jour par-dessus.
 - **Interface en français et en anglais**, un fichier par langue.
 
@@ -150,11 +152,11 @@ Aucun secret client n'est nécessaire : l'inscription est un *client public* et 
 |---|---|---|---|
 | `DeviceManagementApps.ReadWrite.All` | **Obligatoire** | L'outil lui-même : liste des applications, publication, mises à jour, groupes pilotes et de production, désinstallations | Lit, crée, modifie, affecte et supprime les applications Win32 et envoie leur contenu. Une désinstallation est aussi une application Intune. |
 | `GroupMember.Read.All` | Facultative | Chercher les groupes par leur nom, pour choisir les cibles pilotes, de production ou d'une désinstallation | Lit le nom des groupes. Lecture seule. Sans elle, un groupe se choisit en collant son ID d'objet. |
-| `DeviceManagementManagedDevices.Read.All` | Facultative | [Inventaire des postes](#inventaire-des-postes), [désinstallations](#désinstaller-des-logiciels-des-postes), [remplacement d'une version antérieure](#remplacer-une-version-antérieure) | Lit les appareils gérés et les logiciels qu'Intune y a trouvés. Lecture seule. |
+| `DeviceManagementManagedDevices.Read.All` | Facultative | [Inventaire des postes](#inventaire-des-postes), [désinstallations](#désinstaller-des-logiciels-des-postes), [remplacement d'une version antérieure](#remplacer-une-version-antérieure), [mises à jour winget](#mises-à-jour-winget-en-attente) | Lit les appareils gérés et les logiciels qu'Intune y a trouvés. Lecture seule. |
 | `Group.ReadWrite.All` | Facultative, avec l'inventaire | [Postes choisis un par un](#choisir-les-postes-un-par-un) pour une désinstallation | Crée un groupe de sécurité par règle de désinstallation, y ajoute les postes cochés, le supprime à la fin de la règle. Elle permet de modifier **n'importe quel** groupe du tenant : ne l'accordez que si vous en avez besoin. Sans elle, une désinstallation vise des groupes existants. |
 | `Device.Read.All` | Facultative, avec `Group.ReadWrite.All` | Postes choisis un par un | Trouve l'objet Microsoft Entra d'un poste, qui est ce qu'un groupe contient. Lecture seule. |
-| `DeviceManagementScripts.Read.All` | Facultative | [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation) | Lit les scripts, ce que chaque poste a écrit et leurs affectations. Lecture seule. |
-| `DeviceManagementScripts.ReadWrite.All` | Facultative | Créer, modifier, affecter et supprimer des [scripts](#créer-un-script) | Crée, modifie, affecte et supprime des scripts de détection et de remédiation. Elle permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés. Couvre l'autorisation de lecture. |
+| `DeviceManagementScripts.Read.All` | Facultative | [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation), [mises à jour winget](#mises-à-jour-winget-en-attente) | Lit les scripts, ce que chaque poste a écrit et leurs affectations. Lecture seule. |
+| `DeviceManagementScripts.ReadWrite.All` | Facultative | Créer, modifier, affecter et supprimer des [scripts](#créer-un-script), [mettre la collecte des mises à jour en place](#mises-à-jour-winget-en-attente) | Crée, modifie, affecte et supprime des scripts de détection et de remédiation. Elle permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés. Couvre l'autorisation de lecture. |
 
 Pour ouvrir une section : ajoutez ses autorisations comme au point 7, cliquez de nouveau sur **Accorder un consentement d'administrateur** comme au point 8, puis déconnectez-vous de l'outil et reconnectez-vous. Pour la verrouiller de nouveau, retirez l'autorisation de l'inscription d'application et reconnectez-vous. Une autorisation du même nom finissant par `ReadWrite.All` est acceptée à la place d'une autorisation finissant par `Read.All`.
 
@@ -580,6 +582,51 @@ Sur la page d'un script : **Modifier** (sous **Script**) n'envoie que ce qui a c
 - Le nom des postes arrive avec les résultats quand Graph laisse l'outil les lire (cela peut demander `DeviceManagementManagedDevices.Read.All`, l'autorisation de l'[inventaire des postes](#inventaire-des-postes)) ; sinon l'identifiant de chaque poste est affiché.
 - Les remédiations demandent une licence Windows Entreprise E3/E5 (ou équivalente) côté Intune, comme dans le portail.
 - `DeviceManagementScripts.ReadWrite.All` permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés, comme `DeviceManagementApps.ReadWrite.All` le permet déjà avec une application. Ne l'accordez que si vous créez des scripts depuis l'outil.
+
+## Mises à jour winget en attente
+
+L'onglet **Mises à jour** liste, par application, les mises à jour que **winget** dit en attente sur les postes, et l'état de santé de cette collecte. Il montre seulement : rien n'est installé depuis cette page. Pousser une mise à jour vers les postes viendra dans une version ultérieure.
+
+<img src="docs/screenshots/fr/23-updates.png" alt="Onglet Mises à jour : le panneau de collecte avec les portées appareil et utilisateur connecté, puis les applications ayant une mise à jour en attente, avec leur Id winget, leur portée, la version disponible et le nombre d'appareils" width="780">
+
+### Comment ça marche
+
+Intune seul ne montre pas ce que winget voit sur un poste : ce sont donc les postes qui le rapportent. Deux scripts de détection (les *Remédiations* d'Intune, sans script de remédiation) s'exécutent une fois par jour :
+
+- un **pour l'appareil**, exécuté en SYSTEM : les paquets installés pour tous les utilisateurs (portée appareil) ;
+- un **pour l'utilisateur connecté**, exécuté sous son compte : les paquets installés dans le profil de l'utilisateur (portée utilisateur).
+
+Chacun lance `winget upgrade --source winget --scope <portée>` et écrit le résultat en **une seule ligne de JSON** ; l'outil la lit dans Intune (`deviceRunStates`), la regroupe par application (Id winget et portée) et l'affiche. Les scripts ne font que rapporter : ils ne trouvent aucun problème, n'installent rien et n'écrivent rien dans un journal du poste (ils impriment leur ligne, rien d'autre). Les deux apparaissent dans l'onglet **Scripts** comme n'importe quel script de détection, où l'on peut lire leurs sorties brutes.
+
+Si la collecte n'est pas en place, la page le dit et propose **Mettre la collecte en place** (demande `DeviceManagementScripts.ReadWrite.All`) : choisissez les appareils à interroger (groupes, tous les appareils ou tous les utilisateurs) et l'heure de l'exécution quotidienne ; l'outil crée le ou les scripts manquants et les affecte. Un script déjà présent n'est pas créé deux fois. Les postes rapportent après leur prochaine exécution.
+
+### Lire la page
+
+Le panneau **Collecte** montre, pour chaque portée, le ou les scripts de détection trouvés, s'ils sont affectés et la date du dernier rapport, puis le nombre d'appareils ayant répondu, ceux qui ont des mises à jour, ceux qui attendent une première exécution, ceux sans rapport récent (de plus de 3 jours), ceux qu'Intune liste sans aucune sortie (*Sans sortie*, par exemple un poste où le script ne s'applique pas) et les erreurs données par winget (absent, trop ancien, en échec, trop lent, réponse incomprise), chacune suivie du code que la plupart des appareils ont donné quand il y en a un (un code de sortie de winget ou une erreur Windows, en `0x…`). Il signale aussi :
+
+- **Non affecté** : le script existe mais ne s'exécute nulle part ; **Affectation inconnue** quand Intune n'a pas laissé l'outil lire ses affectations ;
+- **Mal configuré** : le compte sous lequel le script s'exécute ne correspond pas à ses réglages (un script *appareil* exécuté en utilisateur, ou l'inverse). L'outil l'ignore, car il ne peut pas se fier à la portée qu'il rapporte. Supprimez-le dans l'onglet **Scripts**, puis utilisez **Mettre la collecte en place** ici ;
+- **Script périmé** : une version du script plus ancienne que celle de l'outil ; ses rapports sont toujours lus. Pour avoir la dernière, supprimez-le dans l'onglet **Scripts**, puis utilisez **Mettre la collecte en place** ici ;
+- les appareils à **liste tronquée**, les **rapports illisibles** et les **entrées ignorées** (voir plus bas).
+
+En dessous, une ligne par application et par portée : nom, Id winget, portée, la version la plus haute disponible (avec les versions installées et le nombre d'appareils pour chacune), le nombre d'appareils. **Appareils** ouvre les appareils qui rapportent cette mise à jour, avec leur utilisateur, la version installée et l'heure de leur rapport. Dans la portée utilisateur, l'utilisateur est le nom que le poste a lui-même rapporté (la colonne indique *Utilisateur (selon le poste)*) : il est affiché, jamais pris pour acquis ; un rapport de plus de 3 jours est marqué *rapport ancien*. La recherche porte sur les noms et les Id ; **Recharger** relit Intune (les réponses sont gardées quelques minutes).
+
+<img src="docs/screenshots/fr/24-updates-devices.png" alt="Une application de l'onglet Mises à jour ouverte : les appareils qui rapportent la mise à jour, avec utilisateur, version installée et heure du rapport" width="780">
+
+### Ce qu'il vous faut
+
+- **Licence pour les remédiations.** Les scripts de détection planifiés demandent des licences Windows Enterprise ou Éducation E3/E5 (ou équivalent), côté Intune et pour les appareils, comme dans le portail.
+- **Le Programme d'installation d'application avec winget sur les postes**, en version **1.4.3132 ou plus récente** (la première avec `--disable-interactivity`). Les versions plus anciennes sont signalées par *winget est trop ancien*. En SYSTEM, winget n'est pris que dans `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, jamais dans le `PATH`, et il est lancé dans son propre dossier avec un `PATH` qui ne contient que le framework VCLibs dont il a besoin (`Microsoft.VCLibs.140.00.UWPDesktop_*`, pris au même endroit), son propre dossier, `System32` et `Windows` : aucune DLL ne peut venir d'un dossier où un utilisateur peut écrire. La portée utilisateur emploie le winget du Programme d'installation d'application de l'utilisateur.
+- **Autorisations** : la section demande `DeviceManagementScripts.Read.All` et `DeviceManagementManagedDevices.Read.All` (voir [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation) et [Inventaire des postes](#inventaire-des-postes)) ; mettre la collecte en place demande `DeviceManagementScripts.ReadWrite.All`. Sans les autorisations de lecture, l'onglet est **Verrouillé** et indique ce qu'il faut accorder ; avec elles seules, il s'ouvre sans le bouton de mise en place.
+
+### À savoir
+
+- **Dernière version seulement**, depuis la source `winget` : les paquets du Microsoft Store (`msstore`) ne sont pas listés, ni les versions autres que la dernière.
+- **Un jour de retard.** Les postes rapportent une fois par jour, et un poste répond à sa prochaine synchronisation : ce que vous voyez peut dater d'un à deux jours.
+- **Environ 2000 caractères par appareil.** Intune garde environ 2048 caractères de la sortie d'un script : la ligne est donc limitée à 2000, en ASCII. Les noms sont retirés d'abord, puis des entrées à partir de la fin de la liste (triée par Id). La page signale une liste coupée (*Appareils à liste tronquée*). Une exécution peut appeler winget jusqu'à trois fois (la version, la liste, et un export quand une Id est coupée par le tableau de winget), chacune limitée à 300 secondes.
+- **Ce que le tableau de winget laisse passer.** Le tableau est lu quelle que soit la langue d'affichage du poste. Une ligne dont la version installée contient des espaces est lue par position de colonne, mais sur les lignes contenant un caractère au-delà du latin de base et des lettres européennes courantes (à partir de U+1100 : chinois, japonais et coréen, mais aussi apostrophes typographiques, tirets ou ™) elle ne peut qu'être ignorée, et elle est comptée dans *Entrées ignorées*. Des paquets que winget ne liste que comme *demandant un ciblage explicite* peuvent apparaître quand ce sont les seuls sur le poste.
+- **La portée utilisateur reflète le dernier utilisateur qui a exécuté le script sur ce poste**, pas tous ceux qui y ont un profil. Il s'exécute dans le contexte de l'utilisateur connecté.
+- Tout ce que les postes écrivent est affiché comme du texte ; le serveur valide chaque Id winget et chaque version, et prend la portée dans le compte sous lequel le script s'exécute, jamais dans sa sortie.
 
 ## Sur un serveur, en HTTPS
 

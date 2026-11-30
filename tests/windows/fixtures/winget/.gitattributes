@@ -1,0 +1,3 @@
+# Keep the bytes of these fixtures as they are: CRLF and LF, the CR of the spinner
+# lines, the UTF-8 text and the escape codes are what the tests read.
+* -text
