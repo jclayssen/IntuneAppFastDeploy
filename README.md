@@ -405,6 +405,22 @@ The **Removals** section lists the rules. A rule shows the result on each device
 
 A device only acts when it next checks in with Intune, and the inventory is refreshed about once a day: allow that long before concluding.
 
+#### One-off rules end themselves
+
+A rule created with **Duration: One-off** ("One-off: closed automatically once the software is gone from the devices it targets") ends itself. A permanent rule never does.
+
+- **When**: at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background with that administrator's delegated rights, and needs the device inventory permission. Nothing happens while nobody signs in. Intune's audit log names that administrator as the one who deleted the application.
+- **A rule ends only when all of this is true**: it is at least 24 hours old; Intune lists at least one device for its application and every listed device is removed or not applicable (none pending, failed or unknown); and the inventory shows the software on none of those listed devices.
+- **The risk**: a targeted device that never checked in may not be listed by Intune, so it is not waited for. If a device matters, end the rule by hand once it has acted.
+- **It is not ended** when the status report or the inventory cannot be read, or when the inventory is incomplete (the device-by-device fallback stopped at 200 devices). If Intune answers that the status report does not exist, the tool checks whether the application still exists before treating it as gone.
+- **If a deletion is refused (403)** before the application is deleted, that day's check does not count and the next sign-in tries again. A rule with a device group is only ended by an administrator allowed to delete groups.
+
+Ending does what **End the rule** does. Once the application is deleted the rule is ended; a device group that cannot be deleted is noted in the history ("delete it by hand").
+
+#### History of ended rules
+
+**Ended rules**, in the Removals section, lists ended rules, newest first (at most 200): the software, the date (**Ended on**) and **How**: *Automatically: the software is gone from the devices it targeted (check at the sign-in of X)* or *By X*. It adds *its Intune application was already gone* or *its device group Y is left in Entra ID: delete it by hand* when they apply. **End the rule** by hand also writes a line. The container log gets one INFO line per automatic end.
+
 On a device, the script writes `IAFD-Remove-<program>.log` in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), which the portal's *Collect diagnostics* action retrieves.
 
 ### Picking devices one by one

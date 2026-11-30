@@ -407,6 +407,22 @@ La section **Désinstallations** liste les règles. Une règle affiche le résul
 
 Un poste n'agit qu'à son prochain contact avec Intune, et l'inventaire est actualisé environ une fois par jour : laissez ce délai avant de conclure.
 
+#### Les règles ponctuelles se terminent seules
+
+Une règle créée avec **Durée : Ponctuelle** (« Ponctuelle : clôturée automatiquement quand le logiciel a disparu des postes visés ») se termine seule. Une règle permanente ne se termine jamais seule.
+
+- **Quand** : à la première connexion d'un administrateur après le démarrage du conteneur, puis à la première connexion une fois 24 heures écoulées depuis la dernière vérification terminée. La vérification s'exécute en arrière-plan avec les droits délégués de cet administrateur, et demande l'autorisation de l'inventaire des postes. Rien ne se passe tant que personne ne se connecte. Le journal d'audit d'Intune désigne cet administrateur comme celui qui a supprimé l'application.
+- **Une règle ne se termine que si tout ceci est vrai** : elle a au moins 24 heures ; Intune liste au moins un poste pour son application et chaque poste listé est retiré ou sans objet (aucun en attente, en échec ou inconnu) ; et l'inventaire ne montre le logiciel sur aucun de ces postes listés.
+- **Le risque** : un poste visé qui ne s'est jamais connecté peut ne pas être listé par Intune, et n'est donc pas attendu. Si un poste compte, terminez la règle à la main une fois qu'il a agi.
+- **Elle n'est pas terminée** quand le rapport d'état ou l'inventaire ne peut pas être lu, ou quand l'inventaire est incomplet (la lecture poste par poste s'est arrêtée à 200 postes). Si Intune répond que le rapport d'état n'existe pas, l'outil vérifie si l'application existe encore avant de la tenir pour disparue.
+- **Si une suppression est refusée (403)** avant que l'application soit supprimée, la vérification du jour ne compte pas et la connexion suivante réessaie. Une règle avec un groupe de postes n'est terminée que par un administrateur autorisé à supprimer des groupes.
+
+La fin fait ce que fait **Terminer la règle**. Une fois l'application supprimée, la règle est terminée ; un groupe de postes qui ne peut pas être supprimé est noté dans l'historique (« supprimez-le à la main »).
+
+#### Historique des règles terminées
+
+**Règles terminées**, dans la section Désinstallations, liste les règles terminées, la plus récente d'abord (200 au plus) : le logiciel, la date (**Terminée le**) et **Comment** : *Automatiquement : le logiciel a disparu des postes visés (vérification à la connexion de X)* ou *Par X*. Elle ajoute *son application Intune avait déjà disparu* ou *son groupe de postes Y reste dans Entra ID : supprimez-le à la main* quand cela s'applique. **Terminer la règle** à la main écrit aussi une ligne. Le journal du conteneur reçoit une ligne INFO par fin automatique.
+
 Sur un poste, le script écrit `IAFD-Remove-<logiciel>.log` dans le dossier des journaux de l'extension de gestion Intune (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), que l'action *Collecter les diagnostics* du portail récupère.
 
 ### Choisir les postes un par un
