@@ -265,6 +265,7 @@
   "error.not_win32": "This is not a Win32 application",
   "error.job_not_found": "This task no longer exists, start again",
   "error.job_busy": "A task is still running",
+  "error.not_a_candidate": "This application cannot be chosen here",
   "error.job_not_ready": "The file is not ready yet",
   "error.bad_mode": "Unknown update method",
   "error.name_required": "The name is required",

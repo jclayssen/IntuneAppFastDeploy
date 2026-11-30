@@ -1,8 +1,13 @@
+import threading
+import time
+
 import pytest
+from fastapi.testclient import TestClient
 
 from iafd import appmodel, sameapp
 from iafd.graph import Graph
 
+from .demo import build
 from .fake_intune import BASE, FakeIntune
 
 UPGRADE = "{23170F69-40C1-2702-0000-000004000000}"
@@ -168,3 +173,137 @@ def test_a_failing_list_gives_nothing(intune, graph, caplog):
     found = sameapp.find(graph, analysis())
     assert found == {"candidates": [], "already": [], "chosen": None}
     assert "iafd.sameapp" in caplog.text
+
+
+@pytest.fixture
+def client():
+    with TestClient(build()) as test_client:
+        test_client.headers["X-IAFD"] = "1"
+        yield test_client
+
+
+def wait(client, job_id, states):
+    for _ in range(200):
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["state"] in states:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job stuck in {job['state']}")
+
+
+def upload(client, sample, **data):
+    response = client.post(
+        "/api/analyze/upload",
+        files={"file": ("7z2408-x64.msi", sample("7z.msi").read_bytes())},
+        data=data,
+    )
+    assert response.status_code == 200, response.text
+    job = wait(client, response.json()["id"], {"ready", "error"})
+    assert job["state"] == "ready", job
+    return job
+
+
+def app_id_named(client, name):
+    return next(a["id"] for a in client.get("/api/apps").json()["apps"] if a["name"] == name)
+
+
+def test_a_new_version_supersedes_the_app_already_in_intune(client, sample):
+    chosen = app_id_named(client, "7-Zip 23.01 (x64 edition)")
+    job = upload(client, sample)
+    result = job["result"]
+    assert result["match"]["chosen"] == chosen
+    assert result["existing"]["version"] == "23.01.00.0"
+    assert result["form"]["display_name"] == "7-Zip 24.08 (x64 edition)"
+
+    form = {**result["form"], "mode": "supersede", "rollout": "none"}
+    started = client.post(f"/api/jobs/{job['id']}/publish", json=form)
+    assert started.status_code == 200, started.text
+    done = wait(client, job["id"], {"done", "ready"})
+    assert done["state"] == "done", done
+    detail = client.get(f"/api/apps/{done['result']['outcome']['app_id']}").json()
+    assert detail["older"][0]["id"] == chosen
+
+
+def test_publishing_as_a_separate_app_leaves_the_current_one_alone(client, sample):
+    chosen = app_id_named(client, "7-Zip 23.01 (x64 edition)")
+    job = upload(client, sample)
+    response = client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": None})
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["existing"] is None and result["older"] == []
+    assert result["match"]["chosen"] is None
+    assert result["match"]["candidates"]
+
+    form = {**result["form"], "mode": "new", "rollout": "none"}
+    assert client.post(f"/api/jobs/{job['id']}/publish", json=form).status_code == 200
+    done = wait(client, job["id"], {"done", "ready"})
+    assert done["state"] == "done", done
+    detail = client.get(f"/api/apps/{done['result']['outcome']['app_id']}").json()
+    assert detail["older"] == []
+    assert client.get(f"/api/apps/{chosen}").json()["newer"] == []
+
+
+def test_the_choice_can_go_back_to_a_found_app(client, sample):
+    chosen = app_id_named(client, "7-Zip 23.01 (x64 edition)")
+    job = upload(client, sample)
+    client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": None})
+    response = client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": chosen})
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["match"]["chosen"] == chosen
+    assert result["existing"]["id"] == chosen
+
+
+def test_only_a_found_app_can_be_chosen(client, sample):
+    notepad = app_id_named(client, "Notepad++")
+    job = upload(client, sample)
+    refused = client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": notepad})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "error.not_a_candidate"
+    assert client.get(f"/api/jobs/{job['id']}").json()["state"] == "ready"
+
+    started = upload(client, sample, app_id=notepad)
+    refused = client.post(f"/api/jobs/{started['id']}/existing", json={"app_id": notepad})
+    assert refused.status_code == 400
+    assert refused.json()["error"]["code"] == "error.not_a_candidate"
+
+
+def test_the_choice_cannot_change_while_publishing(client, sample, monkeypatch):
+    from iafd import publish
+
+    release = threading.Event()
+    reached = threading.Event()
+
+    def blocked(*args, **kwargs):
+        reached.set()
+        release.wait(10)
+        return {"app_id": "x"}
+
+    monkeypatch.setattr(publish, "publish_supersede", blocked)
+    job = upload(client, sample)
+    form = {**job["result"]["form"], "mode": "supersede", "rollout": "none"}
+    assert client.post(f"/api/jobs/{job['id']}/publish", json=form).status_code == 200
+    try:
+        assert reached.wait(10)
+        refused = client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": None})
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "error.job_not_ready"
+    finally:
+        release.set()
+    wait(client, job["id"], {"done", "ready"})
+
+
+def test_an_installer_older_than_intune_only_warns(client, sample):
+    newer = app_id_named(client, "7-Zip 23.01 (x64 edition)")
+    client.app.state.intune.apps[newer]["displayVersion"] = "25.00.00.0"
+    result = upload(client, sample)["result"]
+    assert result["match"]["chosen"] is None
+    assert [a["id"] for a in result["match"]["already"]] == [newer]
+    assert result["existing"] is None
+
+
+def test_a_failing_lookup_does_not_block_a_new_app(client, sample):
+    client.app.state.intune.refuse_app_list = True
+    result = upload(client, sample)["result"]
+    assert result["match"]["candidates"] == []
+    assert result["existing"] is None

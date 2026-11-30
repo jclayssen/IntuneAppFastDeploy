@@ -23,6 +23,7 @@ from . import (
     publish,
     removal,
     removalsync,
+    sameapp,
     scriptsweb,
 )
 from .accesslog import log_config
@@ -852,6 +853,23 @@ def create_app(
 
     # ------------------------------------------------------------------ jobs
 
+    def load_review(graph: Graph, job: Job, app_id: str | None) -> dict:
+        """What the review screen shows for the app a new installer would update, if any."""
+        existing = None
+        older: list[dict] = []
+        if app_id:
+            existing = graph.get_app(app_id)
+            older = [
+                publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
+            ]
+        job.data["existing"] = existing
+        return {
+            "form": appmodel.propose_form(job.data["analysis"], existing),
+            "existing": appmodel.summarize(existing) if existing else None,
+            "older": older,
+            "rollout": store.get(app_id or ""),
+        }
+
     def start_analysis(
         session: Session,
         app_id: str,
@@ -873,27 +891,24 @@ def create_app(
             job.set_step("step.analyze")
             analysis = analyze(result).to_dict()
             job.data.update(path=result.path, analysis=analysis, app_id=app_id or None)
-            existing = None
-            older: list[dict] = []
-            rollout = store.get(app_id) if app_id else store.get("")
-            if app_id:
-                graph = make_graph(session)
-                try:
-                    existing = graph.get_app(app_id)
-                    older = [
-                        publish._old(item)
-                        for item in appmodel.older_versions(graph.relationships(app_id))
-                    ]
-                finally:
-                    graph.close()
-                job.data["existing"] = existing
-            job.result = {
-                "analysis": analysis,
-                "form": appmodel.propose_form(analysis, existing),
-                "existing": appmodel.summarize(existing) if existing else None,
-                "older": older,
-                "rollout": rollout,
-            }
+            graph = make_graph(session)
+            try:
+                if app_id:
+                    review = load_review(graph, job, app_id)
+                    match = None
+                else:
+                    match = sameapp.find(graph, analysis)
+                    try:
+                        review = load_review(graph, job, match["chosen"])
+                    except GraphError:
+                        match = {**match, "chosen": None}
+                        review = load_review(graph, job, None)
+            finally:
+                graph.close()
+            job.data["match"] = match
+            job.result = {"analysis": analysis, **review}
+            if match is not None:
+                job.result["match"] = match
 
         jobs.run(job, work, final_state="ready", busy_state="running")
         return job
@@ -1017,6 +1032,31 @@ def create_app(
             },
         )
         return FileResponse(out, filename=name, media_type="application/octet-stream")
+
+    @app.post("/api/jobs/{job_id}/existing")
+    def job_existing(request: Request, job_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Switch a review between "update this app" and "a separate app"."""
+        session, job = job_for(request, job_id)
+        app_id = body.get("app_id") or None
+        if app_id is not None and not isinstance(app_id, str):
+            raise HTTPException(400, {"code": "error.not_a_candidate", "detail": ""})
+        match = job.data.get("match")
+        found = {item["id"] for item in match["candidates"]} if match else set()
+        if not match or (app_id is not None and app_id not in found):
+            raise HTTPException(400, {"code": "error.not_a_candidate", "detail": ""})
+        if not jobs.claim(job, "ready", "running"):
+            raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
+        try:
+            graph = make_graph(session)
+            try:
+                review = load_review(graph, job, app_id)
+            finally:
+                graph.close()
+            job.data["match"] = {**match, "chosen": app_id}
+            job.result = {**job.result, **review, "match": job.data["match"]}
+        finally:
+            job.state = "ready"
+        return job.public()
 
     @app.post("/api/jobs/{job_id}/publish")
     def job_publish(request: Request, job_id: str, form: dict = Body(...)) -> dict:  # noqa: B008
