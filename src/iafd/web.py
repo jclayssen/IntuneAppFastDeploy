@@ -907,9 +907,10 @@ def create_app(
             finally:
                 graph.close()
             job.data["match"] = match
-            job.result = {"analysis": analysis, **review}
+            result = {"analysis": analysis, **review}
             if match is not None:
-                job.result["match"] = match
+                result["match"] = match
+            job.result = result
 
         jobs.run(job, work, final_state="ready", busy_state="running")
         return job
@@ -1055,6 +1056,7 @@ def create_app(
                 graph.close()
             job.data["match"] = {**match, "chosen": app_id}
             job.result = {**job.result, **review, "match": job.data["match"]}
+            job.error = None
         finally:
             job.state = "ready"
         return job.public()

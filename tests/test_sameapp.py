@@ -63,6 +63,25 @@ def test_compare_versions(a, b, result):
     assert sameapp.compare_versions(a, b) == result
 
 
+def test_an_installer_for_another_architecture_is_not_the_same_software():
+    installer = {**analysis(), "architecture": "x64"}
+    assert not sameapp.same_software({**app(), "applicableArchitectures": "x86"}, installer)
+    assert sameapp.same_software({**app(), "applicableArchitectures": "x86,x64"}, installer)
+    assert sameapp.same_software({**app(), "applicableArchitectures": ""}, installer)
+    assert sameapp.same_software(app(), installer)
+
+
+def test_the_architecture_also_guards_a_matching_upgrade_code():
+    installer = {**analysis(upgrade_code=UPGRADE), "architecture": "x64"}
+    other = {**app(upgrade_code=UPGRADE_APP), "applicableArchitectures": "arm64"}
+    assert not sameapp.same_software(other, installer)
+
+
+def test_an_installer_for_any_architecture_follows_the_name_rule():
+    installer = {**analysis(), "architecture": "any"}
+    assert sameapp.same_software({**app(), "applicableArchitectures": "x86"}, installer)
+
+
 def test_same_upgrade_code_matches_whatever_the_name():
     assert sameapp.same_software(
         app(name="Other", upgrade_code=UPGRADE_APP), analysis(upgrade_code=UPGRADE)
@@ -157,6 +176,38 @@ def test_find_does_not_preselect_an_uncomparable_version(intune, graph):
     assert found["chosen"] is None
 
 
+def test_find_does_not_preselect_when_a_newer_app_is_also_there(intune, graph):
+    add_zip(intune, "25.00")
+    older = add_zip(intune, "23.01")
+    found = sameapp.find(graph, analysis())
+    assert [c["id"] for c in found["candidates"]] == [older["id"]]
+    assert len(found["already"]) == 1
+    assert found["chosen"] is None
+
+
+def test_find_keeps_the_newest_matches_when_capping(intune, graph):
+    for i in range(sameapp.MAX_MATCHES + 2):
+        add_zip(intune, f"1.{i}")
+    head = add_zip(intune, "23.01")
+    # The head supersedes every other app and is listed last by Graph.
+    intune.relationships[head["id"]] = [
+        {"@odata.type": appmodel.SUPERSEDENCE, "targetId": a["id"], "supersedenceType": "update"}
+        for a in intune.apps.values()
+        if a["id"] != head["id"]
+    ]
+    found = sameapp.find(graph, analysis())
+    assert [c["id"] for c in found["candidates"]] == [head["id"]]
+
+
+def test_find_drops_an_app_whose_id_cannot_go_in_a_url(intune, graph):
+    good = add_zip(intune, "23.01")
+    for bad in ("..", "a/b"):
+        intune.apps[bad] = {**good, "id": bad, "displayVersion": "22.01"}
+        intune.relationships[bad] = []
+    found = sameapp.find(graph, analysis())
+    assert [c["id"] for c in found["candidates"]] == [good["id"]]
+
+
 def test_find_ignores_other_software(intune, graph):
     intune.add_app(displayName="Notepad++", displayVersion="8.0", publisher="Don Ho")
     assert sameapp.find(graph, analysis()) == {"candidates": [], "already": [], "chosen": None}
@@ -242,6 +293,26 @@ def test_publishing_as_a_separate_app_leaves_the_current_one_alone(client, sampl
     detail = client.get(f"/api/apps/{done['result']['outcome']['app_id']}").json()
     assert detail["older"] == []
     assert client.get(f"/api/apps/{chosen}").json()["newer"] == []
+
+
+def test_a_successful_switch_clears_an_earlier_publish_error(client, sample, monkeypatch):
+    from iafd import publish
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(publish, "publish_supersede", failing)
+    chosen = app_id_named(client, "7-Zip 23.01 (x64 edition)")
+    job = upload(client, sample)
+    form = {**job["result"]["form"], "mode": "supersede", "rollout": "none"}
+    assert client.post(f"/api/jobs/{job['id']}/publish", json=form).status_code == 200
+    failed = wait(client, job["id"], {"ready", "error", "done"})
+    assert failed["state"] == "ready" and failed["error"]
+
+    response = client.post(f"/api/jobs/{job['id']}/existing", json={"app_id": None})
+    assert response.status_code == 200, response.text
+    assert response.json()["error"] is None
+    assert chosen
 
 
 def test_the_choice_can_go_back_to_a_found_app(client, sample):

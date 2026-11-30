@@ -1,18 +1,19 @@
 """Decide whether an Intune app is the same software as an analysed installer.
 
-Pure functions: no Graph call, no state. The name comparison ignores dotted version numbers, so
-"7-Zip 23.01 (x64 edition)" and "7-Zip 24.08 (x64 edition)" are the same software.
+The comparison helpers are pure functions; only ``find`` reads Graph. The name comparison
+ignores dotted version numbers, so "7-Zip 23.01 (x64 edition)" and "7-Zip 24.08 (x64 edition)"
+are the same software.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from functools import cmp_to_key
 
 import httpx
 
-from . import appmodel
-from .appmodel import default_name
+from . import appmodel, inventory
 from .graph import Graph, GraphError
 
 log = logging.getLogger("iafd.sameapp")
@@ -50,14 +51,23 @@ def _upgrade_code(value: str | None) -> str:
     return (value or "").strip().strip("{}").casefold()
 
 
+def _architecture_differs(app: dict, analysis: dict) -> bool:
+    wanted = (analysis.get("architecture") or "").strip().casefold()
+    declared = {p.strip().casefold() for p in (app.get("applicableArchitectures") or "").split(",")}
+    declared.discard("")
+    return wanted in ("x64", "x86", "arm64") and bool(declared) and wanted not in declared
+
+
 def same_software(app: dict, analysis: dict) -> bool:
     """True when the Intune app and the analysed installer are the same software."""
+    if _architecture_differs(app, analysis):
+        return False
     app_code = _upgrade_code((app.get("msiInformation") or {}).get("upgradeCode"))
     new_code = _upgrade_code((analysis.get("msi") or {}).get("upgrade_code"))
     if app_code and new_code:
         return app_code == new_code
     key = software_key(app.get("displayName") or "")
-    if not key or key != software_key(default_name(analysis)):
+    if not key or key != software_key(appmodel.default_name(analysis)):
         return False
     app_publisher = (app.get("publisher") or "").strip().casefold()
     new_publisher = (analysis.get("publisher") or "").strip().casefold()
@@ -71,6 +81,26 @@ def _is_superseded(relationships: list[dict]) -> bool:
     )
 
 
+def _newest_first(apps: list[dict]) -> list[dict]:
+    """Newest version first; versions that cannot be compared go last."""
+
+    def compare(a: dict, b: dict) -> int:
+        order = compare_versions(appmodel.app_version(b), appmodel.app_version(a))
+        return order or 0
+
+    comparable = [a for a in apps if _numeric_parts(appmodel.app_version(a)) is not None]
+    others = [a for a in apps if _numeric_parts(appmodel.app_version(a)) is None]
+    return sorted(comparable, key=cmp_to_key(compare)) + others
+
+
+def _usable_id(app: dict) -> bool:
+    try:
+        inventory.safe_id(app.get("id") or "")
+    except ValueError:
+        return False
+    return True
+
+
 def find(graph: Graph, analysis: dict) -> dict:
     """Intune apps of the same software, newest of each supersedence chain.
 
@@ -79,7 +109,8 @@ def find(graph: Graph, analysis: dict) -> dict:
     """
     empty: dict = {"candidates": [], "already": [], "chosen": None}
     try:
-        matches = [a for a in graph.win32_apps() if same_software(a, analysis)][:MAX_MATCHES]
+        same = [a for a in graph.win32_apps() if same_software(a, analysis) and _usable_id(a)]
+        matches = _newest_first(same)[:MAX_MATCHES]
         heads = [a for a in matches if not _is_superseded(graph.relationships(a["id"]))]
     except (GraphError, httpx.HTTPError) as exc:
         log.warning("Could not look for the same software in Intune: %s", exc)
@@ -92,5 +123,6 @@ def find(graph: Graph, analysis: dict) -> dict:
             surely_older.append(order is not None)
         else:
             already.append(appmodel.summarize(app))
-    chosen = candidates[0]["id"] if len(candidates) == 1 and surely_older[0] else None
+    only_one = len(candidates) == 1 and surely_older[0] and not already
+    chosen = candidates[0]["id"] if only_one else None
     return {"candidates": candidates, "already": already, "chosen": chosen}

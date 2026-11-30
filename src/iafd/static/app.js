@@ -1347,6 +1347,8 @@ function showReview(job, appId) {
   const advanced = advancedEditor(form.advanced, isUpdate);
   const message = h("div", {});
   const hasPilot = rollout.pilot.targets.length > 0;
+  // The tool switched to this update screen by itself: start on the safe side.
+  const bySearch = !appId && !!existing;
   let extra = {};
   let options;
 
@@ -1355,10 +1357,10 @@ function showReview(job, appId) {
     const supersedence = select([["update", t("mode.type_update")], ["replace", t("mode.type_replace")]], "update");
     const target = select(
       [["pilot", t("rollout.to_pilot")], ["prod", t("rollout.to_prod")], ["none", t("rollout.to_none")]],
-      hasPilot ? "pilot" : "prod",
+      hasPilot ? "pilot" : bySearch ? "none" : "prod",
     );
     if (!hasPilot) target.querySelector('option[value="pilot"]').disabled = true;
-    const cleanup = h("input", { type: "checkbox", checked: true });
+    const cleanup = h("input", { type: "checkbox", checked: !bySearch });
     const notifications = notifySelect(rollout.notifications);
     const runAs = select([["system", t("run_as.system")], ["user", t("run_as.user")]], form.run_as);
     const superseding = h(
