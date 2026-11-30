@@ -1725,6 +1725,18 @@ async function followTask(jobId, title, onDone, onBack) {
   }
 }
 
+// How long a rule lasts. Unknown: read back from Intune, published before the tool wrote it there.
+function durationLabel(rule, long) {
+  const key = rule.permanent === true ? "permanent" : rule.permanent === false ? "once" : "unknown";
+  return t(`removal.${key}${long ? "_long" : ""}`);
+}
+
+// When and by whom; a rule read back from Intune only knows when its application was created.
+function createdLabel(rule) {
+  const by = rule.created_by || (rule.recovered_at ? t("removal.recovered", { date: when(rule.recovered_at) }) : "");
+  return by ? `${when(rule.created_at)} — ${by}` : when(rule.created_at);
+}
+
 function describeVersions(rule) {
   if (rule.mode === "list") return t("removal.versions_list_value", { versions: rule.values.join(", ") });
   if (rule.mode === "below") return t("removal.versions_below_value", { version: rule.value });
@@ -1757,14 +1769,17 @@ async function showRemovals() {
   drawNav("removals");
   const body = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
   show(h("div", { class: "head" }, h("h1", {}, t("removal.title"))), h("p", { class: "muted" }, t("removal.intro")), body);
-  let rules;
-  let ended;
+  let listed;
   try {
-    ({ rules, ended } = await api("GET", "/api/removals"));
+    listed = await api("GET", "/api/removals");
   } catch (error) {
     body.replaceChildren(errorBox(error));
     return;
   }
+  const { rules, ended, unreadable, recovery_error: recoveryError } = listed;
+  // What Intune holds but this instance could not read back.
+  if (recoveryError) body.before(h("div", { class: "notice error" }, t("removal.recovery_error")));
+  if (unreadable && unreadable.length) body.before(h("div", { class: "notice" }, t("removal.unreadable"), " ", unreadable.join(", ")));
   const history = endedPanel(ended || []);
   if (!rules.length) {
     body.replaceChildren(h("p", { class: "empty muted" }, t("removal.none")), h("div", { class: "row end" }, button(t("removal.open_inventory"), () => showInventory("software"))));
@@ -1781,7 +1796,7 @@ async function showRemovals() {
           {},
           h("td", {}, button(rule.config.names.join(", "), () => showRemoval(rule.id), "linkish")),
           h("td", {}, t(`removal.kind_${rule.config.kind}`)),
-          h("td", {}, t(rule.permanent ? "removal.permanent" : "removal.once")),
+          h("td", {}, durationLabel(rule, false)),
           h("td", {}, rule.targets.length ? rule.targets.map(targetLabel).join(", ") : t("removal.no_target")),
           h("td", {}, when(rule.created_at)),
         ),
@@ -2159,6 +2174,7 @@ async function showRemoval(ruleId) {
       button(t("removal.edit"), () => showRemovalForm({ names: rule.config.names, known: [] }, rule), "ghost"),
       button(t("removal.finish"), finish, "danger"),
     ),
+    rule.incomplete ? h("div", { class: "notice" }, t("removal.incomplete")) : null,
     message,
     h(
       "div",
@@ -2169,8 +2185,8 @@ async function showRemoval(ruleId) {
         h("dt", {}, t("removal.versions")), h("dd", {}, describeVersions(rule.config.versions)),
         h("dt", {}, t("removal.kind")), h("dd", {}, t(`removal.kind_${rule.config.kind}`)),
         h("dt", {}, t("removal.command_short")), h("dd", { class: rule.config.command ? "mono" : "" }, rule.config.command || t("removal.command_auto")),
-        h("dt", {}, t("removal.duration")), h("dd", {}, t(rule.permanent ? "removal.permanent_long" : "removal.once_long")),
-        h("dt", {}, t("removal.created")), h("dd", {}, `${when(rule.created_at)} — ${rule.created_by}`),
+        h("dt", {}, t("removal.duration")), h("dd", {}, durationLabel(rule, true)),
+        h("dt", {}, t("removal.created")), h("dd", {}, createdLabel(rule)),
         h("dt", {}, t("removal.remaining")), h("dd", {}, t("removal.remaining_value", { count: detail.remaining })),
       ),
     ),

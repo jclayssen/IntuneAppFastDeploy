@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import publish, removal
+from . import publish, removal, removalsync
 from .auth import AuthError, Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
@@ -143,6 +143,18 @@ class RemovalSweeper:
         now = self.clock()
         graph = self.make_graph(session)
         try:
+            # Rules made by another instance are judged too, once read back (a day later:
+            # a rule read back counts as changed now).
+            try:
+                removalsync.recover(graph, self.removals, can_groups)
+            except GraphError as exc:
+                log.warning(
+                    "removal rules not read back from Intune (%s); the next sign-in tries again",
+                    _reason(exc),
+                )
+                skipped = True
+            except AuthError as exc:
+                return _signed_out(exc, ended)
             for rule in self.removals.all():
                 if not removal.auto_end_eligible(rule, now):
                     continue
@@ -151,6 +163,9 @@ class RemovalSweeper:
                         continue
                     if rule.get("device_group") and not can_groups:
                         skipped = True  # its group may only be deleted by someone allowed to
+                        continue
+                    # Another instance may have changed it since it was stored here.
+                    if not removalsync.still_as_stored(graph, self.removals, rule, can_groups):
                         continue
                     entry = self._end(graph, session, rule)
                 except _Refused:

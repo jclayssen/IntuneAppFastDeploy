@@ -190,6 +190,15 @@ def matching_installs(groups: list[dict], config: dict) -> list[dict]:
 WIN32 = "#microsoft.graph.win32LobApp"
 SCRIPT_RULE = "#microsoft.graph.win32LobAppPowerShellScriptRule"
 NAME_PREFIX = "Removal - "
+PUBLISHER = "IntuneAppFastDeploy"
+# First words of the description of a removal application: how long the rule lasts.
+# Written first so that a long list of names cut at 1000 characters never cuts it.
+DURATIONS = {
+    False: "One-off removal by IntuneAppFastDeploy: it ends once the software is gone.",
+    True: "Permanent removal by IntuneAppFastDeploy: it stays until someone ends it.",
+}
+_CONFIG_LINE = re.compile(r"^\$ConfigBase64 = '([A-Za-z0-9+/=]{1,200000})'\r?$", re.MULTILINE)
+_GRAPH_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
 
 def encode_script(script: str) -> str:
@@ -210,16 +219,27 @@ def detection_rule(config: dict) -> dict:
     }
 
 
-def content_fields(config: dict) -> dict:
+def description(config: dict, permanent: bool | None) -> str:
+    """Says what the rule removes and, for a known duration, how long it lasts.
+
+    The duration is the one thing about a rule that Intune holds nowhere else: another
+    instance of the tool reads it back from here (``duration_of``).
+    """
+    listed = ", ".join(config["names"])
+    text = f"Removes this software from the devices: {listed}. "
+    if permanent is True or permanent is False:
+        text = f"{DURATIONS[permanent]} {text}Assign it with the Uninstall intent only."
+    else:
+        text += "Created by IntuneAppFastDeploy; assign it with the Uninstall intent only."
+    return text[:1000]
+
+
+def content_fields(config: dict, permanent: bool | None) -> dict:
     """What depends on the settings: sent when creating the app and when changing a rule."""
     config = clean_config(config)
     file_name = script_file_name(config)
-    listed = ", ".join(config["names"])
     return {
-        "description": (
-            f"Removes this software from the devices: {listed}. "
-            "Created by IntuneAppFastDeploy; assign it with the Uninstall intent only."
-        )[:1000],
+        "description": description(config, permanent),
         "fileName": file_name.rsplit(".", 1)[0] + ".intunewin",
         "setupFilePath": file_name,
         # Installing does nothing: this application only exists to uninstall.
@@ -236,12 +256,12 @@ def content_fields(config: dict) -> dict:
     }
 
 
-def app_body(config: dict) -> dict:
+def app_body(config: dict, permanent: bool) -> dict:
     config = clean_config(config)
     body = {
         "@odata.type": WIN32,
         "displayName": (NAME_PREFIX + config["names"][0])[:200],
-        "publisher": "IntuneAppFastDeploy",
+        "publisher": PUBLISHER,
         "displayVersion": "1",
         "isFeatured": False,
         "applicableArchitectures": "x86,x64",
@@ -252,8 +272,64 @@ def app_body(config: dict) -> dict:
             {"returnCode": 1641, "type": "hardReboot"},
         ],
     }
-    body.update(content_fields(config))
+    body.update(content_fields(config, permanent))
     return body
+
+
+# --------------------------------------------------------------------------- reading them back
+
+
+def is_removal_app(app: dict) -> bool:
+    """An application summary (``appmodel.summarize``) that looks like a removal rule."""
+    return app.get("publisher") == PUBLISHER and str(app.get("name") or "").startswith(NAME_PREFIX)
+
+
+def duration_of(text: object) -> bool | None:
+    """True (permanent), False (one-off) or None when the description does not say.
+
+    Applications published before the duration was written, or whose description
+    someone changed in the portal, say nothing: their duration is unknown.
+    """
+    if not isinstance(text, str):
+        return None
+    for permanent, marker in DURATIONS.items():
+        if text.startswith(marker):
+            return permanent
+    return None
+
+
+def config_from_rules(rules: list[dict]) -> dict | None:
+    """The settings embedded in the detection script, validated; None when unreadable.
+
+    The script comes from Intune, where anyone with the rights can change it: it is
+    read as data, and its settings go through ``clean_config`` like any other input.
+    """
+    scripts = [
+        rule
+        for rule in rules
+        if rule.get("@odata.type") == SCRIPT_RULE and rule.get("ruleType") == "detection"
+    ]
+    if len(scripts) != 1:
+        return None
+    try:
+        script = base64.b64decode(scripts[0].get("scriptContent") or "", validate=True)
+        found = _CONFIG_LINE.findall(script.decode("utf-8-sig"))
+        if len(found) != 1:
+            return None
+        raw = json.loads(base64.b64decode(found[0], validate=True).decode("utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        return clean_config(raw)
+    except (ValueError, UnicodeDecodeError, AttributeError, TypeError):
+        return None
+
+
+def stamp_of(value: object) -> str | None:
+    """A Graph date ("2026-11-28T23:10:54.1234567Z") written like the rules write theirs."""
+    if not isinstance(value, str) or not _GRAPH_TIME.match(value):
+        return None
+    stamp = value[:19] + "Z"
+    return stamp if _moment(stamp) is not None else None
 
 
 # --------------------------------------------------------------------------- older versions
@@ -388,9 +464,12 @@ def auto_end_eligible(rule: dict, now: float) -> bool:
 
     The age counts from the later of ``created_at`` and ``changed_at`` (targets, picked
     devices or settings changed). A malformed ``changed_at`` is ignored; a malformed
-    ``created_at`` makes the rule not eligible.
+    ``created_at`` makes the rule not eligible. A rule read back from Intune without
+    its groups (``incomplete``) is not eligible: the devices it targets are not known.
     """
     if rule.get("permanent") is not False or rule.get("mechanism") == "remediation":
+        return False
+    if rule.get("incomplete"):
         return False
     created = _moment(rule.get("created_at"))
     if created is None:
@@ -414,6 +493,41 @@ def known_target_has_software(rule: dict, with_software: set[str]) -> bool:
     still_there = {device_id.casefold() for device_id in with_software}
     picked = (rule.get("device_group") or {}).get("devices") or []
     return any(str(device.get("id") or "").casefold() in still_there for device in picked)
+
+
+def _target_keys(rule: dict) -> set[tuple[str, str]]:
+    return {
+        (str(target.get("type") or ""), str(target.get("id") or "").casefold())
+        for target in rule.get("targets") or []
+    }
+
+
+def _group_keys(group: dict | None) -> tuple[str, frozenset[str]] | None:
+    if not group:
+        return None
+    devices = frozenset(
+        str(device.get("id") or "").casefold() for device in group.get("devices") or []
+    )
+    return str(group.get("id") or "").casefold(), devices
+
+
+def same_for_ending(stored: dict, fresh: dict) -> bool:
+    """Whether a rule read again from Intune (``fresh``) is the one that was judged.
+
+    Settings, targets and the devices picked one by one must be the same. A duration
+    Intune does not state is not a change: rules published before it was written there
+    keep the one this instance stored. Without its groups, a rule that has a device
+    group cannot be checked.
+    """
+    if fresh.get("config") != stored.get("config"):
+        return False
+    if fresh.get("permanent") is not None and fresh.get("permanent") != stored.get("permanent"):
+        return False
+    if _target_keys(fresh) != _target_keys(stored):
+        return False
+    if fresh.get("incomplete"):
+        return not stored.get("device_group")
+    return _group_keys(fresh.get("device_group")) == _group_keys(stored.get("device_group"))
 
 
 def finished_on_devices(statuses: list[dict], with_software: set[str]) -> bool:

@@ -1,0 +1,299 @@
+"""Reading back from Intune the removal rules this instance does not know.
+
+The rules are kept in ``config/removals.json``. An instance started with an empty
+folder (a new container, another server) would show none of them while their
+applications go on removing software. Intune holds everything a rule needs but the
+account that created it:
+
+- the application: publisher IntuneAppFastDeploy, name "Removal - ...";
+- its settings, embedded in its detection script;
+- how long it lasts, at the start of its description (unknown for applications
+  published before the tool wrote it there);
+- its targets, from its Uninstall assignments;
+- the group of the devices picked one by one, recognised by its mail nickname and name.
+
+A rule read back counts as changed at that moment: the tool cannot tell when its
+targets last changed, so a one-off rule waits a full day before it may end by itself.
+Since another instance may change a rule afterwards, a rule is read again from Intune
+just before it ends by itself (``still_as_stored``).
+"""
+
+from __future__ import annotations
+
+import calendar
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+from . import appmodel, inventory, publish, removal
+from .graph import Graph, GraphError
+from .store import RemovalStore
+
+log = logging.getLogger("iafd.removals")
+
+GROUP_NICKNAME = "iafd-removal-"  # start of the mail nickname of the tool's device groups
+GROUP_NAME = "IntuneAppFastDeploy removal - "  # start of their display name
+# An application younger than this may be in the middle of its publication: the
+# instance publishing it stores the rule once it is assigned, or deletes it on failure.
+SETTLING_SECONDS = 10 * 60
+_GUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """Rules stored by this pass, and removal applications whose script is not the tool's."""
+
+    adopted: list[dict]
+    unreadable: list[str]
+
+
+class _NotTheToolsScript(Exception):
+    """The application looks like a removal rule, but its script holds no readable settings."""
+
+
+class _Devices:
+    """Managed devices by Entra device id, read once per pass and only if needed.
+
+    A device enrolled again keeps its Entra id and can have two Intune records: both are
+    kept, since the inventory may report the software under either of them.
+    """
+
+    def __init__(self, graph: Graph) -> None:
+        self._graph = graph
+        self._found: dict[str, list[dict]] | None = None
+
+    def by_entra_id(self, entra_id: object) -> list[dict]:
+        if self._found is None:
+            found: dict[str, list[dict]] = {}
+            for device in self._graph.managed_devices():
+                key = str(device.get("azureADDeviceId") or "").casefold()
+                if key and device.get("id"):
+                    found.setdefault(key, []).append(device)
+            self._found = found
+        return self._found.get(str(entra_id or "").casefold(), [])
+
+
+def _now() -> str:
+    return time.strftime(removal.STAMP, time.gmtime())
+
+
+def recover(graph: Graph, store: RemovalStore, can_groups: bool) -> Recovery:
+    """Store the rules whose applications exist in Intune but not in this folder.
+
+    ``can_groups``: the session may read groups and their devices. Without it, a rule
+    aimed at groups is stored ``incomplete`` (it never ends by itself) and is completed
+    by a later pass made by someone who may.
+    """
+    known = store.known_ids()
+    devices = _Devices(graph)
+    adopted: list[dict] = []
+    unreadable: list[str] = []
+    for app in graph.list_apps():
+        if not removal.is_removal_app(app) or app.get("id") in known:
+            continue
+        try:
+            rule = _read_rule(graph, str(app.get("id") or ""), can_groups, devices)
+        except _NotTheToolsScript:
+            unreadable.append(app.get("name") or "")
+            continue
+        if rule is None:
+            continue  # being published, gone meanwhile, or no answer: the next pass tries again
+        if store.adopt(rule):
+            log.info("removal rule %s (%s) read back from Intune", rule["id"], rule["label"])
+            adopted.append(rule)
+    if can_groups:
+        _complete(graph, store, devices)
+    return Recovery(adopted, unreadable)
+
+
+def complete(graph: Graph, store: RemovalStore) -> None:
+    """Read the groups of the rules stored without them (needs the group permissions)."""
+    _complete(graph, store, _Devices(graph))
+
+
+def _complete(graph: Graph, store: RemovalStore, devices: _Devices) -> None:
+    for stored in store.all():
+        if not stored.get("incomplete"):
+            continue
+        try:
+            fresh = _read_rule(graph, stored["id"], True, devices)
+        except _NotTheToolsScript:
+            continue
+        if fresh is None or fresh.get("incomplete"):
+            continue
+        fresh = {
+            **fresh,
+            "created_at": stored.get("created_at", fresh["created_at"]),
+            "created_by": stored.get("created_by", ""),
+            "recovered_at": stored.get("recovered_at", fresh["recovered_at"]),
+        }
+        if store.replace(stored, fresh):
+            log.info("removal rule %s: its groups were read from Intune", stored["id"])
+
+
+def still_as_stored(graph: Graph, store: RemovalStore, rule: dict, can_groups: bool) -> bool:
+    """Read a rule again from Intune just before it ends by itself.
+
+    Another instance may have changed it since this one stored it: other targets, more
+    devices picked one by one, other settings. True when what decides the end is the same,
+    or when its application is gone (ending it then only cleans up). Otherwise False: the
+    stored rule takes what Intune holds and counts as changed now. Raises ``GraphError``
+    when Intune does not answer.
+    """
+    try:
+        fresh = _fetch_rule(graph, rule["app_id"], can_groups, _Devices(graph))
+    except GraphError as exc:
+        if exc.status == 404:
+            return True
+        raise
+    except _NotTheToolsScript:
+        return False  # its script was changed outside the tool: never ended on a guess
+    if fresh is None:
+        return False
+    if removal.same_for_ending(rule, fresh):
+        return True
+    if fresh.get("incomplete"):
+        log.info("removal rule %s: its groups could not be read again: kept", rule["id"])
+        return False
+    updated = {
+        **rule,
+        "config": fresh["config"],
+        "label": fresh["label"],
+        "targets": fresh["targets"],
+        "changed_at": fresh["changed_at"],
+    }
+    if fresh["permanent"] is not None:
+        updated["permanent"] = fresh["permanent"]
+    if fresh.get("device_group") is not None:
+        updated["device_group"] = fresh["device_group"]
+    if store.replace(rule, updated):
+        log.info("removal rule %s was changed in Intune since it was stored: kept", rule["id"])
+    return False
+
+
+def _read_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) -> dict | None:
+    """``_fetch_rule``, with None when Intune does not answer or the application is gone."""
+    try:
+        return _fetch_rule(graph, app_id, can_groups, devices)
+    except GraphError as exc:
+        if exc.status != 404:
+            log.warning(
+                "removal application %s not read back (HTTP %s %s)", app_id, exc.status, exc.code
+            )
+        return None
+
+
+def _settling(app: dict) -> bool:
+    """Not committed yet, or created moments ago: its publication may still be running."""
+    if not app.get("committedContentVersion"):
+        return True
+    created = removal.stamp_of(app.get("createdDateTime"))
+    if created is None:
+        return False
+    return time.time() - calendar.timegm(time.strptime(created, removal.STAMP)) < SETTLING_SECONDS
+
+
+def _fetch_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) -> dict | None:
+    """The rule an application stands for; None while it may still be being published.
+
+    Raises ``GraphError`` (404 when it is gone) and ``_NotTheToolsScript`` when its
+    detection script holds no readable settings.
+    """
+    try:
+        app_id = inventory.safe_id(app_id)
+    except ValueError:
+        return None
+    app = graph.get_app(app_id)
+    if _settling(app):
+        return None
+    config = removal.config_from_rules(appmodel.app_rules(app))
+    if config is None:
+        log.warning("removal application %s not read back: its script is not the tool's", app_id)
+        raise _NotTheToolsScript(app_id)
+    assignments = graph.assignments(app_id)
+    targets, device_group, incomplete = _targets(graph, app_id, assignments, can_groups, devices)
+    now = _now()
+    rule = {
+        "id": app_id,
+        "app_id": app_id,
+        "label": config["names"][0],
+        "config": config,
+        "targets": targets,
+        "permanent": removal.duration_of(app.get("description")),
+        "created_at": removal.stamp_of(app.get("createdDateTime")) or now,
+        "created_by": "",
+        "changed_at": now,
+        "recovered_at": now,
+    }
+    if device_group is not None:
+        rule["device_group"] = device_group
+    if incomplete:
+        rule["incomplete"] = True
+    return rule
+
+
+def _targets(
+    graph: Graph, app_id: str, assignments: list[dict], can_groups: bool, devices: _Devices
+) -> tuple[list[dict], dict | None, bool]:
+    """Targets of the Uninstall assignments, the tool's device group, and whether a
+    group could not be read."""
+    targets: list[dict] = []
+    device_group: dict | None = None
+    incomplete = False
+    for assignment in assignments:
+        if assignment.get("intent") != "uninstall":
+            continue
+        item = appmodel.describe_assignment(assignment)
+        if item["type"] in ("allDevices", "allUsers"):
+            targets.append({"type": item["type"]})
+            continue
+        group_id = str(item.get("id") or "").lower()
+        if item["type"] != "group" or not _GUID.fullmatch(group_id):
+            continue
+        target = {"type": "group", "id": group_id, "name": ""}
+        targets.append(target)
+        if not can_groups:
+            incomplete = True
+            continue
+        try:
+            details = graph.group_details(group_id)
+        except GraphError as exc:
+            # A deleted group targets nobody; any other answer leaves the group unknown.
+            incomplete = incomplete or exc.status != 404
+            continue
+        target["name"] = str(details.get("displayName") or "")[:200]
+        if device_group is None and _is_device_group(details, app_id):
+            try:
+                device_group = _device_group(graph, group_id, target["name"], devices)
+            except GraphError:
+                incomplete = True
+    return publish.removal_targets(targets), device_group, incomplete
+
+
+def _is_device_group(details: dict, app_id: str) -> bool:
+    """The group ``publish.target_devices`` created for this application."""
+    nickname = str(details.get("mailNickname") or "").casefold()
+    return (
+        nickname.startswith(GROUP_NICKNAME)
+        and nickname.endswith("-" + app_id[:8].casefold())
+        and str(details.get("displayName") or "").startswith(GROUP_NAME)
+    )
+
+
+def _device_group(graph: Graph, group_id: str, name: str, devices: _Devices) -> dict:
+    """The group as a rule stores it: its members as Intune managed devices.
+
+    A member Intune does not manage (as a Windows device) cannot have software in the
+    inventory, so leaving it out changes nothing to when the rule may end.
+    """
+    picked: list[dict] = []
+    seen: set[str] = set()
+    for member in graph.group_devices(group_id):
+        for managed in devices.by_entra_id(member.get("deviceId")):
+            if managed["id"] not in seen:
+                seen.add(managed["id"])
+                picked.append(
+                    {"id": managed["id"], "name": managed.get("deviceName") or managed["id"]}
+                )
+    return {"id": group_id, "name": name, "devices": picked}

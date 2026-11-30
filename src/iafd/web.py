@@ -22,6 +22,7 @@ from . import (
     protected,
     publish,
     removal,
+    removalsync,
     scriptsweb,
 )
 from .accesslog import log_config
@@ -606,10 +607,49 @@ def create_app(
     def removals_preview(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
         return removal_preview(inventory_session(request), body.get("config") or {})
 
+    RECOVERY_RETRY = 60  # seconds before a failed reading of Intune is tried again
+
+    def recover_removals(session: Session) -> dict:
+        """Read back from Intune the rules made by another instance; a few minutes apart."""
+        entry = session.data.get("removals_recovered")
+        if entry is not None and time.time() < entry["until"]:
+            return entry
+        can_groups = not missing_permissions("device_groups", session.permissions)
+        graph = make_graph(session)
+        try:
+            found = removalsync.recover(graph, removals, can_groups)
+            entry = {
+                "until": time.time() + INVENTORY_TTL,
+                "unreadable": found.unreadable,
+                "error": "",
+            }
+        except GraphError as exc:
+            # The rules of this folder are still shown; a minute later, the next opening
+            # tries again (not every opening: Intune may be refusing too many requests).
+            removal_log.warning(
+                "removal rules not read back from Intune (HTTP %s %s)", exc.status, exc.code
+            )
+            # A fixed key, never text taken from the error: the details stay in the log.
+            refused = exc.status in (401, 403)
+            entry = {
+                "until": time.time() + RECOVERY_RETRY,
+                "unreadable": [],
+                "error": "error.graph_forbidden" if refused else "error.graph",
+            }
+        finally:
+            graph.close()
+        session.data["removals_recovered"] = entry
+        return entry
+
     @app.get("/api/removals")
     def removals_list(request: Request) -> dict:
-        inventory_session(request)
-        return {"rules": removals.all(), "ended": removals.ended()}
+        recovered = recover_removals(inventory_session(request))
+        return {
+            "rules": removals.all(),
+            "ended": removals.ended(),
+            "unreadable": recovered["unreadable"],
+            "recovery_error": recovered["error"],
+        }
 
     @app.post("/api/removals")
     def removals_create(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -743,6 +783,12 @@ def create_app(
             raise RemovalError("error.removal_no_device")
         graph = make_graph(session)
         try:
+            if rule.get("incomplete"):
+                # Read back without its groups: its device group may exist already.
+                removalsync.complete(graph, removals)
+                rule = removal_rule(rule_id)
+                if rule.get("incomplete"):
+                    raise RemovalError("error.removal_incomplete")
             # Only devices Intune itself reports as having the software can be picked.
             found = rule_devices(session, graph, rule)
             devices = [found[device_id] for device_id in asked if device_id in found]
