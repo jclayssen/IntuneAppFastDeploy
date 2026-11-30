@@ -42,6 +42,7 @@ from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
 from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError, UpdateStore
 from .updaterule import UpdateError
+from .updatesweep import UpdateSweeper
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -56,6 +57,7 @@ MULTIPART_OVERHEAD = 1024 * 1024
 DEVICE_SCAN_LIMIT = 200
 
 removal_log = logging.getLogger("iafd.removals")
+update_log = logging.getLogger("iafd.updates")
 app_log = logging.getLogger("iafd.apps")
 
 
@@ -251,6 +253,10 @@ def create_app(
             removal_sweeper.on_sign_in(session)
         except Exception:
             removal_log.exception("The check of the removal rules could not start")
+        try:
+            update_sweeper.on_sign_in(session)
+        except Exception:
+            update_log.exception("The check of the update rules could not start")
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -529,6 +535,8 @@ def create_app(
 
     removal_sweeper = RemovalSweeper(removals, make_graph, read_inventory)
     app.state.removal_sweeper = removal_sweeper
+    update_sweeper = UpdateSweeper(updates, make_graph)
+    app.state.update_sweeper = update_sweeper
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
