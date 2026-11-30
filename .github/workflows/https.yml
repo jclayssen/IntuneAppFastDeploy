@@ -1,0 +1,105 @@
+name: HTTPS front door
+
+# Starts docker-compose.yml with the https profile, as shipped, and goes through
+# Caddy to the tool. The compose file follows the floating caddy:2-alpine tag, so
+# every installation gets each Caddy 2.x release on its next `docker compose pull`
+# without a pull request: this runs every Monday as well, so a release that breaks
+# the front door shows here first.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: https-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  https:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # SITE_ADDRESS of the https service in docker-compose.yml, resolved to this runner.
+      SITE: intune-deploy.example.com
+      # The app image is built from this checkout instead of pulled from the registry.
+      COMPOSE: docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile https
+      ROOT_CERT: config/caddy/caddy/pki/authorities/local/root.crt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Caddy version under test
+        run: |
+          docker pull --quiet caddy:2-alpine
+          docker run --rm caddy:2-alpine caddy version
+
+      - name: The config folder belongs to the user of the app service
+        run: mkdir -p config && sudo chown 1000:1000 config
+
+      - name: The Caddyfile is valid
+        run: $COMPOSE run --rm --no-deps https caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Start the tool behind Caddy
+        run: $COMPOSE up -d --build
+
+      - name: HTTPS reaches the tool, with a certificate from Caddy's authority
+        run: |
+          # Verified against the root certificate at the path the README gives,
+          # not with --insecure: this is what a PC that trusts it would see.
+          for attempt in $(seq 1 30); do
+            if sudo test -f "$ROOT_CERT"; then
+              sudo cat "$ROOT_CERT" > "$RUNNER_TEMP/caddy-root.crt"
+              if curl -fsS --cacert "$RUNNER_TEMP/caddy-root.crt" \
+                   --resolve "$SITE:443:127.0.0.1" "https://$SITE/healthz"; then
+                echo
+                exit 0
+              fi
+            fi
+            sleep 2
+          done
+          echo "::error::No answer from https://$SITE/healthz through Caddy"
+          exit 1
+
+      - name: HSTS header and HTTP to HTTPS redirect
+        run: |
+          headers=$(curl -fsS -D - -o /dev/null --cacert "$RUNNER_TEMP/caddy-root.crt" \
+            --resolve "$SITE:443:127.0.0.1" "https://$SITE/healthz")
+          echo "$headers"
+          echo "$headers" | grep -qi '^strict-transport-security: max-age=31536000' \
+            || { echo "::error::Strict-Transport-Security header missing"; exit 1; }
+          redirect=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' \
+            --resolve "$SITE:80:127.0.0.1" "http://$SITE/healthz")
+          echo "$redirect"
+          [ "$redirect" = "308 https://$SITE/healthz" ] \
+            || { echo "::error::Expected a 308 redirect to HTTPS, got: $redirect"; exit 1; }
+
+      - name: Caddy still starts after the README's hardening of the config folder
+        run: |
+          # An installation in use has files in config; this one has none yet.
+          sudo touch config/protected.txt
+          # Same command as "Securing your installation → The config folder" in
+          # README.md and README.fr.md: keep the three in step. A `chown -R` there
+          # gave config/caddy to the app's user and Caddy then stopped with
+          # "permission denied" on its own authority.
+          sudo sh -c 'chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*'
+          $COMPOSE restart https
+          for attempt in $(seq 1 15); do
+            if curl -fsS --cacert "$RUNNER_TEMP/caddy-root.crt" \
+                 --resolve "$SITE:443:127.0.0.1" "https://$SITE/healthz"; then
+              echo
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Caddy no longer answers after the hardening of the config folder"
+          exit 1
+
+      - name: Logs
+        if: always()
+        run: $COMPOSE logs --no-color

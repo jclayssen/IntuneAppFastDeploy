@@ -515,7 +515,10 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 
 ## Running on a server with HTTPS
 
-Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile starts a small web server (Caddy) in front of the tool.
+By default the tool answers in plain HTTP, on `localhost` only, and Caddy is neither downloaded nor started. Away from `localhost`, Microsoft sign-in requires HTTPS in the browser. Two ways to get it, both optional:
+
+- the `https` profile, which starts a small web server (Caddy) in front of the tool: the steps below;
+- [a reverse proxy you already have](#behind-a-reverse-proxy-you-already-have), which serves HTTPS to the browsers and reaches the tool in HTTP.
 
 1. In `docker-compose.yml`, set the address in the `app` service and the name and certificate in the `https` service:
 
@@ -532,7 +535,7 @@ Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile sta
 
    | `TLS:` | Certificate | Requirements |
    |---|---|---|
-   | `"internal"` | Self-signed, generated automatically | None. Browsers show a warning until you trust the certificate (see below). |
+   | `"internal"` | Signed by Caddy's own certificate authority, created and renewed automatically | None. Browsers show a warning until that authority is trusted on the PC (see below). |
    | `"/certs/cert.pem /certs/key.pem"` | Your own certificate | Put the certificate (with its chain) and the private key in a `certs` folder next to `docker-compose.yml`, under these names. |
    | `"you@example.com"` | Let's Encrypt, renewed automatically | `SITE_ADDRESS` must be a public DNS name pointing to the server, and ports 80 and 443 must be reachable from the Internet. |
 
@@ -550,11 +553,33 @@ Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile sta
 
 4. Open `https://intune-deploy.example.com`.
 
-**Trusting the self-signed certificate.** With `TLS: "internal"`, the authority certificate is written to `config/caddy/caddy/pki/authorities/local/root.crt`. Import it on the colleagues' PCs as a *Trusted Root Certification Authority* (you can deploy it with Intune) and the warning disappears.
+**Trusting Caddy's certificate authority.** With `TLS: "internal"` the certificate is not self-signed: at its first start Caddy creates its own certificate authority, signs the site's certificate with it, and renews that certificate on its own. The root certificate of the authority is written to `config/caddy/caddy/pki/authorities/local/root.crt`. Import it as a *Trusted Root Certification Authority* on the PCs of the administrators who use the tool (with Intune: a *Trusted certificate* configuration profile assigned to their group) and the warning disappears.
 
-**Do not expose the tool to the Internet unless you have to.** It lets signed-in administrators push software to every device. Let's Encrypt needs the server to be reachable from the Internet; on an internal network prefer your own certificate or the self-signed one.
+- Deploy it to those PCs only, not to every device. The private key of the authority, `root.key`, sits next to it on the server, and a PC that trusts the authority accepts a certificate made with that key for any site.
+- Keep the `config/caddy` folder and back it up with the rest of `config`. If it is lost, Caddy creates a new authority at its next start, and the new root certificate has to be deployed again.
+
+**Do not expose the tool to the Internet unless you have to.** It lets signed-in administrators push software to every device. Let's Encrypt needs the server to be reachable from the Internet; on an internal network prefer your own certificate or Caddy's authority (`internal`).
 
 No other file is needed: the configuration of the HTTPS front door is inside `docker-compose.yml`.
+
+### Behind a reverse proxy you already have
+
+If your organisation already has a reverse proxy (IIS, nginx, HAProxy, F5…), it can publish the tool instead of Caddy: the `app` service speaks plain HTTP on port 8080, and the `https` profile is not needed.
+
+1. If the proxy runs on another machine, publish the port on the address of the Docker server instead of `127.0.0.1`, and allow it in the firewall **from the proxy's address only**. Otherwise anyone on the network can reach the tool in plain HTTP, around the proxy.
+
+   ```yaml
+   ports:
+     - "10.0.0.12:8080:8080"   # address of the Docker server
+   ```
+
+   A proxy on the Docker server itself keeps `127.0.0.1:8080:8080`.
+
+2. Set `PUBLIC_URL` to the address the proxy serves, for example `https://intune-deploy.example.com`, and add `https://intune-deploy.example.com/auth/callback` to the Entra app registration as in step 2 above. The tool builds its redirect URI and makes its session cookie `Secure` from `PUBLIC_URL` alone: it needs nothing else from the proxy.
+3. Point the proxy to `http://10.0.0.12:8080`. Let it accept request bodies up to `MAX_DOWNLOAD_MB` (8192 MB by default) for installers sent with **choose a file** (`client_max_body_size` on nginx, `maxAllowedContentLength` on IIS), with timeouts of several minutes for large files.
+4. Optional: set `FORWARDED_ALLOW_IPS` to the proxy's address to log the real address of each visitor.
+
+Between the proxy and the Docker server the traffic is plain HTTP, session cookie included. Keep that leg on a network you trust; otherwise keep Caddy with your own certificate behind the proxy, so the traffic stays encrypted up to the server.
 
 ## Who can sign in
 
@@ -599,7 +624,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 - As soon as anyone else uses the tool, start the [HTTPS front door](#running-on-a-server-with-https) and set `PUBLIC_URL` to `https://…`: this is also what makes the session cookie `Secure`.
 - **Certificate**: your own (internal PKI) in `./certs`, or Let's Encrypt if a public DNS name is wanted. With `internal`, install Caddy's root certificate on the administrators' machines; otherwise people learn to click through certificate warnings.
-- Open ports 443 and 80 only from the network of the administrators, never the whole network, and never port 8080.
+- Open ports 443 and 80 only from the network of the administrators, never the whole network. Never open port 8080, except to a [reverse proxy on another machine](#behind-a-reverse-proxy-you-already-have), from its address only.
 - Behind Caddy, set `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (the Docker network) if you want the real address of each visitor in the log. Never `*`.
 - **Never on the Internet.** For remote access, use a VPN or Microsoft Entra application proxy, with the Conditional Access policy above.
 
@@ -608,10 +633,12 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 It holds `rollout.json` (the groups each application goes to), `removals.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection or change the groups that get an application. On Linux:
 
 ```bash
-chown -R 1000:1000 config && chmod 700 config && chmod 600 config/*.json
+chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*
 ```
 
-Add your critical software to `protected.txt` (antivirus or EDR, VPN client, management agents), and back the folder up: nothing in it is secret, but it holds the state of your deployments.
+Not `chown -R`: with the HTTPS front door, `config/caddy` must stay with root. Caddy runs as root but without the right to read other people's files, and stops when that folder is given to another user.
+
+Add your critical software to `protected.txt` (antivirus or EDR, VPN client, management agents), and back the folder up: it holds the state of your deployments. Nothing in it is secret, except `config/caddy` with `TLS: "internal"`: it holds the private key of Caddy's certificate authority.
 
 ### Using it
 
@@ -641,6 +668,7 @@ How new images are produced, for whoever maintains the repository (or a fork):
 - **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
 - Each merge into `main` publishes a new image. The image is also rebuilt every Monday so the base system receives its security patches even when nothing else changed.
 - **CodeQL** scans the tool's own code on each change.
+- The HTTPS front door uses the official `caddy:2-alpine` image, which follows Caddy 2.x: each new release reaches the servers with `docker compose pull`, without a pull request. The **HTTPS front door** workflow starts `docker-compose.yml` with the `https` profile on each pull request and every Monday, and goes through Caddy to the tool (certificate from Caddy's authority, HSTS header, redirect from HTTP): a Caddy release that breaks it shows there.
 
 For Renovate's security pull requests, enable **Settings → Code security → Dependabot alerts** on the repository.
 
@@ -694,7 +722,8 @@ To report a security problem, see the [security policy](SECURITY.md): use the re
 | *Your account does not have the rights for this action in Intune* | The signed-in person needs the Intune Administrator or Application Manager role. |
 | *The link does not return an MSI or EXE file* | The link leads to a web page or needs a sign-in. Download the file yourself and use **choose a file**. |
 | *Intune refused the request* | The detail after the dash is Intune's own message. Use **Download the .intunewin** to upload by hand, and please open an issue with that detail. |
-| *The config folder cannot be written* (red notice, Linux) | Docker created the folder as root. Give it to the user of the `user:` line: `sudo chown -R 1000:1000 config`. |
+| *The config folder cannot be written* (red notice, Linux) | Docker created the folder as root. Give it to the user of the `user:` line: `sudo chown 1000:1000 config` (not `-R`, see the next line). |
+| The HTTPS front door restarts in a loop, `docker compose logs https` shows `permission denied` under `/data/caddy` (Linux) | `config/caddy` was given to another user, for example by a `chown -R` on `config`. Give it back to root: `sudo chown -R root:root config/caddy`. |
 | `docker compose up` cannot pull the image | Check the Internet access of the machine and that `ghcr.io` is not blocked by a proxy or firewall. |
 | The application stays "not ready" in Intune | Intune processes the package for a few minutes after the upload. |
 
