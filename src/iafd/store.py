@@ -123,6 +123,9 @@ class PreferencesStore:
         return {"theme": theme}
 
 
+HISTORY_LIMIT = 200  # ended removal rules kept in removals.json
+
+
 class RemovalStore:
     """Removal rules created by the tool, in ``config/removals.json``.
 
@@ -174,6 +177,21 @@ class RemovalStore:
             data = self._read()
             if data["rules"].pop(rule_id, None) is not None:
                 self._write(data)
+
+    def ended(self) -> list[dict]:
+        """Ended rules, newest first; files written before the history existed have none."""
+        with self._lock:
+            return list(self._read().get("ended", []))
+
+    def end(self, rule_id: str, entry: dict) -> bool:
+        """Move a rule to the history in one write; False when it is no longer stored."""
+        with self._lock:
+            data = self._read()
+            if data["rules"].pop(rule_id, None) is None:
+                return False
+            data["ended"] = [entry, *data.get("ended", [])][:HISTORY_LIMIT]
+            self._write(data)
+        return True
 
 
 def _stored_notifications(record: dict) -> str:

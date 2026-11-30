@@ -584,7 +584,7 @@ def create_app(
     @app.get("/api/removals")
     def removals_list(request: Request) -> dict:
         inventory_session(request)
-        return {"rules": removals.all()}
+        return {"rules": removals.all(), "ended": removals.ended()}
 
     @app.post("/api/removals")
     def removals_create(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -786,7 +786,7 @@ def create_app(
         rule = removal_rule(rule_id)
         graph = make_graph(session)
         try:
-            publish.finish_removal(graph, removals, rule)
+            publish.finish_removal(graph, removals, rule, session.login, False)
         finally:
             graph.close()
         return {"ok": True}

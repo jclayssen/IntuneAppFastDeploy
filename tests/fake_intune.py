@@ -43,6 +43,8 @@ class FakeIntune:
         self.list_without_content = False  # the list leaves the script content out
         self.refuse_health_assign = False
         self.refuse_summaries = False
+        self.refuse_group_delete = False  # DELETE of a group answers 403
+        self.refuse_app_delete = False  # DELETE of an application answers 403
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -447,6 +449,8 @@ class FakeIntune:
             members.add(object_id)
             return httpx.Response(204)
         match = re.fullmatch(r"/groups/([^/]+)", path)
+        if match and method == "DELETE" and self.refuse_group_delete:
+            return httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
         if match and method == "DELETE" and self.groups.pop(match.group(1), None) is not None:
             return httpx.Response(204)
         return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
@@ -556,6 +560,8 @@ class FakeIntune:
             app.update(body)
             return httpx.Response(204)
         if rest == "" and method == "DELETE":
+            if self.refuse_app_delete:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": app_id}})
             if any(i["targetId"] == app_id for items in self.relationships.values() for i in items):
                 return httpx.Response(
                     400, json={"error": {"code": "BadRequest", "message": "app is superseded"}}

@@ -12,10 +12,13 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi.testclient import TestClient
 
-from iafd import appmodel, protected, removal
+from iafd import appmodel, protected, publish, removal
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, missing_permissions
+from iafd.graph import Graph
+from iafd.store import HISTORY_LIMIT, RemovalStore
 
-from .demo import build
+from .demo import BASE, build
+from .fake_intune import FakeIntune
 
 (INVENTORY_PERMISSION,) = FEATURE_PERMISSIONS["device_inventory"]
 
@@ -703,3 +706,93 @@ def test_picking_devices_at_creation_needs_the_group_permissions():
             "device_ids": ["d1"],
         }
         assert locked.post("/api/removals", json=body).status_code == 403
+
+
+# --------------------------------------------------------------------------- history of ended rules
+
+
+def create_rule(client, name="Java 8 Update 201 (64-bit)", device_ids=None):
+    body = {"config": {"names": [name]}, "confirm": name}
+    if device_ids:
+        body["device_ids"] = device_ids
+    job = wait(client, client.post("/api/removals", json=body).json())
+    assert job["state"] == "done", job
+    return job["result"]["removal"]["id"]
+
+
+def test_ending_a_rule_by_hand_is_kept_in_the_history(client):
+    name = "Java 8 Update 201 (64-bit)"
+    rule_id = create_rule(client, name)
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+    listed = client.get("/api/removals").json()
+    assert listed["rules"] == []
+    entry = listed["ended"][0]
+    assert entry["id"] == rule_id and entry["names"] == [name]
+    assert entry["automatic"] is False and entry["ended_by"] == "admin@example.test"
+    assert entry["ended_at"].endswith("Z") and entry["group_left"] == ""
+    assert entry["app_already_gone"] is False
+
+
+def test_a_group_that_cannot_be_deleted_does_not_keep_the_rule(client):
+    intune = client.app.state.intune
+    candidates = client.post(
+        "/api/removals/devices", json={"config": {"names": ["Google Chrome"]}}
+    ).json()["devices"]
+    rule_id = create_rule(client, "Google Chrome", [candidates[0]["id"]])
+    rule = client.get(f"/api/removals/{rule_id}").json()["rule"]
+    intune.refuse_group_delete = True
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+    assert rule_id not in intune.apps
+    ended = client.get("/api/removals").json()["ended"]
+    assert ended[0]["group_left"] == rule["device_group"]["name"]
+    assert client.get(f"/api/removals/{rule_id}").status_code == 404
+
+
+def test_an_application_that_cannot_be_deleted_keeps_the_rule(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    intune.refuse_app_delete = True
+    assert client.post(f"/api/removals/{rule_id}/finish").status_code >= 400
+    listed = client.get("/api/removals").json()
+    assert [rule["id"] for rule in listed["rules"]] == [rule_id] and listed["ended"] == []
+
+
+def test_an_application_deleted_in_the_portal_ends_the_rule_and_says_so(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    del intune.apps[rule_id]
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+    assert client.get("/api/removals").json()["ended"][0]["app_already_gone"] is True
+
+
+def stored_rule(rule_id):
+    return {"id": rule_id, "label": rule_id, "app_id": rule_id, "config": {"names": ["x"]}}
+
+
+def test_ending_a_rule_already_ended_writes_nothing_more(tmp_path):
+    store = RemovalStore(tmp_path)
+    rule = store.save(stored_rule("r1"))
+    graph = Graph(
+        lambda: "test-token", BASE, transport=FakeIntune().transport(), sleep=lambda _: None
+    )
+    assert publish.finish_removal(graph, store, rule, "x", True)["id"] == "r1"
+    assert publish.finish_removal(graph, store, rule, "x", True) is None
+    assert len(store.ended()) == 1
+    graph.close()
+
+
+def test_the_history_is_newest_first_and_capped(tmp_path):
+    store = RemovalStore(tmp_path)
+    for number in range(HISTORY_LIMIT + 5):
+        rule_id = f"r{number}"
+        store.save(stored_rule(rule_id))
+        assert store.end(rule_id, {"id": rule_id})
+    ended = store.ended()
+    assert len(ended) == HISTORY_LIMIT == 200
+    assert ended[0]["id"] == f"r{HISTORY_LIMIT + 4}"
+
+
+def test_a_removals_file_without_history_still_reads(tmp_path):
+    (tmp_path / "removals.json").write_text('{"rules": {}}', encoding="utf-8")
+    assert RemovalStore(tmp_path).ended() == []
+    assert RemovalStore(tmp_path / "missing").ended() == []

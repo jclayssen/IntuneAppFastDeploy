@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,8 @@ from . import appmodel, intunewin, protected, removal
 from .graph import Graph, GraphError
 from .intunewin import Package
 from .store import RemovalStore, RolloutStore, clean_notifications, clean_stage
+
+log = logging.getLogger("iafd.removals")
 
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]
@@ -369,22 +372,54 @@ def target_devices(
     return retarget_removal(graph, store, rule, targets), missing
 
 
-def finish_removal(graph: Graph, store: RemovalStore, rule: dict) -> None:
-    """Stop a rule: no device is targeted any more and its Intune object is deleted."""
-    try:
-        if rule.get("mechanism") == "remediation":
-            # Left by an older version (removal on one device, now gone): its script, if
-            # any, is deleted in the portal under Devices > Scripts and remediations.
-            store.delete(rule["id"])
-            return
-        graph.assign(rule["app_id"], [])
-        graph.delete_app(rule["app_id"])
-        if rule.get("device_group"):
-            graph.delete_group(rule["device_group"]["id"])
-    except GraphError as exc:
-        if exc.status != 404:  # already deleted in the portal: nothing left to clean
-            raise
-    store.delete(rule["id"])
+def finish_removal(
+    graph: Graph, store: RemovalStore, rule: dict, ended_by: str, automatic: bool
+) -> dict | None:
+    """Stop a rule: no device is targeted any more, its Intune objects go, and it is kept.
+
+    The rule moves to the history. A failure on the application stops everything and
+    changes nothing here. Once the application is gone, a group that cannot be deleted
+    does not keep the rule: it is noted in the history entry instead. Returns that
+    entry, or None when the rule was already gone from the store.
+    """
+    app_gone = False
+    group_left = ""
+    # An on-demand rule left by an older version has nothing in Intune to clean (its
+    # script, if any, is deleted in the portal under Devices > Scripts and remediations).
+    if rule.get("mechanism") != "remediation":
+        try:
+            graph.assign(rule["app_id"], [])
+            graph.delete_app(rule["app_id"])
+        except GraphError as exc:
+            if exc.status != 404:
+                raise
+            app_gone = True  # already deleted in the portal: nothing left to clean
+        group = rule.get("device_group")
+        if group:
+            try:
+                graph.delete_group(group["id"])
+            except GraphError as exc:
+                if exc.status != 404:
+                    group_left = group.get("name") or group["id"]
+                    log.warning(
+                        "Group %s of the ended rule %s was not deleted (HTTP %s)",
+                        group["id"],
+                        rule["id"],
+                        exc.status,
+                    )
+    entry = {
+        "id": rule["id"],
+        "label": rule.get("label", ""),
+        "names": list(rule.get("config", {}).get("names", [])),
+        "created_at": rule.get("created_at", ""),
+        "created_by": rule.get("created_by", ""),
+        "ended_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ended_by": ended_by,
+        "automatic": automatic,
+        "app_already_gone": app_gone,
+        "group_left": group_left,
+    }
+    return entry if store.end(rule["id"], entry) else None
 
 
 def _old(item: dict, error: Exception | None = None) -> dict:
