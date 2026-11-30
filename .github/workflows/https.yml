@@ -81,9 +81,13 @@ jobs:
 
       - name: Caddy still starts after the README's hardening of the config folder
         run: |
-          # Same ownership change as "Securing your installation → The config folder"
-          # in README.md and README.fr.md: keep the three in step.
-          sudo chown -R 1000:1000 config && sudo chmod 700 config
+          # An installation in use has files in config; this one has none yet.
+          sudo touch config/protected.txt
+          # Same command as "Securing your installation → The config folder" in
+          # README.md and README.fr.md: keep the three in step. A `chown -R` there
+          # gave config/caddy to the app's user and Caddy then stopped with
+          # "permission denied" on its own authority.
+          sudo sh -c 'chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*'
           $COMPOSE restart https
           for attempt in $(seq 1 15); do
             if curl -fsS --cacert "$RUNNER_TEMP/caddy-root.crt" \
