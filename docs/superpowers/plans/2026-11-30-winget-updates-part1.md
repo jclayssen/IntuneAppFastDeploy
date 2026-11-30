@@ -73,10 +73,12 @@ def test_the_updates_section_needs_scripts_and_the_inventory():
 ```python
 CASES = json.loads((Path(__file__).parent / "fixtures" / "winget_versions.json").read_text())
 
+
 @pytest.mark.parametrize(("a", "b", "expected"), CASES)
 def test_versions_follow_winget_ordering(a, b, expected):
     assert winget.compare_versions(a, b) == expected
     assert winget.compare_versions(b, a) == -expected
+
 
 def test_the_highest_version_is_kept():
     assert winget.max_version(["1.9", "1.10", "1.10-beta"]) == "1.10"
@@ -103,24 +105,36 @@ def test_the_highest_version_is_kept():
 
 - [ ] **Step 1: Write the failing tests**
 ```python
-@pytest.mark.parametrize("value", ["Notepad++.Notepad++", "Mozilla.Firefox.fr", "Microsoft.VisualStudioCode"])
+@pytest.mark.parametrize(
+    "value", ["Notepad++.Notepad++", "Mozilla.Firefox.fr", "Microsoft.VisualStudioCode"]
+)
 def test_real_ids_are_accepted(value):
     assert winget.package_id(value) == value
 
-@pytest.mark.parametrize("value", ["9NBLGGH4NNS1", "a..b", "Bad Id.X", 'A."B', "Ünï.Code", "A." + "b" * 200, None, 3])
+
+@pytest.mark.parametrize(
+    "value", ["9NBLGGH4NNS1", "a..b", "Bad Id.X", 'A."B', "Ünï.Code", "A." + "b" * 200, None, 3]
+)
 def test_other_ids_are_refused(value):
     with pytest.raises(ValueError, match="error.updates_bad_id"):
         winget.package_id(value)
 
+
 def test_a_report_lists_its_updates():
-    report = winget.parse_report('{"v":1,"w":"1.9.25200","u":[["Notepad++.Notepad++","8.6.9","8.7.1","Notepad++ (64-bit x64)"],["Zoom.Zoom","6.2.0","6.2.11"]],"n":2,"x":0,"t":0}')
+    report = winget.parse_report(
+        '{"v":1,"w":"1.9.25200","u":[["Notepad++.Notepad++","8.6.9","8.7.1","Notepad++ (64-bit x64)"],["Zoom.Zoom","6.2.0","6.2.11"]],"n":2,"x":0,"t":0}'
+    )
     assert report.kind == "ok" and report.winget == "1.9.25200" and report.found == 2
-    assert report.updates[0] == winget.Update("Notepad++.Notepad++", "8.6.9", "8.7.1", "Notepad++ (64-bit x64)")
+    assert report.updates[0] == winget.Update(
+        "Notepad++.Notepad++", "8.6.9", "8.7.1", "Notepad++ (64-bit x64)"
+    )
     assert report.updates[1].name == ""
+
 
 def test_an_error_report_keeps_its_code():
     report = winget.parse_report('{"v":1,"e":"no_winget","d":"0x8A15000F"}')
     assert (report.kind, report.error, report.detail) == ("error", "no_winget", "0x8A15000F")
+
 
 def test_a_cut_output_is_unreadable():
     assert winget.parse_report('{"v":1,"u":[["Zoom.Zoom","6.2.0"').kind == "unreadable"
@@ -128,8 +142,11 @@ def test_a_cut_output_is_unreadable():
     assert winget.parse_report('{"v":1,"e":"rm -rf"}').kind == "unreadable"
     assert winget.parse_report("   ").kind == "empty"
 
+
 def test_hostile_entries_are_skipped_and_counted():
-    report = winget.parse_report('{"v":1,"u":[["a..b","1","2"],["Ok.App","1","2"],["Ok.App2","1","<script>"],["Ok.App3","1"]],"x":1}')
+    report = winget.parse_report(
+        '{"v":1,"u":[["a..b","1","2"],["Ok.App","1","2"],["Ok.App2","1","<script>"],["Ok.App3","1"]],"x":1}'
+    )
     assert [u.package_id for u in report.updates] == ["Ok.App"]
     assert report.skipped == 4
 ```
