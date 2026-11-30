@@ -1,11 +1,12 @@
 import threading
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from iafd import appmodel, sameapp
-from iafd.graph import Graph
+from iafd.graph import Graph, GraphError
 
 from .demo import build
 from .fake_intune import BASE, FakeIntune
@@ -306,4 +307,20 @@ def test_a_failing_lookup_does_not_block_a_new_app(client, sample):
     client.app.state.intune.refuse_app_list = True
     result = upload(client, sample)["result"]
     assert result["match"]["candidates"] == []
+    assert result["existing"] is None
+
+
+@pytest.mark.parametrize(
+    "failure", [GraphError(503, "unavailable", "boom"), httpx.ReadTimeout("slow")]
+)
+def test_a_failing_read_of_the_found_app_does_not_block_a_new_app(
+    client, sample, monkeypatch, failure
+):
+    def refuse(self, app_id):
+        raise failure
+
+    monkeypatch.setattr(Graph, "get_app", refuse)
+    result = upload(client, sample)["result"]
+    assert result["match"]["chosen"] is None
+    assert result["match"]["candidates"]
     assert result["existing"] is None

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -900,7 +901,7 @@ def create_app(
                     match = sameapp.find(graph, analysis)
                     try:
                         review = load_review(graph, job, match["chosen"])
-                    except GraphError:
+                    except (GraphError, httpx.HTTPError):
                         match = {**match, "chosen": None}
                         review = load_review(graph, job, None)
             finally:
