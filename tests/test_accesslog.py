@@ -8,12 +8,15 @@ import time
 import httpx
 import pytest
 import uvicorn
+from uvicorn.config import LOGGING_CONFIG
 
 from iafd.accesslog import PathOnlyAccessLog, log_config
 from iafd.config import Settings
 from iafd.web import create_app
 
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+# The tool's own logger that the server's configuration sets (to INFO).
+REMOVALS_LOGGER = "iafd.removals"
 
 
 @pytest.fixture
@@ -44,12 +47,13 @@ def served(tmp_path):
     finally:
         server.should_exit = True
         thread.join(10)
-        for name in UVICORN_LOGGERS:
+        for name in (*UVICORN_LOGGERS, REMOVALS_LOGGER):
             logger = logging.getLogger(name)
             for handler in logger.handlers[:]:
                 logger.removeHandler(handler)
             for log_filter in logger.filters[:]:
                 logger.removeFilter(log_filter)
+        logging.getLogger(REMOVALS_LOGGER).setLevel(logging.NOTSET)
         assert not thread.is_alive(), "the server did not stop"
 
 
@@ -75,6 +79,29 @@ def test_other_routes_are_logged_without_their_query_string(served):
     logged = output.getvalue()
     assert logged.count('"GET /healthz HTTP/1.1" 200') == 2
     assert "SECRET" not in logged
+
+
+def test_the_automatic_end_of_a_removal_rule_reaches_the_server_log(served):
+    # One INFO line per rule ended automatically must reach the container log.
+    logger = logging.getLogger(REMOVALS_LOGGER)
+    assert logger.isEnabledFor(logging.INFO) and logger.isEnabledFor(logging.WARNING)
+    assert not logger.isEnabledFor(logging.DEBUG)
+    assert logger.handlers, "without a handler the line would be dropped"
+    output = io.StringIO()
+    logger.handlers[0].setStream(output)
+
+    logger.info("removal rule r1 (Java) ended automatically: gone from its devices")
+    logger.warning("removal rule r2 not checked: HTTP 400 BadRequest")
+
+    logged = output.getvalue()
+    assert "INFO" in logged and "r1 (Java) ended automatically" in logged
+    assert "WARNING" in logged and "r2 not checked" in logged
+
+
+def test_only_the_removals_logger_is_added_to_the_uvicorn_levels():
+    levels = {name: entry.get("level") for name, entry in log_config()["loggers"].items()}
+    expected = {name: entry.get("level") for name, entry in LOGGING_CONFIG["loggers"].items()}
+    assert levels == {**expected, REMOVALS_LOGGER: "INFO"}
 
 
 def record(*args):

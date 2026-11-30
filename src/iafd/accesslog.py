@@ -42,4 +42,7 @@ def log_config() -> dict:
         "path_only": {"()": f"{__name__}.{PathOnlyAccessLog.__name__}"},
     }
     config["loggers"]["uvicorn.access"]["filters"] = ["path_only"]
+    # Each removal rule ended automatically leaves one INFO line in the container log.
+    # Every other logger of the tool keeps Python's default (warnings and above).
+    config["loggers"]["iafd.removals"] = {"handlers": ["default"], "level": "INFO"}
     return config
