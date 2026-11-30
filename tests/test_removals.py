@@ -796,3 +796,59 @@ def test_a_removals_file_without_history_still_reads(tmp_path):
     (tmp_path / "removals.json").write_text('{"rules": {}}', encoding="utf-8")
     assert RemovalStore(tmp_path).ended() == []
     assert RemovalStore(tmp_path / "missing").ended() == []
+
+
+@pytest.mark.parametrize(
+    ("states", "with_software", "expected"),
+    [
+        (["notInstalled", "notInstalled"], set(), True),
+        (["notInstalled", "notApplicable"], set(), True),
+        ([], set(), False),
+        (["notInstalled", "installed"], set(), False),  # pending
+        (["notInstalled", "uninstallFailed"], set(), False),
+        (["notInstalled", "somethingNew"], set(), False),  # unknown
+        (["notInstalled"], {"dev-0"}, False),  # a listed device still has it
+        (["notInstalled"], {"elsewhere"}, True),  # software outside the targets
+    ],
+)
+def test_a_rule_is_finished_only_when_its_listed_devices_are(states, with_software, expected):
+    statuses = [{"deviceId": f"dev-{n}", "installState": s} for n, s in enumerate(states)]
+    assert removal.finished_on_devices(statuses, with_software) is expected
+
+
+def test_a_status_without_device_id_is_not_finished():
+    assert removal.finished_on_devices([{"installState": "notInstalled"}], set()) is False
+    assert (
+        removal.finished_on_devices([{"deviceId": "", "installState": "notInstalled"}], set())
+        is False
+    )
+
+
+def _created(seconds_ago: float, now: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - seconds_ago))
+
+
+@pytest.mark.parametrize(
+    ("rule", "hours", "expected"),
+    [
+        ({"permanent": False}, 25, True),
+        ({"permanent": False}, 23, False),
+        ({"permanent": True}, 25, False),
+        ({"permanent": False, "mechanism": "remediation"}, 25, False),
+    ],
+)
+def test_only_one_off_rules_a_day_old_can_end_by_themselves(rule, hours, expected):
+    now = time.time()
+    rule = {**rule, "created_at": _created(hours * 3600, now)}
+    assert removal.auto_end_eligible(rule, now) is expected
+
+
+@pytest.mark.parametrize("created_at", [None, "", "yesterday", "2026-13-40T99:00:00Z"])
+def test_a_rule_with_a_bad_creation_date_is_not_eligible(created_at):
+    rule = {"permanent": False, "created_at": created_at}
+    assert removal.auto_end_eligible(rule, time.time()) is False
+
+
+def test_a_rule_without_a_permanent_flag_is_not_eligible():
+    now = time.time()
+    assert removal.auto_end_eligible({"created_at": _created(25 * 3600, now)}, now) is False

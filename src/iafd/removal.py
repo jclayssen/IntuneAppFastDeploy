@@ -8,9 +8,11 @@ encoded JSON, so nothing typed by a person is ever assembled into code.
 from __future__ import annotations
 
 import base64
+import calendar
 import json
 import re
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -362,6 +364,36 @@ def status_rows(statuses: list[dict]) -> dict:
     for row in rows:
         counts[row["state"]] = counts.get(row["state"], 0) + 1
     return {"rows": rows, "counts": counts}
+
+
+MIN_RULE_AGE = 24 * 3600  # seconds a one-off rule must exist before it may end by itself
+
+
+def auto_end_eligible(rule: dict, now: float) -> bool:
+    """True for a one-off, non-remediation rule created at least MIN_RULE_AGE before now."""
+    if rule.get("permanent") is not False or rule.get("mechanism") == "remediation":
+        return False
+    try:
+        created = calendar.timegm(time.strptime(rule.get("created_at") or "", "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return now - created >= MIN_RULE_AGE
+
+
+def finished_on_devices(statuses: list[dict], with_software: set[str]) -> bool:
+    """True when every listed device reports the removal done and none still has the software."""
+    if not statuses:
+        return False
+    for status in statuses:
+        device_id = status.get("deviceId")
+        if not device_id or device_id in with_software:
+            return False
+        if STATES.get(status.get("installState", ""), "unknown") not in (
+            "removed",
+            "not_applicable",
+        ):
+            return False
+    return True
 
 
 def main(argv: list[str]) -> int:

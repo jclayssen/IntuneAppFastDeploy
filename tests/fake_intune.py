@@ -342,6 +342,7 @@ class FakeIntune:
         return [
             {
                 "id": f"{app_id}_{device_id}",
+                "deviceId": device_id,
                 "deviceName": self.devices[device_id]["deviceName"],
                 "userPrincipalName": self.devices[device_id]["userPrincipalName"],
                 "installState": state,
