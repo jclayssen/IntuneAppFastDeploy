@@ -40,6 +40,8 @@ def test_real_ids_are_accepted(value: str) -> None:
         "\u00dcn\u00ef.Code",
         "A." + "b" * 200,
         "A.B\n",
+        "A\\B.C",
+        "A.B\\C",
         "A.B\x7f",
         "",
         None,

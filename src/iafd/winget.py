@@ -88,7 +88,7 @@ ERRORS = ("no_winget", "winget_too_old", "winget_failed", "timeout", "parse_fail
 
 _BAD_ID = "error.updates_bad_id"
 # Copied from the PackageIdentifier of winget's manifest schema (checked, identical).
-_ID = re.compile(r'[^.\s\/:*?"<>|\x01-\x1f]{1,32}(\.[^.\s\/:*?"<>|\x01-\x1f]{1,32}){1,7}')
+_ID = re.compile(r'[^.\s\\/:*?"<>|\x01-\x1f]{1,32}(\.[^.\s\\/:*?"<>|\x01-\x1f]{1,32}){1,7}')
 _HEX_CODE = re.compile(r"0x[0-9A-Fa-f]{1,8}")
 _MAX_ID_LENGTH = 128
 _MAX_VERSION_LENGTH = 64
