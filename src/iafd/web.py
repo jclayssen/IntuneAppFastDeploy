@@ -53,6 +53,7 @@ MULTIPART_OVERHEAD = 1024 * 1024
 DEVICE_SCAN_LIMIT = 200
 
 removal_log = logging.getLogger("iafd.removals")
+app_log = logging.getLogger("iafd.apps")
 
 
 def available_languages() -> dict[str, str]:
@@ -363,6 +364,9 @@ def create_app(
             "can_promote": stage == "pilot" and bool(wanted),
             "sync": sync,
             "can_apply": any(sync.values()),
+            "depends_on": publish.dependencies(relationships),
+            # Its rule is ended from Removals: the page offers no deletion.
+            "removal_rule": publish.is_rule_app(app_data, removals),
         }
 
     @app.get("/api/apps/{app_id}")
@@ -441,6 +445,20 @@ def create_app(
             return app_detail(graph, app_id)
         finally:
             graph.close()
+
+    @app.post("/api/apps/{app_id}/delete")
+    def app_delete(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Delete an app from Intune; the devices keep the software."""
+        app_id = identifier(app_id)
+        session = current(request)
+        graph = make_graph(session)
+        try:
+            result = publish.delete_app(graph, store, removals, app_id, body.get("confirm"))
+        finally:
+            graph.close()
+        # The name is quoted: a name set in the portal cannot start a line of its own.
+        app_log.info("application %s %r deleted by %s", app_id, result["name"], session.login)
+        return result
 
     @app.get("/api/groups")
     def groups(request: Request, q: str = "") -> dict:

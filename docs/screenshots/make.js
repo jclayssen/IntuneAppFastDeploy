@@ -92,6 +92,25 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await onPage.locator(`button:has-text("${t("action.cancel")}")`).click();
   await onPage.locator("summary").click();
 
+  // 22. Deleting the application: what goes with it, and its name to type (cancelled here).
+  await page.locator(".head").locator(`button:has-text("${t("app.delete")}")`).click();
+  const deleting = page.locator(".notice.confirm");
+  await deleting.locator("input").fill("7-Zip 23.01 (x64 edition)");
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    if (document.activeElement) document.activeElement.blur();
+    window.scrollTo(0, 0);
+  });
+  // The title and its buttons with the question below them; the sticky menu stays out.
+  const top = await page.locator("main .head").boundingBox();
+  const box = await deleting.boundingBox();
+  await page.screenshot({
+    path: path.join(out, "22-delete-app.png"),
+    fullPage: true,
+    clip: { x: box.x - 12, y: top.y - 12, width: box.width + 24, height: box.y + box.height - top.y + 24 },
+  });
+  await deleting.locator(`button:has-text("${t("action.cancel")}")`).click();
+
   // 4. Update: give the link.
   await page.locator(".head").locator(`button:has-text("${t("action.update")}")`).click();
   await page.fill("input[type=url]", "https://www.7-zip.org/a/7z2408-x64.msi");

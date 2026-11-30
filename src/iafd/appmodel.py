@@ -13,6 +13,7 @@ from . import removal
 WIN32 = "#microsoft.graph.win32LobApp"
 ASSIGNMENT = "#microsoft.graph.mobileAppAssignment"
 SUPERSEDENCE = "#microsoft.graph.mobileAppSupersedence"
+DEPENDENCY = "#microsoft.graph.mobileAppDependency"
 RULE_PRODUCT = "#microsoft.graph.win32LobAppProductCodeRule"
 RULE_FILE = "#microsoft.graph.win32LobAppFileSystemRule"
 RULE_REGISTRY = "#microsoft.graph.win32LobAppRegistryRule"

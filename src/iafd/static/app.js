@@ -423,7 +423,8 @@ export function showLocked(feature, tab) {
   );
 }
 
-async function showApps() {
+// `flash` is a text to show above the list; a click event passed in by a button is not one.
+async function showApps(flash = null) {
   setRoute("#/apps");
   drawNav("apps");
   const list = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
@@ -437,6 +438,7 @@ async function showApps() {
       button(t("action.new_app"), () => showWizard(null)),
     ),
     config.config_writable ? null : h("div", { class: "notice error", role: "alert" }, t("error.config_not_writable")),
+    typeof flash === "string" ? h("div", { class: "notice ok", role: "status" }, flash) : null,
     list,
   );
   let apps;
@@ -966,6 +968,7 @@ async function showApp(appId, flash = null) {
   const { app } = detail;
   const stageClass = { production: "ok", pilot: "pilot", assigned: "info" }[detail.stage] || "idle";
   const message = h("div", {});
+  const deleteHost = h("div", {});
   const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), detail.rollout.pilot, { ring: "pilot" });
   const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), detail.rollout.prod, { ring: "prod" });
   const notifications = notifySelect(detail.rollout.notifications);
@@ -995,8 +998,11 @@ async function showApp(appId, flash = null) {
       h("h1", {}, app.name, " ", h("span", { class: `badge ${stageClass}` }, t(`stage.${detail.stage}`))),
       button(t("action.back"), showApps, "ghost"),
       button(t("action.update"), () => showWizard(appId)),
+      // The application of a removal rule goes when its rule ends, from Removals.
+      detail.removal_rule ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
     ),
     flash ? h("div", { class: "notice ok", role: "status" }, flash) : null,
+    deleteHost,
     detail.newer.length
       ? h("div", { class: "notice" }, t("app.superseded_by", { name: detail.newer.map((item) => `${item.name} ${item.version}`).join(", ") }))
       : null,
@@ -1064,6 +1070,38 @@ async function showApp(appId, flash = null) {
     ),
     uninstallPanel(detail, appId),
   );
+}
+
+// Deleting the application from Intune, once its exact name is typed (the server checks
+// it too). What goes with it is said first: the software itself stays on the devices.
+function askDeleteApp(detail, appId, host, trigger) {
+  const { app } = detail;
+  const versions = (items) => items.map((item) => `${item.name} ${item.version}`.trim()).join(", ");
+  const typed = input("", { "aria-label": t("app.delete_type"), autocomplete: "off" });
+  const content = h(
+    "div",
+    {},
+    h("p", {}, t("app.delete_confirm", { name: app.name })),
+    notes(
+      t("app.delete_keeps_software"),
+      detail.assignments.length ? t("app.delete_assignments", { count: detail.assignments.length }) : null,
+      detail.newer.length ? t("app.delete_newer", { names: versions(detail.newer) }) : null,
+      detail.older.length ? t("app.delete_older", { names: versions(detail.older) }) : null,
+      detail.depends_on.length ? t("app.delete_depends", { names: versions(detail.depends_on) }) : null,
+    ),
+    field(t("app.delete_type"), typed),
+  );
+  confirmInline(host, content, t("app.delete"), async () => {
+    host.replaceChildren(h("p", { class: "muted", role: "status" }, t("app.deleting")));
+    try {
+      // The button stays off while Intune works: a second click would ask again.
+      await busy(trigger, () => api("POST", `/api/apps/${encodeURIComponent(appId)}/delete`, { confirm: typed.value }));
+      showApps(t("app.deleted", { name: app.name }));
+    } catch (error) {
+      host.replaceChildren(errorBox(error));
+    }
+  });
+  typed.focus();
 }
 
 // Removing an Intune-managed application from some devices: Intune itself does it,
