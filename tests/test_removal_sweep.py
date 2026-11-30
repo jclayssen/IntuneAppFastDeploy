@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iafd import web
-from iafd.auth import COOKIE
+from iafd.auth import COOKIE, AuthError
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS
 from iafd.removalsweep import CHECK_INTERVAL, Inventory
 
@@ -49,12 +49,12 @@ def wait(client, job):
     raise AssertionError("job did not finish")
 
 
-def create_rule(client, name=JAVA, permanent=False, device_ids=None):
+def create_rule(client, name=JAVA, permanent=False, device_ids=None, targets=None):
     body = {"config": {"names": [name]}, "confirm": name, "permanent": permanent}
     if device_ids:
         body["device_ids"] = device_ids
     else:
-        body["targets"] = [{"type": "allDevices"}]
+        body["targets"] = targets or [{"type": "allDevices"}]
     job = wait(client, client.post("/api/removals", json=body).json())
     assert job["state"] == "done", job
     return job["result"]["removal"]["id"]
@@ -85,6 +85,18 @@ def device_named(intune, name):
 
 def session_of(client):
     return client.app.state.demo_auth.session(None)
+
+
+def stamp(moment):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+def warnings_logged(caplog):
+    return [
+        record
+        for record in caplog.records
+        if record.name == "iafd.removals" and record.levelno >= logging.WARNING
+    ]
 
 
 # --------------------------------------------------------------------------- which rules end
@@ -138,6 +150,94 @@ def test_a_rule_is_kept_while_a_listed_device_still_has_the_software(client):
     # Intune still reports the removal done there: only the inventory says otherwise.
     assert client.get(f"/api/removals/{rule_id}").json()["results"]["counts"] == {"removed": 2}
     sign_in(client)
+    assert rule_ids(client) == [rule_id] and rule_id in intune.apps
+
+
+def test_a_picked_device_intune_does_not_list_yet_keeps_the_rule(client):
+    intune = client.app.state.intune
+    rule_id = picked_rule(client, "PC-COMPTA-02")
+    sync(client)
+    # Later, a second device that still has the software is picked.
+    late = device_named(intune, "PC-COMPTA-03")
+    answer = client.post(f"/api/removals/{rule_id}/devices", json={"device_ids": [late]})
+    assert answer.status_code == 200
+    group_id = answer.json()["rule"]["device_group"]["id"]
+    # Intune has not taken the new member into account yet (up to an hour): it only
+    # lists the first device, which is done.
+    intune.groups[group_id]["members"].discard("obj-" + late)
+    results = client.get(f"/api/removals/{rule_id}").json()["results"]
+    assert [(row["device"], row["state"]) for row in results["rows"]] == [
+        ("PC-COMPTA-02", "removed")
+    ]
+    sign_in(client)
+    assert rule_ids(client) == [rule_id] and rule_id in intune.apps and group_id in intune.groups
+
+
+@pytest.mark.parametrize("everyone", ["allDevices", "allUsers"])
+def test_an_unlisted_device_with_the_software_keeps_a_rule_aimed_at_everyone(client, everyone):
+    intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
+    rule_id = create_rule(client, targets=[{"type": everyone}])
+    sync(client)
+    # A device gets the software and has not checked in since: Intune does not list it.
+    newcomer = device_named(intune, "PC-ATELIER-04")
+    intune.installed[newcomer] = [*intune.installed[newcomer], JAVA_ENTRY]
+    intune.unlisted_devices.add(newcomer)
+    assert client.get(f"/api/removals/{rule_id}").json()["results"]["counts"] == {"removed": 2}
+    sign_in(client)
+    assert rule_ids(client) == [rule_id] and rule_id in intune.apps
+    # Once that device has acted, the rule ends.
+    intune.unlisted_devices.clear()
+    intune.sync()
+    result = sweeper.run(session_of(client))
+    assert [entry["id"] for entry in result.ended] == [rule_id] and rule_id not in intune.apps
+
+
+def change_targets(client, rule_id):
+    body = {"targets": [{"type": "allDevices"}, {"type": "allUsers"}]}
+    assert client.put(f"/api/removals/{rule_id}/targets", json=body).status_code == 200
+
+
+def change_settings(client, rule_id):
+    body = {"config": {"names": [JAVA], "timeout_seconds": 900}, "confirm": JAVA}
+    assert wait(client, client.put(f"/api/removals/{rule_id}", json=body).json())["state"] == "done"
+
+
+@pytest.mark.parametrize("change", [change_targets, change_settings])
+def test_a_rule_changed_less_than_a_day_ago_waits(client, change):
+    intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
+    rule_id = create_rule(client)
+    sync(client)
+    now = time.time()
+    # Created three days ago, changed now.
+    sweeper.removals.save({**sweeper.removals.get(rule_id), "created_at": stamp(now - 3 * 86400)})
+    change(client, rule_id)
+    sweeper.clock = lambda: now + 23 * 3600
+    result = sweeper.run(session_of(client))
+    assert result.completed is True and result.ended == []
+    assert rule_ids(client) == [rule_id] and rule_id in intune.apps
+    sweeper.clock = lambda: now + 25 * 3600
+    result = sweeper.run(session_of(client))
+    assert [entry["id"] for entry in result.ended] == [rule_id] and rule_id not in intune.apps
+
+
+def test_a_rule_changed_during_the_check_is_judged_again(client):
+    intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
+    rule_id = create_rule(client)
+    sync(client)
+    judge = sweeper._finished
+
+    def judged_then_changed(graph, rule, inventory):
+        finished = judge(graph, rule, inventory)
+        assert finished is True
+        change_targets(client, rule_id)  # an administrator changes it meanwhile
+        return finished
+
+    sweeper._finished = judged_then_changed
+    result = sweeper.run(session_of(client))
+    assert result.ended == [] and result.completed is True
     assert rule_ids(client) == [rule_id] and rule_id in intune.apps
 
 
@@ -249,7 +349,7 @@ def test_an_inventory_built_from_every_device_is_enough(client):
     assert rule_ids(client) == [] and rule_id not in intune.apps
 
 
-def test_an_incomplete_inventory_does_not_complete_the_check(client, monkeypatch):
+def test_an_incomplete_inventory_does_not_complete_the_check(client, monkeypatch, caplog):
     intune = client.app.state.intune
     rule_id = create_rule(client)
     sync(client)
@@ -258,6 +358,18 @@ def test_an_incomplete_inventory_does_not_complete_the_check(client, monkeypatch
     sign_in(client)
     assert rule_ids(client) == [rule_id] and rule_id in intune.apps
     assert client.app.state.removal_sweeper.last_done is None
+    [warning] = warnings_logged(caplog)
+    assert warning.getMessage().startswith(
+        "removal check not completed: the inventory is incomplete (device scan limit reached)"
+    )
+
+
+def test_an_empty_inventory_does_not_complete_the_check(client, caplog):
+    sweeper = client.app.state.removal_sweeper
+    sweeper.read_inventory = lambda _session: Inventory([], None, True)
+    assert sweeper.run(session_of(client)).completed is False
+    [warning] = warnings_logged(caplog)
+    assert warning.getMessage().startswith("removal check not completed: the inventory is empty")
 
 
 def test_a_refused_deletion_stops_the_check_without_completing_it(client):
@@ -265,6 +377,8 @@ def test_a_refused_deletion_stops_the_check_without_completing_it(client):
     first = create_rule(client)
     second = create_rule(client, "TeamViewer")
     sync(client)
+    assigned = {rule_id: list(intune.assignments[rule_id]) for rule_id in (first, second)}
+    assert assigned[first] and assigned[second]
     intune.refuse_app_delete = True
     sign_in(client)
     listed = client.get("/api/removals").json()
@@ -273,6 +387,59 @@ def test_a_refused_deletion_stops_the_check_without_completing_it(client):
     assert client.app.state.removal_sweeper.last_done is None
     # The check stopped at the first refusal: the second rule was not tried.
     assert [call for call in intune.calls if call[0] == "DELETE"] == [("DELETE", f"/{first}")]
+    # The refused application targets its devices again, as its rule says.
+    assert {rule_id: intune.assignments[rule_id] for rule_id in assigned} == assigned
+    assert intune.apps[first]["isAssigned"] is True
+
+
+def test_a_refused_group_deletion_does_not_stop_the_check(client):
+    intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
+    rule_id = picked_rule(client)
+    group = client.get(f"/api/removals/{rule_id}").json()["rule"]["device_group"]
+    sync(client)
+    intune.refuse_group_delete = True
+    sign_in(client)
+    body = client.get("/api/removals").json()
+    assert body["rules"] == [] and rule_id not in intune.apps
+    [entry] = body["ended"]
+    assert entry["id"] == rule_id and entry["automatic"] is True
+    assert entry["group_left"] == group["name"] and group["id"] in intune.groups
+    assert sweeper.last_done is not None
+
+
+@pytest.mark.parametrize("moment", ["before the inventory", "after the inventory"])
+def test_a_session_ended_during_a_check_stops_it_without_completing_it(
+    client, monkeypatch, caplog, moment
+):
+    intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
+    auth = client.app.state.demo_auth
+    first = create_rule(client)
+    second = create_rule(client, "TeamViewer")
+    sync(client)
+
+    def signed_out(_session):
+        raise AuthError("error.session_expired")
+
+    if moment == "before the inventory":
+        monkeypatch.setattr(auth, "token", signed_out)
+    else:
+        read = sweeper.read_inventory
+
+        def read_then_sign_out(session):
+            inventory = read(session)
+            monkeypatch.setattr(auth, "token", signed_out)  # logged out meanwhile
+            return inventory
+
+        sweeper.read_inventory = read_then_sign_out
+    sign_in(client)
+    assert sweeper.running is False and sweeper.last_done is None
+    assert sorted(rule_ids(client)) == sorted([first, second])
+    assert first in intune.apps and second in intune.apps
+    # One line says why, without a traceback, instead of one per remaining rule.
+    [warning] = warnings_logged(caplog)
+    assert warning.exc_info is None and "error.session_expired" in warning.getMessage()
 
 
 def test_a_rule_with_a_group_waits_for_someone_allowed_to_delete_it(client):

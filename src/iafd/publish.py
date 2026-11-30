@@ -297,7 +297,7 @@ def publish_removal(
         "config": config,
         "targets": wanted,
         "permanent": bool(permanent),
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "created_at": _stamp(),
         "created_by": user,
     }
     return store.save(rule)
@@ -323,13 +323,15 @@ def update_removal(
     patch = {"@odata.type": appmodel.WIN32, "committedContentVersion": version}
     patch.update(removal.content_fields(config))
     graph.patch_app(rule["app_id"], patch)
-    return store.save({**rule, "config": config, "label": config["names"][0]})
+    return store.save(
+        {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}
+    )
 
 
 def retarget_removal(graph: Graph, store: RemovalStore, rule: dict, targets: list | None) -> dict:
     wanted = removal_targets(targets)
     graph.assign(rule["app_id"], appmodel.uninstall_assignments(wanted))
-    return store.save({**rule, "targets": wanted})
+    return store.save({**rule, "targets": wanted, "changed_at": _stamp()})
 
 
 def removal_devices(
@@ -391,7 +393,8 @@ def target_devices(
             continue
         graph.add_group_member(group["id"], object_id)
         group["devices"].append({"id": device["id"], "name": name})
-    rule = store.save({**rule, "device_group": group})
+    # Stamped here too: the group has its new members even if the assignment below fails.
+    rule = store.save({**rule, "device_group": group, "changed_at": _stamp()})
     targets = [t for t in rule["targets"] if t.get("id") != group["id"]]
     targets.append({"type": "group", "id": group["id"], "name": group["name"]})
     return retarget_removal(graph, store, rule, targets), missing
@@ -403,22 +406,17 @@ def finish_removal(
     """Stop a rule: no device is targeted any more, its Intune objects go, and it is kept.
 
     The rule moves to the history. A failure on the application stops everything and
-    changes nothing here. Once the application is gone, a group that cannot be deleted
-    does not keep the rule: it is noted in the history entry instead. Returns that
-    entry, or None when the rule was already gone from the store.
+    leaves the rule as it was (a refused deletion puts the assignments back). Once the
+    application is gone, a group that cannot be deleted does not keep the rule: it is
+    noted in the history entry instead. Returns that entry, or None when the rule was
+    already gone from the store.
     """
     app_gone = False
     group_left = ""
     # An on-demand rule left by an older version has nothing in Intune to clean (its
     # script, if any, is deleted in the portal under Devices > Scripts and remediations).
     if rule.get("mechanism") != "remediation":
-        try:
-            graph.assign(rule["app_id"], [])
-            graph.delete_app(rule["app_id"])
-        except GraphError as exc:
-            if exc.status != 404:
-                raise
-            app_gone = True  # already deleted in the portal: nothing left to clean
+        app_gone = _delete_removal_app(graph, rule)
         group = rule.get("device_group")
         if group:
             try:
@@ -438,13 +436,49 @@ def finish_removal(
         "names": list(rule.get("config", {}).get("names", [])),
         "created_at": rule.get("created_at", ""),
         "created_by": rule.get("created_by", ""),
-        "ended_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ended_at": _stamp(),
         "ended_by": ended_by,
         "automatic": automatic,
         "app_already_gone": app_gone,
         "group_left": group_left,
     }
     return entry if store.end(rule["id"], entry) else None
+
+
+def _delete_removal_app(graph: Graph, rule: dict) -> bool:
+    """Unassign and delete a rule's application; True when it was already gone (404)."""
+    try:
+        graph.assign(rule["app_id"], [])
+    except GraphError as exc:
+        if exc.status != 404:
+            raise
+        return True
+    try:
+        graph.delete_app(rule["app_id"])
+    except Exception as exc:
+        if isinstance(exc, GraphError) and exc.status == 404:
+            return True
+        # The rule stays: its application must target what it stores again.
+        _put_assignments_back(graph, rule)
+        raise
+    return False
+
+
+def _put_assignments_back(graph: Graph, rule: dict) -> None:
+    try:
+        graph.assign(rule["app_id"], appmodel.uninstall_assignments(rule.get("targets") or []))
+    except Exception as exc:  # noqa: BLE001 - the refused deletion is the error to report
+        log.warning(
+            "removal rule %s: its application was not deleted and its assignments could not "
+            "be put back (%s): it targets no device until its targets are saved again",
+            rule["id"],
+            f"HTTP {exc.status} {exc.code}" if isinstance(exc, GraphError) else type(exc).__name__,
+        )
+
+
+def _stamp() -> str:
+    """Now, in UTC, as rules and their history store it."""
+    return datetime.now(UTC).strftime(removal.STAMP)
 
 
 def _old(item: dict, error: Exception | None = None) -> dict:

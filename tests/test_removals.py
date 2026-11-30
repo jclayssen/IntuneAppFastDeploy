@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import logging
 import re
 import time
 import zipfile
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from iafd import appmodel, protected, publish, removal
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, missing_permissions
-from iafd.graph import Graph
+from iafd.graph import Graph, GraphError
 from iafd.store import HISTORY_LIMIT, RemovalStore
 
 from .demo import BASE, build
@@ -727,10 +728,12 @@ def test_picking_devices_at_creation_needs_the_group_permissions():
 # --------------------------------------------------------------------------- history of ended rules
 
 
-def create_rule(client, name="Java 8 Update 201 (64-bit)", device_ids=None):
+def create_rule(client, name="Java 8 Update 201 (64-bit)", device_ids=None, targets=None):
     body = {"config": {"names": [name]}, "confirm": name}
     if device_ids:
         body["device_ids"] = device_ids
+    if targets:
+        body["targets"] = targets
     job = wait(client, client.post("/api/removals", json=body).json())
     assert job["state"] == "done", job
     return job["result"]["removal"]["id"]
@@ -771,6 +774,49 @@ def test_an_application_that_cannot_be_deleted_keeps_the_rule(client):
     assert client.post(f"/api/removals/{rule_id}/finish").status_code >= 400
     listed = client.get("/api/removals").json()
     assert [rule["id"] for rule in listed["rules"]] == [rule_id] and listed["ended"] == []
+
+
+def test_a_refused_deletion_puts_the_assignments_back(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client, targets=[{"type": "allDevices"}, {"type": "group", "id": GROUP}])
+    before = list(intune.assignments[rule_id])
+    assert len(before) == 2
+    intune.refuse_app_delete = True
+    assert client.post(f"/api/removals/{rule_id}/finish").status_code >= 400
+    # Unassigned before the refused deletion, then assigned again as the rule says.
+    assert intune.assignments[rule_id] == before and intune.apps[rule_id]["isAssigned"] is True
+
+
+class RefusingGraph:
+    """Unassigning works; deleting the application is refused, and so is assigning it again."""
+
+    def __init__(self) -> None:
+        self.assigned: list[list[dict]] = []
+
+    def assign(self, app_id: str, assignments: list[dict]) -> None:
+        self.assigned.append(assignments)
+        if assignments:
+            raise GraphError(503, "ServiceUnavailable", "try later")
+
+    def delete_app(self, app_id: str) -> None:
+        raise GraphError(403, "Forbidden", "scope tags")
+
+
+def test_assignments_that_cannot_be_put_back_are_logged(tmp_path, caplog):
+    store = RemovalStore(tmp_path)
+    rule = store.save({**stored_rule("r1"), "targets": [{"type": "allDevices"}]})
+    graph = RefusingGraph()
+    with pytest.raises(GraphError) as caught:
+        publish.finish_removal(graph, store, rule, "x", False)
+    assert caught.value.status == 403  # the error that matters, not the second one
+    assert graph.assigned == [[], appmodel.uninstall_assignments(rule["targets"])]
+    [warning] = [
+        record
+        for record in caplog.records
+        if record.name == "iafd.removals" and record.levelno == logging.WARNING
+    ]
+    assert "r1" in warning.getMessage() and "HTTP 503" in warning.getMessage()
+    assert store.get("r1") == rule and store.ended() == []
 
 
 def test_an_application_deleted_in_the_portal_ends_the_rule_and_says_so(client):
@@ -877,3 +923,72 @@ def test_a_rule_with_a_bad_creation_date_is_not_eligible(created_at):
 def test_a_rule_without_a_permanent_flag_is_not_eligible():
     now = time.time()
     assert removal.auto_end_eligible({"created_at": _created(25 * 3600, now)}, now) is False
+
+
+@pytest.mark.parametrize(
+    ("created_hours", "changed_hours", "expected"),
+    [
+        (72, 23, False),  # changed less than a day ago
+        (72, 25, True),
+        (23, 72, False),  # the later of the two counts
+        (72, None, True),
+    ],
+)
+def test_the_day_counts_from_the_last_change(created_hours, changed_hours, expected):
+    now = time.time()
+    rule = {"permanent": False, "created_at": _created(created_hours * 3600, now)}
+    if changed_hours is not None:
+        rule["changed_at"] = _created(changed_hours * 3600, now)
+    assert removal.auto_end_eligible(rule, now) is expected
+
+
+@pytest.mark.parametrize("changed_at", [None, "", "yesterday", "2026-13-40T99:00:00Z", 5])
+def test_a_bad_change_date_is_ignored(changed_at):
+    now = time.time()
+    rule = {"permanent": False, "created_at": _created(25 * 3600, now), "changed_at": changed_at}
+    assert removal.auto_end_eligible(rule, now) is True
+
+
+def test_a_good_change_date_does_not_make_up_for_a_bad_creation_date():
+    now = time.time()
+    rule = {"permanent": False, "created_at": "yesterday", "changed_at": _created(72 * 3600, now)}
+    assert removal.auto_end_eligible(rule, now) is False
+
+
+@pytest.mark.parametrize("change", ["targets", "settings", "devices"])
+def test_changing_a_rule_records_when(client, change):
+    name = "Google Chrome"
+    rule_id = create_rule(client, name)
+    assert "changed_at" not in client.get(f"/api/removals/{rule_id}").json()["rule"]
+    if change == "targets":
+        body = {"targets": [{"type": "allDevices"}]}
+        assert client.put(f"/api/removals/{rule_id}/targets", json=body).status_code == 200
+    elif change == "settings":
+        body = {"config": {"names": [name], "timeout_seconds": 900}, "confirm": name}
+        assert wait(client, client.put(f"/api/removals/{rule_id}", json=body).json())["state"] == (
+            "done"
+        )
+    else:
+        device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+        body = {"device_ids": [device]}
+        assert client.post(f"/api/removals/{rule_id}/devices", json=body).status_code == 200
+    rule = client.get(f"/api/removals/{rule_id}").json()["rule"]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", rule["changed_at"])
+    assert rule["changed_at"] >= rule["created_at"]
+
+
+def test_devices_added_to_the_group_count_as_a_change_even_if_the_assignment_fails(
+    client, monkeypatch
+):
+    rule_id = create_rule(client, "Google Chrome")
+    device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+
+    def refused(*_args):
+        raise GraphError(503, "ServiceUnavailable", "try later")
+
+    monkeypatch.setattr(publish, "retarget_removal", refused)
+    body = {"device_ids": [device]}
+    assert client.post(f"/api/removals/{rule_id}/devices", json=body).status_code >= 400
+    rule = client.get(f"/api/removals/{rule_id}").json()["rule"]
+    assert [item["id"] for item in rule["device_group"]["devices"]] == [device]
+    assert rule["changed_at"] >= rule["created_at"]

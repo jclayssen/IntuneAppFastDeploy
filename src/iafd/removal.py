@@ -367,17 +367,53 @@ def status_rows(statuses: list[dict]) -> dict:
 
 
 MIN_RULE_AGE = 24 * 3600  # seconds a one-off rule must exist before it may end by itself
+STAMP = "%Y-%m-%dT%H:%M:%SZ"  # UTC, how ``created_at`` and ``changed_at`` are written
+# Targets that reach every device with the software, whether Intune lists it or not.
+# All users is treated like All devices: a device used by a licensed user is reached.
+EVERYONE = ("allDevices", "allUsers")
+
+
+def _moment(value: object) -> float | None:
+    """Seconds since the epoch of a stored stamp; None when it is missing or malformed."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(value, STAMP)))
+    except (ValueError, OverflowError):
+        return None
 
 
 def auto_end_eligible(rule: dict, now: float) -> bool:
-    """True for a one-off, non-remediation rule created at least MIN_RULE_AGE before now."""
+    """True for a one-off, non-remediation rule left unchanged for at least MIN_RULE_AGE.
+
+    The age counts from the later of ``created_at`` and ``changed_at`` (targets, picked
+    devices or settings changed). A malformed ``changed_at`` is ignored; a malformed
+    ``created_at`` makes the rule not eligible.
+    """
     if rule.get("permanent") is not False or rule.get("mechanism") == "remediation":
         return False
-    try:
-        created = calendar.timegm(time.strptime(rule.get("created_at") or "", "%Y-%m-%dT%H:%M:%SZ"))
-    except (ValueError, TypeError, OverflowError):
+    created = _moment(rule.get("created_at"))
+    if created is None:
         return False
-    return now - created >= MIN_RULE_AGE
+    changed = _moment(rule.get("changed_at"))
+    since = created if changed is None else max(created, changed)
+    return now - since >= MIN_RULE_AGE
+
+
+def known_target_has_software(rule: dict, with_software: set[str]) -> bool:
+    """True when a device the rule is known to target still has the software.
+
+    Intune may not list such a device yet: a device picked one by one can take up to an
+    hour to count as a member of the rule's group, and under All devices or All users
+    every device with the software is targeted, checked in since or not.
+    """
+    if not with_software:
+        return False
+    if any(target.get("type") in EVERYONE for target in rule.get("targets") or []):
+        return True
+    still_there = {device_id.casefold() for device_id in with_software}
+    picked = (rule.get("device_group") or {}).get("devices") or []
+    return any(str(device.get("id") or "").casefold() in still_there for device in picked)
 
 
 def finished_on_devices(statuses: list[dict], with_software: set[str]) -> bool:

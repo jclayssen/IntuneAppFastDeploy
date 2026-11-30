@@ -47,6 +47,8 @@ class FakeIntune:
         self.refuse_app_delete = False  # DELETE of an application answers 403
         self.detected_list_empty = False  # a new tenant: Intune has no software list yet
         self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
+        # Devices deviceStatuses leaves out: they have not checked in since the assignment.
+        self.unlisted_devices: set[str] = set()
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -352,6 +354,7 @@ class FakeIntune:
                 "lastSyncDateTime": "2026-11-26T09:30:00Z",
             }
             for device_id, state in sorted(results.items())
+            if device_id not in self.unlisted_devices
         ]
 
     def _detected(self, device_id: str | None = None) -> list[dict]:

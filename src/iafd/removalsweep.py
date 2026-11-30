@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import publish, removal
-from .auth import Session
+from .auth import AuthError, Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
 from .store import RemovalStore
@@ -64,6 +64,16 @@ def _reason(exc: Exception) -> str:
     if isinstance(exc, GraphError):
         return f"HTTP {exc.status} {exc.code}"
     return type(exc).__name__
+
+
+def _signed_out(exc: AuthError, ended: list[dict]) -> SweepResult:
+    """The session that started the check expired or signed out: stop, not completed."""
+    log.warning(
+        "removal check stopped: the session that started it ended (%s); "
+        "the next sign-in tries again",
+        exc.code,
+    )
+    return SweepResult(False, ended)
 
 
 class RemovalSweeper:
@@ -119,7 +129,13 @@ class RemovalSweeper:
         except GraphError as exc:
             log.warning("Removal rules not checked: inventory unreadable (%s)", _reason(exc))
             return SweepResult(False, [])
+        except AuthError as exc:
+            return _signed_out(exc, [])
         if not inventory.complete or not inventory.groups:
+            log.warning(
+                "removal check not completed: the inventory is %s; the next sign-in tries again",
+                "empty" if inventory.complete else "incomplete (device scan limit reached)",
+            )
             return SweepResult(False, [])
         can_groups = not missing_permissions("device_groups", session.permissions)
         skipped = False
@@ -139,6 +155,8 @@ class RemovalSweeper:
                     entry = self._end(graph, session, rule)
                 except _Refused:
                     return SweepResult(False, ended)
+                except AuthError as exc:  # every remaining rule would fail the same way
+                    return _signed_out(exc, ended)
                 except Exception as exc:  # one rule's error must not keep the others waiting
                     log.warning(
                         "removal rule %s not checked: %s",
@@ -161,7 +179,9 @@ class RemovalSweeper:
         return SweepResult(not skipped, ended)
 
     def _finished(self, graph: Graph, rule: dict, inventory: Inventory) -> bool:
-        """Every device Intune lists for the rule is done, and none still has the software."""
+        """Every device Intune lists for the rule is done, and no device it targets still
+        has the software: listed ones, picked ones, and any under All devices or All users.
+        """
         try:
             statuses = graph.device_statuses(rule["app_id"])
         except GraphError as exc:
@@ -176,15 +196,22 @@ class RemovalSweeper:
                 )
                 return False
             return True  # its application is gone: only the rule is left to clean
-        with_software = publish.removal_devices(
-            graph, inventory.groups, inventory.owners, rule["config"]
+        with_software = set(
+            publish.removal_devices(graph, inventory.groups, inventory.owners, rule["config"])
         )
-        return removal.finished_on_devices(statuses, set(with_software))
+        # Intune only lists the devices it has heard from: wait for the ones the tool knows.
+        if removal.known_target_has_software(rule, with_software):
+            return False
+        return removal.finished_on_devices(statuses, with_software)
 
     def _end(self, graph: Graph, session: Session, rule: dict) -> dict | None:
-        """End a rule; None when an administrator ended it meanwhile."""
+        """End a rule; None when an administrator ended or changed it meanwhile."""
         current = self.removals.get(rule["id"])
         if current is None:
+            return None
+        if current != rule:
+            # What was judged is no longer what is stored: the next check judges it again.
+            log.info("removal rule %s changed during the check: kept", rule["id"])
             return None
         try:
             return publish.finish_removal(
