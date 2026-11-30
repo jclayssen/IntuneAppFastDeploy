@@ -629,10 +629,12 @@ def create_app(
             removal_log.warning(
                 "removal rules not read back from Intune (HTTP %s %s)", exc.status, exc.code
             )
+            # A fixed key, never text taken from the error: the details stay in the log.
+            refused = exc.status in (401, 403)
             entry = {
                 "until": time.time() + RECOVERY_RETRY,
                 "unreadable": [],
-                "error": describe_error(exc)["code"],
+                "error": "error.graph_forbidden" if refused else "error.graph",
             }
         finally:
             graph.close()
