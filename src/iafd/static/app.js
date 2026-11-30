@@ -69,6 +69,8 @@ let screenNumber = 0;
 // Whether someone is signed in: the sections a person may open come with their profile.
 let signedIn = false;
 
+export const currentScreen = () => screenNumber;
+
 export function setRoute(hash) {
   screenNumber += 1;
   if (location.hash === hash) return;

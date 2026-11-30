@@ -7,6 +7,7 @@ import {
   busy,
   button,
   config,
+  currentScreen,
   drawNav,
   errorBox,
   field,
@@ -102,8 +103,8 @@ function setUpForm(onDone) {
   const save = button(t("updates.set_up"), async (event) => {
     message.replaceChildren();
     try {
-      const done = await busy(event.target, () => api("POST", "/api/updates/collectors", { targets: editor.value().targets, time: time.value }));
-      onDone(done);
+      const result = await busy(event.target, () => api("POST", "/api/updates/collectors", { targets: editor.value().targets, time: time.value }));
+      onDone(result);
     } catch (error) {
       message.replaceChildren(errorBox(error));
     }
@@ -118,10 +119,14 @@ function setUpForm(onDone) {
   );
 }
 
+function hasCollector(health) {
+  return Object.keys(SCOPES).some((scope) => (health[scope]?.collectors || []).length);
+}
+
 function collectionPanel(data, onDone) {
   const { health } = data;
   const missing = health.missing || [];
-  const noCollector = !Object.keys(SCOPES).some((scope) => (health[scope]?.collectors || []).length);
+  const noCollector = !hasCollector(health);
   let action = null;
   if (missing.length) action = data.can_setup ? setUpForm(onDone) : config.scripts_write ? null : lockedNote("scripts_write");
   return h(
@@ -157,28 +162,42 @@ function deviceTable(devices, available) {
   return table(headers, rows);
 }
 
+let detailIds = 0;
+
 // One package: its row, and a hidden row under it that loads its devices the first time.
-function packageRows(pkg, columns) {
-  const body = h("td", { colSpan: columns }, h("p", { class: "muted" }, t("apps.loading")));
-  const detail = h("tr", { class: "sc-detail", hidden: true }, body);
-  let loaded = false;
+// What was opened and loaded is kept in ``memory`` (by package), so a new filter does not lose it.
+function packageRows(pkg, columns, memory) {
+  const state = memory.get(pkg.key) || { open: false, devices: null };
+  memory.set(pkg.key, state);
+  const body = h("td", { colSpan: columns });
+  const detail = h("tr", { class: "sc-detail", id: `up-detail-${++detailIds}`, hidden: !state.open }, body);
+  const showBody = (content) => body.replaceChildren(content);
   const load = async () => {
+    showBody(h("p", { class: "muted" }, t("apps.loading")));
     try {
       const query = new URLSearchParams({ scope: pkg.scope, id: pkg.id });
       const result = await api("GET", `/api/updates/devices?${query}`);
-      body.replaceChildren(deviceTable(result.devices, pkg.available));
-      loaded = true;
+      state.devices = result.devices;
+      showBody(deviceTable(state.devices, pkg.available));
     } catch (error) {
-      body.replaceChildren(errorBox(error));
+      showBody(errorBox(error));
     }
   };
-  const toggle = button(t("updates.show_devices"), async () => {
-    detail.hidden = !detail.hidden;
-    toggle.setAttribute("aria-expanded", String(!detail.hidden));
-    toggle.textContent = t(detail.hidden ? "updates.show_devices" : "updates.hide_devices");
-    if (!detail.hidden && !loaded) await load();
+  const toggle = button("", async () => {
+    state.open = !state.open;
+    sync();
+    if (state.open && !state.devices) await load();
   }, "ghost small");
-  toggle.setAttribute("aria-expanded", "false");
+  const sync = () => {
+    detail.hidden = !state.open;
+    toggle.setAttribute("aria-expanded", String(state.open));
+    toggle.setAttribute("aria-controls", detail.id);
+    toggle.setAttribute("aria-label", t(state.open ? "updates.hide_devices_for" : "updates.show_devices_for", { name: pkg.name }));
+    toggle.textContent = t(state.open ? "updates.hide_devices" : "updates.show_devices");
+  };
+  sync();
+  if (state.devices) showBody(deviceTable(state.devices, pkg.available));
+  else if (state.open) load();
   const row = h(
     "tr",
     {},
@@ -192,9 +211,9 @@ function packageRows(pkg, columns) {
   return { row, detail };
 }
 
-function packageTable(packages) {
+function packageTable(packages, memory) {
   const headers = [t("updates.col_app"), t("updates.col_id"), t("updates.col_scope"), t("updates.col_available"), t("updates.col_devices"), ""];
-  const pairs = packages.map((pkg) => packageRows(pkg, headers.length));
+  const pairs = packages.map((pkg) => packageRows(pkg, headers.length, memory));
   const node = table(headers, pairs.map((pair) => pair.row));
   // The hidden rows are not cells of the card layout: they join the table after its roles are set.
   pairs.forEach((pair) => pair.row.after(pair.detail));
@@ -211,6 +230,9 @@ export async function showUpdates(flash = null, refresh = false) {
   const collection = h("div");
   const list = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
   const note = h("p", { class: "hint" });
+  const listing = h("div", { hidden: true }, h("div", { class: "row" }, search, button(t("inventory.refresh"), (event) => busy(event.target, () => load(true)), "ghost")), note, list);
+  const memory = new Map();
+  const mine = currentScreen();
   let data = null;
 
   const draw = () => {
@@ -224,11 +246,13 @@ export async function showUpdates(flash = null, refresh = false) {
       list.replaceChildren(h("p", { class: "empty muted" }, t(words.length ? "apps.no_match" : "updates.empty")));
       return;
     }
-    list.replaceChildren(packageTable(rows));
+    list.replaceChildren(packageTable(rows, memory));
   };
   const done = (result) => {
+    if (mine !== currentScreen()) return; // the person left the page meanwhile
     const scopes = result.created.map(scopeLabel).join(", ");
-    const message = result.assigned === false ? { error: true, text: t("updates.created_not_assigned") } : t("updates.created", { scopes });
+    const doneText = result.created.length ? t("updates.created", { scopes }) : t("updates.already");
+    const message = result.assigned === false ? { error: true, text: t("updates.created_not_assigned") } : doneText;
     showUpdates(message, true);
   };
   const load = async (reload = false) => {
@@ -240,6 +264,8 @@ export async function showUpdates(flash = null, refresh = false) {
     }
     note.textContent = t("updates.note", { time: when(data.fetched_at) });
     collection.replaceChildren(collectionPanel(data, done));
+    // With no collector at all, the intro and the set-up are all there is to show.
+    listing.hidden = !hasCollector(data.health);
     draw();
   };
 
@@ -249,9 +275,7 @@ export async function showUpdates(flash = null, refresh = false) {
     flashBox(flash),
     h("p", { class: "hint sc-intro" }, t("updates.intro")),
     collection,
-    h("div", { class: "row" }, search, button(t("inventory.refresh"), (event) => busy(event.target, () => load(true)), "ghost")),
-    note,
-    list,
+    listing,
   );
   return load(refresh);
 }
