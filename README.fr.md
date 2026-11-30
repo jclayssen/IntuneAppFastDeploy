@@ -255,7 +255,7 @@ La suppression de la version la plus ancienne est annoncée sur l'écran de vér
 
 - Laissé tel quel, rien ne change : la nouvelle application est une copie de l'actuelle, et une mise à jour sur place n'envoie pas du tout ce réglage.
 - Modifié avec *Nouvelle application qui remplace l'actuelle* : la nouvelle application est créée avec la nouvelle valeur ; la version précédente garde la sienne.
-- Modifié avec *Modifier l'application existante* : l'outil demande à Intune de le changer sur l'application elle-même. Cette demande n'a pas été essayée sur un vrai tenant, et le portail Intune ne permet pas toujours ce changement sur une application existante : si Intune refuse, l'erreur est affichée et vous pouvez publier à nouveau avec la première méthode.
+- Modifié avec *Modifier l'application existante* : l'outil demande à Intune de le changer sur l'application elle-même. Le portail Intune ne permet pas toujours ce changement sur une application existante : si Intune refuse, l'erreur est affichée et vous pouvez publier à nouveau avec la première méthode.
 
 ### Paramètres avancés
 
@@ -279,7 +279,7 @@ En bas de l'écran de vérification, **Afficher les paramètres avancés** ouvre
 - Les valeurs sont vérifiées côté serveur : nombres entiers supérieurs à zéro, durée d'installation de 1440 minutes au plus, choix connus uniquement.
 - La page de l'application liste ces réglages sous **Paramètres avancés**, et **Modifier** les change sur place, sans nouvel installeur : voir ci-dessous.
 
-**Les changer sur une application qui existe.** Sur la page d'une application, ouvrez **Paramètres avancés**, cliquez sur **Modifier**, changez ce qu'il faut et cliquez sur **Enregistrer dans Intune**. L'outil n'envoie à Intune que les réglages qui diffèrent de ce que l'application a déjà ; son installeur, sa règle de détection, ses affectations et sa version ne sont pas touchés, et aucune nouvelle application n'est créée. Enregistrer sans rien changer n'envoie rien. Le changement est écrit dans Intune tout de suite. Cela n'a pas encore été essayé sur un vrai tenant, et ce qu'Intune fait ensuite sur les postes qui ont déjà l'application n'a pas été observé.
+**Les changer sur une application qui existe.** Sur la page d'une application, ouvrez **Paramètres avancés**, cliquez sur **Modifier**, changez ce qu'il faut et cliquez sur **Enregistrer dans Intune**. L'outil n'envoie à Intune que les réglages qui diffèrent de ce que l'application a déjà ; son installeur, sa règle de détection, ses affectations et sa version ne sont pas touchés, et aucune nouvelle application n'est créée. Enregistrer sans rien changer n'envoie rien. Le changement est écrit dans Intune tout de suite.
 
 <img src="docs/screenshots/fr/15-advanced-edit.png" alt="Paramètres avancés de la page d'une application en cours de modification : les champs de prérequis, le choix du redémarrage, la durée d'installation, et les boutons Annuler et Enregistrer dans Intune" width="780">
 
@@ -471,7 +471,6 @@ Sur la page d'une application Intune, **Désinstaller des postes** affecte cette
 
 - **Une désinstallation ne s'annule pas.** Pour retrouver le logiciel, il faut le réinstaller.
 - Les règles de désinstallation sont conservées dans `config/removals.json`, et relues dans Intune par une instance qui ne les a pas (voir [Une autre instance de l'outil](#une-autre-instance-de-loutil)). Rien n'est écrit dans les Notes de vos applications.
-- Le script a été testé sous Windows avec de vrais installeurs, mais pas encore à travers un vrai tenant Intune : faites votre première désinstallation sur un logiciel sans importance et un ou deux postes.
 
 ## Remplacer une version antérieure
 
@@ -549,7 +548,6 @@ Sur la page d'un script : **Modifier** (sous **Script**) n'envoie que ce qui a c
 - Le nom des postes arrive avec les résultats quand Graph laisse l'outil les lire (cela peut demander `DeviceManagementManagedDevices.Read.All`, l'autorisation de l'[inventaire des postes](#inventaire-des-postes)) ; sinon l'identifiant de chaque poste est affiché.
 - Les remédiations demandent une licence Windows Entreprise E3/E5 (ou équivalente) côté Intune, comme dans le portail.
 - `DeviceManagementScripts.ReadWrite.All` permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés, comme `DeviceManagementApps.ReadWrite.All` le permet déjà avec une application. Ne l'accordez que si vous créez des scripts depuis l'outil.
-- **Pas encore essayé sur un vrai tenant** : les scripts, leurs résultats et leurs affectations ne sont testés que contre l'Intune simulé des tests, et les modèles sur un vrai Windows. Faites votre premier script sur un groupe de test.
 
 ## Sur un serveur, en HTTPS
 
@@ -640,7 +638,7 @@ L'outil permet à la personne connectée de faire exécuter des programmes en SY
 - **Pas de flux clients publics.** Dans **Authentification → Paramètres avancés**, laissez **Autoriser les flux clients publics** sur **Non** : cela bloque, pour cet ID client, le flux « code d'appareil », souvent utilisé pour l'hameçonnage.
 - **Une inscription d'application pour cet outil seul**, avec un URI de redirection qui est exactement `<PUBLIC_URL>/auth/callback`. Supprimez les URI de redirection qui ne servent plus.
 - **Accès conditionnel.** Créez une stratégie pour vos administrateurs Intune qui cible cette application (et, tant qu'à faire, le centre d'administration Intune) : MFA résistante à l'hameçonnage (*Exiger la force d'authentification*), appareil conforme, et fréquence de connexion courte (8 à 12 heures, comme `SESSION_HOURS`). Activez-la d'abord en mode *Rapport seul*, vérifiez que vous ne vous bloquez pas, puis activez-la.
-- **Facultatif, recommandé.** Rendez le rôle *Administrateur Intune* éligible plutôt que permanent avec Privileged Identity Management (Entra ID P2). Dans Intune, **Administration du locataire → Approbation multi-administrateurs** peut exiger qu'un second administrateur approuve chaque application ou script : une session volée ne suffit alors plus à atteindre les postes. Les publications faites depuis l'outil attendraient aussi cette approbation ; cela n'a pas encore été essayé avec l'outil.
+- **Facultatif, recommandé.** Rendez le rôle *Administrateur Intune* éligible plutôt que permanent avec Privileged Identity Management (Entra ID P2). Dans Intune, **Administration du locataire → Approbation multi-administrateurs** peut exiger qu'un second administrateur approuve chaque application ou script : une session volée ne suffit alors plus à atteindre les postes. Les publications faites depuis l'outil attendraient aussi cette approbation.
 
 ### La machine et Docker
 
@@ -730,7 +728,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `SESSION_HOURS` | `12` | Heures avant de devoir se reconnecter. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Adresses dont les en-têtes `X-Forwarded-For` et `X-Forwarded-Proto` sont crus (séparées par des virgules, CIDR accepté). Seul le journal d'accès s'en sert. Derrière le frontal HTTPS, indiquez l'adresse de son réseau (par exemple `172.16.0.0/12`) pour journaliser l'adresse réelle de chaque visiteur ; jamais `*` si d'autres peuvent atteindre le port. |
 | `CLIENT_SECRET` | vide | Uniquement pour une inscription de type *Web* avec secret. |
-| `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. Non testé. |
+| `AUTHORITY_HOST` / `GRAPH_URL` | cloud public Microsoft | Pour les clouds nationaux. |
 
 En dehors de `environment:`, trois autres lignes de `docker-compose.yml` peuvent être adaptées : `user:` (propriétaire du dossier `config` sous Linux), `ports:` (port local ; si vous le changez, changez aussi `PUBLIC_URL` et l'URI de redirection), et `SITE_ADDRESS` / `TLS` dans le service `https`.
 
