@@ -297,3 +297,35 @@ def test_the_user_scope_shows_who_reported() -> None:
     row = state("d1", report(["Zoom.Zoom", "6.0", "6.1"], us="jdoe"))
     result = winget.aggregate([found(script, row)], NOW)
     assert result["devices"]["user|zoom.zoom"][0]["user"] == "jdoe"
+
+
+def test_a_device_is_counted_once_per_package() -> None:
+    script = collector_script("machine", "system")
+    row = state(
+        "d1",
+        report(["Zoom.Zoom", "6.0", "6.1", "Zoom"], ["zoom.zoom", "5.0", "6.2", "Zoom"]),
+    )
+    result = winget.aggregate([found(script, row)], NOW)
+    assert result["packages"][0]["devices"] == 1
+    assert result["packages"][0]["installed"] == {"6.0": 1}
+    assert len(result["devices"]["machine|zoom.zoom"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("newer", "counter"),
+    [
+        (json.dumps({"v": 1, "e": "timeout"}), "errors"),
+        ("", "pending"),
+    ],
+)
+def test_a_newer_error_or_pending_row_hides_an_older_report(newer: str, counter: str) -> None:
+    first = collector_script("machine", "system", name="One")
+    second = collector_script("machine", "system", name="Two")
+    old = state("d1", report(["A.B", "1.0", "2.0"]), updated="2026-11-29T08:00:00Z")
+    detection = "pending" if counter == "pending" else "success"
+    new = state("d1", newer, updated="2026-11-30T08:00:00Z", detection=detection)
+    result = winget.aggregate([found(first, old), found(second, new)], NOW)
+    assert result["packages"] == []
+    health = result["health"]["machine"]
+    assert health["errors"] == ({"timeout": 1} if counter == "errors" else {})
+    assert health["pending"] == (1 if counter == "pending" else 0)

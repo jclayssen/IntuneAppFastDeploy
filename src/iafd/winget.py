@@ -383,8 +383,12 @@ def _collect_scope(
             continue
         stale = _is_stale(row["updated"], now)
         who = parsed.user if scope == "user" and parsed.user else row["user"]
+        seen: set[str] = set()
         for update in parsed.updates:
             key = f"{scope}|{update.package_id.casefold()}"
+            if key in seen:
+                continue
+            seen.add(key)
             entry = packages.setdefault(key, {"id": update.package_id, "devices": []})
             entry["devices"].append(_device_entry(row, update, who, stale))
     return health, packages
