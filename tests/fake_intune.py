@@ -47,6 +47,11 @@ class FakeIntune:
         self.refuse_group_read = False  # GET of a group answers 403
         self.refuse_app_list = False  # the list of applications answers 503
         self.refuse_app_delete = False  # DELETE of an application answers 403
+        # updateRelationships answers 403 once this many went through (None: never).
+        self.refuse_relationship_update_after: int | None = None
+        self.refuse_relationship_update_for: set[str] = set()  # these apps answer 403
+        # These apps apply the change, then answer 500 all the same.
+        self.error_after_relationship_update_for: set[str] = set()
         self.detected_list_empty = False  # a new tenant: Intune has no software list yet
         self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
         # Devices deviceStatuses leaves out: they have not checked in since the assignment.
@@ -562,7 +567,16 @@ class FakeIntune:
         for other, items in self.relationships.items():
             for item in items:
                 if item["targetId"] == app_id:
-                    result.append({**item, "targetId": other, "targetType": "parent"})
+                    parent = self.apps.get(other, {})
+                    result.append(
+                        {
+                            **item,
+                            "targetId": other,
+                            "targetType": "parent",
+                            "targetDisplayName": parent.get("displayName", ""),
+                            "targetDisplayVersion": parent.get("displayVersion", ""),
+                        }
+                    )
         return result
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -622,7 +636,14 @@ class FakeIntune:
                 return httpx.Response(
                     400, json={"error": {"code": "BadRequest", "message": "app is superseded"}}
                 )
+            # Intune (seen on a real tenant): an app linked by supersedence or dependency,
+            # on either side, is not deleted until those links are removed.
+            if self.relationships[app_id]:
+                return httpx.Response(
+                    400, json={"error": {"code": "BadRequest", "message": "app has relationships"}}
+                )
             del self.apps[app_id]
+            self.relationships.pop(app_id, None)
             return httpx.Response(204)
         if rest == "/deviceStatuses":
             if self.statuses_not_found:
@@ -648,9 +669,20 @@ class FakeIntune:
         if rest == "/relationships":
             return httpx.Response(200, json={"value": self._relationships_of(app_id)})
         if rest == "/updateRelationships":
+            if app_id in self.refuse_relationship_update_for:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": app_id}})
+            if self.refuse_relationship_update_after is not None:
+                if self.refuse_relationship_update_after <= 0:
+                    return httpx.Response(
+                        403, json={"error": {"code": "Forbidden", "message": app_id}}
+                    )
+                self.refuse_relationship_update_after -= 1
             for item in body["relationships"]:
                 assert item["targetId"] in self.apps
             self.relationships[app_id] = body["relationships"]
+            if app_id in self.error_after_relationship_update_for:
+                self.error_after_relationship_update_for.discard(app_id)
+                return httpx.Response(500, json={"error": {"code": "Internal", "message": app_id}})
             return httpx.Response(204)
 
         content = "/microsoft.graph.win32LobApp/contentVersions"

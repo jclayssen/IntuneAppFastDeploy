@@ -7,12 +7,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import appmodel, intunewin, protected, removal
+from . import appmodel, intunewin, inventory, protected, removal
 from .graph import Graph, GraphError
 from .intunewin import Package
-from .store import RemovalStore, RolloutStore, clean_notifications, clean_stage
+from .store import RemovalStore, RolloutStore, StoreError, clean_notifications, clean_stage
 
 log = logging.getLogger("iafd.removals")
+app_log = logging.getLogger("iafd.apps")
 
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]
@@ -157,7 +158,7 @@ def publish_supersede(
                 older = []
             for item in older:
                 try:
-                    graph.delete_app(item["targetId"])
+                    _delete_unlinked(graph, item["targetId"])
                     store.delete(item["targetId"])
                     removed.append(_old(item))
                 except GraphError as exc:
@@ -232,6 +233,142 @@ def apply_groups(graph: Graph, store: RolloutStore, app_id: str) -> dict:
         raise appmodel.FormError("error.nothing_to_apply")
     graph.assign(app_id, plan["result"])
     return {"assignments": len(plan["result"])}
+
+
+# --------------------------------------------------------------------------- deletion
+
+
+def delete_app(
+    graph: Graph, store: RolloutStore, removals: RemovalStore, app_id: str, typed: str
+) -> dict:
+    """Delete an application from Intune once its exact name was typed.
+
+    Intune uninstalls nothing: the devices keep the software. Intune deletes no app
+    linked by supersedence or dependency, on either side (seen on a real tenant), so
+    the links go first: the apps this one supersedes or depends on, and its place in
+    the newer versions that supersede it. An app another one depends on is refused,
+    since dropping that dependency would change how the other app installs. When
+    Intune refuses the deletion, the links are put back.
+    """
+    app = graph.get_app(app_id)
+    if app.get("@odata.type") not in (appmodel.WIN32, None):
+        raise appmodel.FormError("error.not_win32")
+    name = str(app.get("displayName") or "").strip()
+    # Typed confirmation, checked here and not only in the interface.
+    if not name or str(typed or "").strip() != name:
+        raise appmodel.FormError("error.app_confirm")
+    # Its rule would lose its application: a rule is ended from Removals.
+    if is_rule_app(app, removals):
+        raise appmodel.FormError("error.app_is_removal")
+    relationships = graph.relationships(app_id)
+    needed_by = _incoming(relationships, appmodel.DEPENDENCY)
+    if needed_by:
+        raise appmodel.FormError("error.app_needed_by", _names(needed_by))
+    newer = _incoming(relationships, appmodel.SUPERSEDENCE)
+    for item in newer:
+        _check_id(item.get("targetId"))
+    own = appmodel.outgoing_relationships(relationships)
+    # Each app touched, with its links before. Noted before the change is sent: Intune
+    # may apply a change and still answer an error, and sending the same links back
+    # changes nothing.
+    changed: list[tuple[str, list[dict]]] = []
+    try:
+        if own:
+            changed.append((app_id, own))
+            graph.update_relationships(app_id, [])
+        for item in newer:
+            theirs = graph.relationships(item["targetId"])
+            changed.append((item["targetId"], appmodel.outgoing_relationships(theirs)))
+            graph.update_relationships(
+                item["targetId"], appmodel.outgoing_relationships(theirs, {app_id})
+            )
+        graph.delete_app(app_id)
+    except Exception:
+        _relink(graph, changed)
+        raise
+    try:
+        store.delete(app_id)
+    except StoreError:
+        # The app is gone from Intune: its record left behind is only unused.
+        app_log.warning(
+            "application %s deleted, but its groups were not removed from the config folder",
+            app_id,
+        )
+    return {"deleted": app_id, "name": name, "unlinked": [_old(item) for item in newer]}
+
+
+def is_rule_app(app: dict, removals: RemovalStore) -> bool:
+    """Whether an Intune app belongs to a removal rule, by its name or by a stored rule."""
+    return removal.is_removal_app(appmodel.summarize(app)) or any(
+        rule.get("app_id") == app.get("id") for rule in removals.all()
+    )
+
+
+def dependencies(relationships: list[dict]) -> list[dict]:
+    """The apps this one depends on (installed before it)."""
+    return [
+        _old(item)
+        for item in relationships
+        if item.get("@odata.type") == appmodel.DEPENDENCY and item.get("targetType") == "child"
+    ]
+
+
+def _incoming(relationships: list[dict], kind: str) -> list[dict]:
+    """Links of another app that point at this one (supersedes it, depends on it)."""
+    return [
+        item
+        for item in relationships
+        if item.get("@odata.type") == kind and item.get("targetType") == "parent"
+    ]
+
+
+def _names(items: list[dict]) -> str:
+    return ", ".join(
+        f"{item.get('targetDisplayName', '')} {item.get('targetDisplayVersion') or ''}".strip()
+        for item in items
+    )
+
+
+def _check_id(value: object) -> None:
+    """An identifier read from Graph goes back into a Graph URL: it must look like one."""
+    try:
+        inventory.safe_id(str(value or ""))
+    except ValueError as exc:
+        raise appmodel.FormError("error.bad_id") from exc
+
+
+def _delete_unlinked(graph: Graph, app_id: str) -> None:
+    """Delete an app once its own links are dropped: Intune deletes no app that has some.
+
+    Its own links are the apps it supersedes or depends on; they are put back when the
+    deletion is refused.
+    """
+    own = appmodel.outgoing_relationships(graph.relationships(app_id))
+    changed = [(app_id, own)] if own else []
+    try:
+        if own:
+            graph.update_relationships(app_id, [])
+        graph.delete_app(app_id)
+    except Exception:
+        _relink(graph, changed)
+        raise
+
+
+def _relink(graph: Graph, changed: list[tuple[str, list[dict]]]) -> None:
+    for owner, links in reversed(changed):
+        try:
+            graph.update_relationships(owner, links)
+        except Exception as exc:  # noqa: BLE001 - the refused deletion is the error to report
+            reason = (
+                f"HTTP {exc.status} {exc.code}"
+                if isinstance(exc, GraphError)
+                else type(exc).__name__
+            )
+            app_log.warning(
+                "application %s: its links to other applications were not put back (%s)",
+                owner,
+                reason,
+            )
 
 
 # --------------------------------------------------------------------------- removals
