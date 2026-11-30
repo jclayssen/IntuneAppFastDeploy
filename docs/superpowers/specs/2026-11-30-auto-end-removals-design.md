@@ -224,5 +224,6 @@ The rest:
 
 - Where the sweeper lives (a small module such as `removalsweep.py`, wired in `web.create_app`) and how time is injected for tests.
 - How `load_detected` reports a truncated scan, and how `config_devices` is shared with the sweeper.
+- Checking `deviceId` on `mobileAppInstallStatus` against the Microsoft Graph beta reference, and adding it to the device statuses of `tests/fake_intune.py`, which does not return it today.
 - The exact wording of the texts, within the meaning above, and the layout of the history panel in the existing style.
 - How the history entry is passed to `finish_removal`.
