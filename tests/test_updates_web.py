@@ -184,3 +184,29 @@ def test_setup_without_targets_is_refused_before_creating_anything(client):
     assert answer.status_code == 400
     assert answer.json()["error"]["code"] == "error.script_bad_targets"
     assert len(client.app.state.intune.health_scripts) == count
+
+
+@pytest.mark.parametrize("flag", ["list_without_content", "list_null_content"])
+def test_collectors_are_found_when_the_list_has_no_content(client, flag):
+    intune = client.app.state.intune
+    setattr(intune, flag, True)
+    count = len(intune.health_scripts)
+    body = client.get("/api/updates").json()
+    assert body["health"]["missing"] == []
+    assert package(client, "machine", "Notepad++.Notepad++")["devices"] == 3
+    done = client.post("/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"})
+    assert done.json() == {"created": [], "existing": ["machine", "user"], "assigned": True}
+    assert len(intune.health_scripts) == count
+
+
+def test_a_script_with_the_collector_name_is_not_created_again(client):
+    intune = client.app.state.intune
+    for script in intune.health_scripts.values():
+        if winget.collector(script) and script["runAsAccount"] == "user":
+            # Same name, but not a collector any more (its content was changed by hand).
+            script["detectionScriptContent"] = base64.b64encode(b"Write-Output 'x'").decode()
+    count = len(intune.health_scripts)
+    assert client.get("/api/updates").json()["health"]["missing"] == ["user"]
+    done = client.post("/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"})
+    assert done.json() == {"created": [], "existing": ["machine", "user"], "assigned": True}
+    assert len(intune.health_scripts) == count

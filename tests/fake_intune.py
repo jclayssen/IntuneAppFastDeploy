@@ -41,6 +41,7 @@ class FakeIntune:
         self.health_assignments: dict[str, list[dict]] = {}
         self.refuse_device_expand = False  # Graph refuses to expand the devices
         self.list_without_content = False  # the list leaves the script content out
+        self.list_null_content = False  # the list gives the script content as null
         self.refuse_health_assign = False
         self.refuse_summaries = False
         self.refuse_group_delete = False  # DELETE of a group answers 403
@@ -231,6 +232,11 @@ class FakeIntune:
                 if self.list_without_content:
                     scripts = [
                         {k: v for k, v in item.items() if not k.endswith("ScriptContent")}
+                        for item in scripts
+                    ]
+                if self.list_null_content:
+                    scripts = [
+                        {k: None if k.endswith("ScriptContent") else v for k, v in item.items()}
                         for item in scripts
                     ]
                 return httpx.Response(200, json={"value": scripts})

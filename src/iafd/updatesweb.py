@@ -40,12 +40,16 @@ def _bad_id() -> HTTPException:
 
 
 def _collector_of(graph: Graph, script: dict) -> dict | None:
-    """The collector a listed script is, with its (valid) id; the list may lack its content."""
+    """The collector a listed script is, with its (valid) id.
+
+    The list may leave the script content out, or give it as null or empty: the script is
+    then read on its own, otherwise every collector would be missed (and set up again).
+    """
     try:
         script_id = inventory.safe_id(script.get("id", ""))
     except ValueError:
         return None
-    if "detectionScriptContent" not in script:
+    if not script.get("detectionScriptContent"):
         script = graph.health_script(script_id)
     info = winget.collector(script)
     return {**info, "id": script_id} if info else None
@@ -61,8 +65,12 @@ def _assigned(graph: Graph, script_id: str) -> bool:
 
 def load(graph: Graph) -> dict:
     """Read every collector with its device states and assignments, then aggregate."""
+    return _load(graph, graph.health_scripts())
+
+
+def _load(graph: Graph, scripts: list[dict]) -> dict:
     with ThreadPoolExecutor(SUMMARY_WORKERS) as pool:
-        listed = list(pool.map(lambda script: _collector_of(graph, script), graph.health_scripts()))
+        listed = list(pool.map(lambda script: _collector_of(graph, script), scripts))
         infos = [info for info in listed if info is not None]
 
         def read(info: dict) -> tuple[dict, list[dict]]:
@@ -152,7 +160,14 @@ def register(
                 return setup(graph)
 
         def setup(graph: Graph) -> dict:
-            missing = load(graph)["health"]["missing"]
+            scripts = graph.health_scripts()
+            missing = _load(graph, scripts)["health"]["missing"]
+            # A script that already has the collector's name is not made twice, even when it
+            # was not recognised as a collector (its content changed, or could not be read).
+            names = {script.get("displayName") for script in scripts}
+            for scope in [s for s in missing if NAME.format(scope=s) in names]:
+                log.warning("a script named %r exists: not created again", NAME.format(scope=scope))
+            missing = [s for s in missing if NAME.format(scope=s) not in names]
             done = {"created": [], "existing": [s for s in winget.SCOPES if s not in missing]}
             assigned = True
             for scope in missing:
