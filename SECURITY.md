@@ -45,6 +45,7 @@ In scope:
 - the code of this repository and the published Docker image;
 - sign-in and session handling, the HTTP API, the handling of downloaded installers;
 - the removal script the tool deploys to the devices, and the list of protected software;
+- the winget update collection: the detection script the tool puts on the devices and the way the server reads what the devices report;
 - the build and publication workflows of this repository.
 
 Out of scope:
@@ -61,6 +62,7 @@ Out of scope:
 - **Secrets**: GitHub secret scanning and push protection are enabled on the repository.
 - **Image**: rebuilt on every change and every Monday, so the base system receives its security patches. It runs as an unprivileged user with all Linux capabilities dropped.
 - **No stored secret**: sign-in uses the authorization code flow with PKCE; tokens stay in memory, and every action is made with the rights of the signed-in person.
+- **What the devices report is not trusted** (pending winget updates): the output of the user-scope detection script is written by the signed-in user, who controls it. The server validates every winget Id and version, takes the scope from the account the script runs as (never from its output), and the page shows everything as text. Run as SYSTEM, the machine-scope script takes winget only from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH` or a folder a user can write to. This version only reads and shows updates; pushing them is not part of it. A later version will install community packages as SYSTEM on the devices, and will need its own review.
 
 ## Recommendations for your deployment
 
@@ -124,6 +126,7 @@ Dans le périmètre :
 - le code de ce dépôt et l'image Docker publiée ;
 - la connexion et la gestion des sessions, l'API HTTP, le traitement des installeurs téléchargés ;
 - le script de désinstallation que l'outil déploie sur les postes, et la liste des logiciels protégés ;
+- la collecte des mises à jour winget : le script de détection que l'outil place sur les postes et la manière dont le serveur lit ce que les postes rapportent ;
 - les workflows de construction et de publication de ce dépôt.
 
 Hors périmètre :
@@ -140,6 +143,7 @@ Hors périmètre :
 - **Secrets** : la détection de secrets de GitHub et la protection à l'envoi sont activées sur le dépôt.
 - **Image** : reconstruite à chaque modification et chaque lundi, pour que le système de base reçoive ses correctifs de sécurité. Elle tourne avec un utilisateur non privilégié, toutes les capacités Linux retirées.
 - **Aucun secret stocké** : la connexion utilise le flux par code d'autorisation avec PKCE ; les jetons restent en mémoire, et chaque action est faite avec les droits de la personne connectée.
+- **Ce que rapportent les postes n'est pas cru sur parole** (mises à jour winget en attente) : la sortie du script de détection de portée utilisateur est écrite par l'utilisateur connecté, qui la contrôle. Le serveur valide chaque Id winget et chaque version, prend la portée dans le compte sous lequel le script s'exécute (jamais dans sa sortie), et la page affiche tout comme du texte. Exécuté en SYSTEM, le script de portée appareil ne prend winget que dans `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, jamais dans le `PATH` ni dans un dossier où un utilisateur peut écrire. Cette version ne fait que lire et afficher les mises à jour ; les pousser n'en fait pas partie. Une version ultérieure installera des paquets communautaires en SYSTEM sur les postes, et demandera sa propre revue.
 
 ## Recommandations pour votre déploiement
 

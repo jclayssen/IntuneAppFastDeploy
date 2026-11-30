@@ -37,6 +37,9 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 | `src/iafd/removalsweep.py`, `removalsync.py` | Daily end of finished one-off rules; rules read back from Intune by an instance that does not have them |
 | `src/iafd/scripts/*.ps1` | Scripts run on the devices by Intune |
 | `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `static/scripts.js`, `scripts/detections/*.ps1` | Scripts tab: detection / remediation scripts (deviceHealthScripts), their outputs in columns, ready-made models |
+| `src/iafd/winget.py`, `updatesweb.py`, `sessioncache.py`, `static/updates.js` | Updates tab: winget Id and version checks, recognising the collectors and aggregating what devices report, the `/api/updates` routes, the per-session cache, the page |
+| `src/iafd/scripts/winget/`, `scripts/detections/Get-WingetUpdates.ps1` | Shared winget functions (`Winget-Common.ps1`, pasted into the collector when its template is rendered) and the detection script that reports pending updates |
+| `tests/windows/WingetFake.ps1`, `tests/windows/fixtures/winget/`, `tests/fixtures/winget_versions.json` | Fake `winget.exe` with recorded outputs for the Pester tests; the version-comparison cases shared by the Python and PowerShell tests |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py`, `config.py` | Sign-in, HTTP API, background jobs, local JSON stores, settings |
 | `src/iafd/static/`, `src/iafd/locales/` | Single-page interface (vanilla JS, no build step) and its texts |
 | `tests/demo.py`, `tests/fake_intune.py` | Demo server and the fake tenant used by tests and screenshots |
@@ -84,5 +87,6 @@ Suggested order for the next trials, each on something unimportant:
 5. The device groups (devices picked one by one), which need more permissions.
 6. Multi Admin Approval (Intune, **Tenant administration**) turned on: whether a publication made from the tool waits for the second administrator, and what Graph answers meanwhile.
 7. National clouds (`AUTHORITY_HOST`, `GRAPH_URL`): never tried.
+8. The Updates section (collection of pending winget updates; nothing here has met a real tenant): winget as SYSTEM under the Intune agent (its dependency VCLibs, before the first sign-in, Windows 10 and 11) and its run time; whether winget's table is cut when its output is redirected; the real length and encoding of the output Intune keeps; `deviceRunStates` of a user-context script on a device with several users and with nobody signed in; whether creating a detection script fails without the Remediations licence; the real French output of winget.
 
 Known open point: the portal URL built for a removal rule.

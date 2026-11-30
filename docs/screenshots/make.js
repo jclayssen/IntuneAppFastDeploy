@@ -234,6 +234,16 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForFunction(() => document.querySelector("textarea.sc-editor").value.includes("Get-FolderReport"));
   await shot("21-script-new");
 
+  // 23. The pending winget updates, per application, with the health of the collection.
+  await page.locator(`#nav button:has-text("${t("nav.updates")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await shot("23-updates");
+
+  // 24. One application opened: the devices that report the update, with their installed version.
+  await page.locator(`main tbody button:has-text("${t("updates.show_devices")}")`).first().click();
+  await page.waitForSelector("main tr.sc-detail:not([hidden]) tbody tr");
+  await shot("24-updates-devices");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);

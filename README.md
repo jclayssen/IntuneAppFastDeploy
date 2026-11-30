@@ -19,6 +19,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Removing software from the devices](#removing-software-from-the-devices)
 - [Replacing an older version](#replacing-an-older-version)
 - [Detection and remediation scripts](#detection-and-remediation-scripts)
+- [Pending winget updates](#pending-winget-updates)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
 - [Securing your installation](#securing-your-installation)
@@ -109,6 +110,7 @@ These screens come from the built-in demo, which runs against a simulated Intune
 - **Device inventory** (optional, read-only): the software found on your Windows devices, by software or by device, including what was not installed through Intune.
 - **Software removal** (optional): remove a program from the devices through Intune, including one Intune did not install, with the result on each device.
 - **Delete an application** from Intune, from its page, once its name is typed. The software stays on the devices.
+- **Pending winget updates** (optional, read-only): the updates winget says are waiting on the devices, per application, with the health of the collection.
 - **Replacing older versions** (optional): publish a new version only for the devices that have an older one, removing the old one first when its installer cannot upgrade over it.
 - **English and French interface**, one file per language.
 
@@ -150,11 +152,11 @@ No client secret is needed: the registration is a *public client* and each perso
 |---|---|---|---|
 | `DeviceManagementApps.ReadWrite.All` | **Required** | The tool itself: the list of applications, publishing, updates, pilot and production groups, removals | Reads, creates, updates, assigns and deletes Win32 applications and uploads their content. A removal is also an Intune application. |
 | `GroupMember.Read.All` | Optional | Search groups by name, when choosing pilot, production or removal targets | Reads the names of the groups. Read-only. Without it, a group is chosen by pasting its Object ID. |
-| `DeviceManagementManagedDevices.Read.All` | Optional | [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices), [replacing an older version](#replacing-an-older-version) | Reads the managed devices and the software Intune found on them. Read-only. |
+| `DeviceManagementManagedDevices.Read.All` | Optional | [Device inventory](#device-inventory), [removals](#removing-software-from-the-devices), [replacing an older version](#replacing-an-older-version), [winget updates](#pending-winget-updates) | Reads the managed devices and the software Intune found on them. Read-only. |
 | `Group.ReadWrite.All` | Optional, with the inventory | [Devices picked one by one](#picking-devices-one-by-one) for a removal | Creates one security group per removal rule, adds the ticked devices to it, deletes it when the rule ends. It allows changing **any** group of the tenant: grant it only if you need this. Without it, a removal aims at existing groups. |
 | `Device.Read.All` | Optional, with `Group.ReadWrite.All` | Devices picked one by one | Finds the Microsoft Entra object of a device, which is what a group holds. Read-only. |
-| `DeviceManagementScripts.Read.All` | Optional | [Detection and remediation scripts](#detection-and-remediation-scripts) | Reads the scripts, what each device wrote and their assignments. Read-only. |
-| `DeviceManagementScripts.ReadWrite.All` | Optional | Creating, changing, assigning and deleting [scripts](#creating-a-script) | Creates, changes, assigns and deletes detection and remediation scripts. It lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices. Covers the Read permission. |
+| `DeviceManagementScripts.Read.All` | Optional | [Detection and remediation scripts](#detection-and-remediation-scripts), [winget updates](#pending-winget-updates) | Reads the scripts, what each device wrote and their assignments. Read-only. |
+| `DeviceManagementScripts.ReadWrite.All` | Optional | Creating, changing, assigning and deleting [scripts](#creating-a-script), [setting up the update collection](#pending-winget-updates) | Creates, changes, assigns and deletes detection and remediation scripts. It lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices. Covers the Read permission. |
 
 To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
 
@@ -578,6 +580,51 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 - The names of the devices come with the results when Graph lets the tool read them (it may ask for `DeviceManagementManagedDevices.Read.All`, the permission of the [device inventory](#device-inventory)); otherwise the identifier of each device is shown.
 - Remediations need a Windows Enterprise E3/E5 (or equivalent) licence on the Intune side, as in the portal.
 - `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices, like `DeviceManagementApps.ReadWrite.All` already does with an application. Grant it only if you create scripts from the tool.
+
+## Pending winget updates
+
+The **Updates** tab lists, per application, the updates that **winget** says are waiting on the devices, and how healthy that collection is. It only shows: nothing is installed from this page. Pushing an update to the devices comes in a later version.
+
+<img src="docs/screenshots/en/23-updates.png" alt="Updates tab: the collection panel with the device and signed-in user scopes, then the applications with a pending update, their winget Id, scope, available version and number of devices" width="780">
+
+### How it works
+
+The tool cannot see winget's view of a device from Intune alone, so the devices report it themselves. Two detection scripts (Intune *Remediations*, without a remediation script) run once a day:
+
+- one **for the device**, run as SYSTEM: the packages installed for all users (machine scope);
+- one **for the signed-in user**, run as that user: the packages installed in the user's profile (user scope).
+
+Each one runs `winget upgrade --source winget --scope <scope>` and writes the result as **one line of JSON**; the tool reads it through Intune (`deviceRunStates`), groups it by application (winget Id and scope) and shows it. The scripts only report: they find no issue, install nothing and log nothing on the device (they print their line, nothing else). Both appear in the **Scripts** tab like any other detection script, where their raw outputs can be read.
+
+If the collection is not set up, the page says so and offers **Set up the collection** (needs `DeviceManagementScripts.ReadWrite.All`): pick the devices to collect from (groups, all devices or all users) and the time of the daily run; the tool creates the missing script(s) and assigns them. A script that already exists is not created twice. The devices report after their next run.
+
+### Reading the page
+
+The **Collection** panel shows, for each scope, the detection script(s) found, whether it is assigned and the date of the last report, then the number of devices that reported, those with updates, those still waiting for a first run, those without a recent report (more than 3 days) and the errors winget gave (not installed, too old, failed, too slow, answer not understood). It also says:
+
+- **Not assigned**: the script exists but runs nowhere;
+- **Misconfigured**: the account the script runs as does not match its settings (a *machine* script run as the user, or the opposite). The tool ignores it, because it cannot trust what scope it reports;
+- **Script out of date**: an older version of the script than this tool's; its reports are still read, create a new one from the model to get the latest;
+- devices with a **cut list**, **unreadable reports** and **entries skipped** (see below).
+
+Below, one row per application and scope: name, winget Id, scope, the highest version available (with the versions found installed and how many devices have each), the number of devices. **Devices** opens the devices that reported this update, with their user, installed version and the time of their report; a report older than 3 days is marked *old report*. The search looks in names and Ids; **Reload** reads Intune again (the answers are kept a few minutes).
+
+<img src="docs/screenshots/en/24-updates-devices.png" alt="An application of the Updates tab opened: the devices that report the update, with user, installed version and time of the report" width="780">
+
+### What you need
+
+- **Remediations licence.** Detection scripts that run on a schedule need Windows Enterprise or Education E3/E5 (or equivalent) licences, on the Intune side and for the devices, as in the portal. Whether Intune refuses to create the scripts without it has not been checked.
+- **App Installer with winget on the devices**, version **1.4.3132 or later** (the first release with `--disable-interactivity`). Older versions are reported as *winget is too old*. As SYSTEM, winget is only taken from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH`; the user scope uses the winget of the user's own App Installer.
+- **Permissions**: the section needs `DeviceManagementScripts.Read.All` and `DeviceManagementManagedDevices.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts) and [Device inventory](#device-inventory)); setting up the collection needs `DeviceManagementScripts.ReadWrite.All`. Without the read permissions the tab is **Locked** and says what to grant; with only the read ones, it opens without the set-up button.
+
+### What to know
+
+- **Latest version only**, from the `winget` source: packages of the Microsoft Store (`msstore`) are not listed, nor are versions other than the latest.
+- **One day behind.** The devices report once a day, and a device answers at its next check-in: what you see can be up to a day or two old.
+- **About 2000 characters per device.** Intune keeps about 2048 characters of a script's output, so the line is kept to 2000 in ASCII: names are dropped first, then entries from the end of the list (sorted by Id). The page says when a list was cut (*Devices with a cut list*). A run may call winget up to three times (version, list, and an export when an Id is cut by winget's table), each with a limit of 300 seconds.
+- **What winget's table lets through.** The table is read whatever the display language of the device. A row whose installed version contains spaces is read by column position, but on rows with wide characters (Chinese, Japanese, Korean) it can only be skipped, and is counted in *Entries skipped*. Packages winget lists only as *needing explicit targeting* can appear when they are the only ones on the device.
+- **The user scope reflects the last user who ran the script on that device**, not everyone who has a profile there. Nothing is collected from a device while nobody has signed in.
+- Everything the devices write is shown as text; the server validates every winget Id and version and takes the scope from the account the script runs as, never from its output.
 
 ## Running on a server with HTTPS
 
