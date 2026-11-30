@@ -7,7 +7,7 @@ import pytest
 
 from iafd import winget
 
-CASES = json.loads((Path(__file__).parent / "fixtures" / "winget_versions.json").read_text())
+CASES = json.loads((Path(__file__).parent / "fixtures" / "winget_versions.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(("a", "b", "expected"), CASES)

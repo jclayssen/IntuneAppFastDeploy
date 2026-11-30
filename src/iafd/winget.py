@@ -8,7 +8,9 @@ No network, no Graph call. The rules follow winget-cli's ``Version`` class
 import re
 from collections.abc import Iterable
 
-_PART = re.compile(r"(\d*)(.*)", re.DOTALL)
+# winget reads digits with strtoull: only ASCII 0-9 are digits ("٣" is text).
+_PART = re.compile(r"([0-9]*)(.*)", re.DOTALL)
+_DIGIT = re.compile(r"[0-9]")
 _UINT64_LIMIT = 2**64
 
 # A parsed part: the leading integer, then the case-folded text that follows it.
@@ -29,7 +31,7 @@ def _parse_part(text: str) -> _Part:
 def _parse(version: str) -> list[_Part]:
     """Parse a version into parts, dropping trailing zero parts (so 1.0 equals 1)."""
     text = version.strip()
-    first_digit = re.search(r"\d", text)
+    first_digit = _DIGIT.search(text)
     dot = text.find(".")
     # winget drops leading non-digits ("v1.2", "Version 2.5") when a digit comes before any dot.
     if first_digit and (dot < 0 or first_digit.start() < dot):
