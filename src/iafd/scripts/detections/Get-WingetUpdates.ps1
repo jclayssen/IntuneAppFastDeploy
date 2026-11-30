@@ -28,7 +28,7 @@
                     not be read, or it printed no table and ended with an error (d)
     timeout         winget did not answer within 300 seconds; its processes were ended
     parse_failed    winget printed a table of which no row could be read, or this script
-                    failed in a way it did not expect
+                    failed in a way it did not expect (d: the code of the exception)
   Settings: collector (winget_updates), v (the collector's version), scope (machine, user).
 #>
 param(
@@ -239,11 +239,12 @@ function Read-WingetVersion {
 function Get-WingetExport {
     # What "winget export" lists (read with ConvertFrom-Json), to recover the cut Ids, or
     # $null. It writes into a new folder with a random name, removed afterwards. Its exit
-    # code is not read: a file that is there and reads as JSON is enough.
+    # code is not read: a file that is there and reads as JSON is enough. Optional: when
+    # the folder cannot be made either, the cut Ids are only counted as skipped.
     param([string]$WingetPath, [string]$Scope, [int]$TimeoutSeconds)
     $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('iafd-winget-' + [guid]::NewGuid().ToString('N'))
-    [void][System.IO.Directory]::CreateDirectory($folder)
     try {
+        [void][System.IO.Directory]::CreateDirectory($folder)
         $file = Join-Path $folder 'export.json'
         $arguments = @('export', '--output', $file, '--source', 'winget', '--include-versions', '--accept-source-agreements', '--disable-interactivity')
         $null = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
@@ -335,14 +336,14 @@ function Read-CollectorScope {
 
 function Invoke-CollectorRun {
     # What Intune runs: always one line, never an exception. An error this script did not
-    # expect is reported as parse_failed.
+    # expect is reported as parse_failed, with the code of the exception (Get-FailureCode).
     param([string]$Encoded)
     try {
         $scope = Read-CollectorScope -Encoded $Encoded
         return Invoke-Collector -WingetPath (Find-Winget -Scope $scope) -Scope $scope -TimeoutSeconds $WingetTimeoutSeconds
     }
     catch {
-        return Format-WingetError -Code 'parse_failed'
+        return Format-WingetError -Code 'parse_failed' -Detail (Format-ExitCode -Code (Get-FailureCode -Exception $_.Exception))
     }
 }
 

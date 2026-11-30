@@ -219,6 +219,41 @@ Describe 'Collecting the updates' {
         Test-Path -LiteralPath (Split-Path -Parent $file) | Should -BeFalse
     }
 
+    It 'counts cut Ids as skipped when the folder of the export cannot be made' {
+        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-truncated-en.txt') -Version 'v1.29.380' -Export (Join-Path $script:Fixtures 'export.json')
+        # The temporary folder is a file: no folder can be made in it.
+        $file = New-TextFile -Text 'not a folder'
+        $saved = $env:TMP
+        $env:TMP = $file
+        try {
+            $report = Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | ConvertFrom-Json
+        }
+        finally { $env:TMP = $saved }
+        $report.PSObject.Properties.Name -contains 'e' | Should -BeFalse
+        @($report.n, $report.x, $report.t) -join ',' | Should -Be '4,3,0'
+        @($report.u).Count | Should -Be 1
+        # winget export never ran: the last run is the list.
+        (Get-FakeArgument)[0] | Should -Be 'upgrade'
+    }
+
+    It 'does not report a version the server would refuse' {
+        $rows = @(
+            @('Contoso Accent', 'Contoso.Accent', ('2.0' + $script:EAcute), '3.0'),
+            @('Contoso Long', 'Contoso.Long', ('2' * 65), '3.0'),
+            @('Git', 'Git.Git', '2.45.2', '2.47.1'))
+        Set-WingetFake -Folder $script:FakeFolder -Output (New-UpgradeOutput -Rows $rows) -Version 'v1.29.380'
+        $line = Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30
+        $report = $line | ConvertFrom-Json
+        @($report.n, $report.x, $report.t) -join ',' | Should -Be '3,2,0'
+        Format-Entry -Updates (Read-ServerReport -Line $line).updates | Should -Be 'Git.Git|2.45.2|2.47.1|Git'
+    }
+
+    It 'reads the version after blank lines' {
+        Read-WingetVersion -Lines @('', '   ', 'v1.29.380') | Should -Be '1.29.380'
+        Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-none-fr.txt') -Version ("`r`n" + 'v1.29.380')
+        (Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | ConvertFrom-Json).w | Should -Be '1.29.380'
+    }
+
     It 'reports an empty list when there is nothing to update' {
         foreach ($code in @(0, $script:UpdateNotApplicable, $script:NoApplicationsFound)) {
             Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-none-fr.txt') -Version 'v1.29.380' -ExitCode $code
@@ -489,10 +524,13 @@ Describe 'Running like Intune' {
         ($result.Lines -join "`n" | ConvertFrom-Json).e | Should -Be 'no_winget'
     }
 
-    It 'prints an error line when its settings cannot be read' {
-        Invoke-CollectorRun -Encoded 'not base64' | Should -Be '{"v":1,"e":"parse_failed","d":""}'
+    It 'prints an error line with the code of the exception when its settings cannot be read' {
+        # FormatException (COR_E_FORMAT), then the RuntimeException of throw (COR_E_SYSTEM).
+        $line = Invoke-CollectorRun -Encoded 'not base64'
+        $line | Should -Be '{"v":1,"e":"parse_failed","d":"0x80131537"}'
+        (Read-ServerReport -Line $line).detail | Should -Be '0x80131537'
         $other = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes('{"scope":"all"}'))
-        Invoke-CollectorRun -Encoded $other | Should -Be '{"v":1,"e":"parse_failed","d":""}'
+        Invoke-CollectorRun -Encoded $other | Should -Be '{"v":1,"e":"parse_failed","d":"0x80131501"}'
     }
 }
 
