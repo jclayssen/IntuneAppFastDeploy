@@ -19,6 +19,7 @@ from .graph import GraphError
 from .msi import MsiError
 from .removal import RemovalError
 from .store import StoreError
+from .updaterule import UpdateError
 
 JOB_TTL = 6 * 3600
 # Each job can hold several copies of an installer on disk (file, zip, encrypted copy).
@@ -82,7 +83,7 @@ def describe_error(exc: Exception) -> dict:
     """Map an exception to a translation key plus technical detail."""
     if isinstance(exc, DownloadError | AuthError | JobLimitError):
         return {"code": exc.code, "detail": exc.detail}
-    if isinstance(exc, RemovalError):
+    if isinstance(exc, RemovalError | UpdateError):
         return {"code": str(exc), "detail": exc.detail}
     if isinstance(exc, FormError):
         return {"code": str(exc), "detail": exc.detail}

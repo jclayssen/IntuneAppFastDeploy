@@ -40,6 +40,7 @@ from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
 from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError
+from .updaterule import UpdateError
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -166,6 +167,7 @@ def create_app(
         GraphError,
         MsiError,
         RemovalError,
+        UpdateError,
         JobLimitError,
     ):
         app.add_exception_handler(known, known_error)

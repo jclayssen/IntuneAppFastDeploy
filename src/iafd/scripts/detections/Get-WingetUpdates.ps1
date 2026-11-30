@@ -172,7 +172,7 @@ function Format-WingetReport {
 }
 
 function Test-ReportedVersion {
-    # A version the server accepts (winget._is_version): printable ASCII, 64 characters at
+    # A version the server accepts (winget.is_version): printable ASCII, 64 characters at
     # most, with an ASCII digit somewhere ("v2.0.3" and "5.17.11 (34827)" are real).
     param([AllowEmptyString()][string]$Version)
     return ($Version.Length -le 64 -and $Version -cmatch '^[\x20-\x7E]+\z' -and $Version -cmatch '[0-9]')
