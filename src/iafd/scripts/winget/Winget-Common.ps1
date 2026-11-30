@@ -9,7 +9,10 @@
   the ANSI code page.
 
     Find-Winget              where winget.exe is, for the machine (as SYSTEM) or the user
-    Invoke-Winget            runs it without cmd, with a time-out that ends its process tree
+    Find-WingetVCLibs        the VCLibs framework winget needs, for the machine
+    Invoke-Winget            runs it without cmd, with a time-out that ends its process tree,
+                             and as SYSTEM with a PATH and a current folder only
+                             administrators can write to
     ConvertFrom-WingetOutput the rows of "winget upgrade", whatever the display language
     Resolve-TruncatedId      the full Id of a row cut with an ellipsis, from "winget export"
     Compare-WingetVersion    winget's version order, the same as the server's (winget.py)
@@ -28,12 +31,52 @@ function Get-WingetArchitecture {
     return $null
 }
 
+function Find-PackageFile {
+    # A file of the highest version of a Microsoft package installed under WindowsApps for
+    # the architecture of Windows, or $null. Only those package folders are read, which only
+    # administrators and SYSTEM can change; a folder or a file that is a link is refused.
+    # Root: the WindowsApps folder; by default the one of the 64-bit Program Files, also
+    # from a 32-bit process (where ProgramFiles is the x86 one).
+    param(
+        [string]$Root = '',
+        [Parameter(Mandatory = $true)][string]$Package,
+        [string]$Architecture,
+        [Parameter(Mandatory = $true)][string]$File
+    )
+    if ([string]::IsNullOrEmpty($Architecture)) { return $null }
+    if ([string]::IsNullOrEmpty($Root)) {
+        $programFiles = $env:ProgramW6432
+        if ([string]::IsNullOrEmpty($programFiles)) { $programFiles = $env:ProgramFiles }
+        if ([string]::IsNullOrEmpty($programFiles)) { return $null }
+        $Root = Join-Path $programFiles 'WindowsApps'
+    }
+    try { $folders = @(Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction Stop) }
+    catch { return $null }
+    $pattern = '^' + [regex]::Escape($Package) + '_([0-9]+(?:\.[0-9]+){1,3})_([A-Za-z0-9]+)__8wekyb3d8bbwe\z'
+    $candidates = @()
+    foreach ($folder in $folders) {
+        if ($folder.Name -notmatch $pattern) { continue }
+        if ($Matches[2] -ne $Architecture) { continue }
+        $version = $null
+        if (-not [version]::TryParse($Matches[1], [ref]$version)) { continue }
+        $candidates += [pscustomobject]@{ Version = $version; Folder = $folder }
+    }
+    $link = [System.IO.FileAttributes]::ReparsePoint
+    foreach ($candidate in @($candidates | Sort-Object -Property Version -Descending)) {
+        if (($candidate.Folder.Attributes -band $link) -ne 0) { continue }
+        $path = Join-Path $candidate.Folder.FullName $File
+        if (-not [System.IO.File]::Exists($path)) { continue }
+        if (([System.IO.File]::GetAttributes($path) -band $link) -ne 0) { continue }
+        return $path
+    }
+    return $null
+}
+
 function Find-Winget {
     # The full path of winget.exe, or $null.
-    # machine: only the App Installer package folders under WindowsApps, which only
-    #   administrators and SYSTEM can change; never PATH, never a folder of the user (as
-    #   SYSTEM, either would let a standard account choose what runs). The highest version
-    #   for the architecture of Windows; a folder or a winget.exe that is a link is refused.
+    # machine: only the App Installer package folders under WindowsApps (Find-PackageFile);
+    #   never PATH, never a folder of the user (as SYSTEM, either would let a standard
+    #   account choose what runs).
     # user: the App Execution Alias of the signed-in user.
     param(
         [Parameter(Mandatory = $true)][ValidateSet('machine', 'user')][string]$Scope,
@@ -46,34 +89,46 @@ function Find-Winget {
         if ([System.IO.File]::Exists($alias)) { return $alias }
         return $null
     }
-    if ([string]::IsNullOrEmpty($Architecture)) { return $null }
-    if ([string]::IsNullOrEmpty($Root)) {
-        # The 64-bit Program Files, also from a 32-bit process (where ProgramFiles is the x86 one).
-        $programFiles = $env:ProgramW6432
-        if ([string]::IsNullOrEmpty($programFiles)) { $programFiles = $env:ProgramFiles }
-        if ([string]::IsNullOrEmpty($programFiles)) { return $null }
-        $Root = Join-Path $programFiles 'WindowsApps'
-    }
-    try { $folders = @(Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction Stop) }
-    catch { return $null }
-    $pattern = '^Microsoft\.DesktopAppInstaller_([0-9]+(?:\.[0-9]+){1,3})_([A-Za-z0-9]+)__8wekyb3d8bbwe\z'
-    $candidates = @()
-    foreach ($folder in $folders) {
-        if ($folder.Name -notmatch $pattern) { continue }
-        if ($Matches[2] -ne $Architecture) { continue }
-        $version = $null
-        if (-not [version]::TryParse($Matches[1], [ref]$version)) { continue }
-        $candidates += [pscustomobject]@{ Version = $version; Folder = $folder }
-    }
-    $link = [System.IO.FileAttributes]::ReparsePoint
-    foreach ($candidate in @($candidates | Sort-Object -Property Version -Descending)) {
-        if (($candidate.Folder.Attributes -band $link) -ne 0) { continue }
-        $exe = Join-Path $candidate.Folder.FullName 'winget.exe'
-        if (-not [System.IO.File]::Exists($exe)) { continue }
-        if (([System.IO.File]::GetAttributes($exe) -band $link) -ne 0) { continue }
-        return $exe
-    }
-    return $null
+    return Find-PackageFile -Root $Root -Package 'Microsoft.DesktopAppInstaller' -Architecture $Architecture -File 'winget.exe'
+}
+
+function Find-WingetVCLibs {
+    # The folder of the VCLibs framework package winget depends on (VCRUNTIME140.dll and
+    # the other Visual C++ libraries), found like winget itself (Find-PackageFile), or $null.
+    param(
+        [string]$Root = '',
+        [string]$Architecture = (Get-WingetArchitecture)
+    )
+    $dll = Find-PackageFile -Root $Root -Package 'Microsoft.VCLibs.140.00.UWPDesktop' -Architecture $Architecture -File 'vcruntime140.dll'
+    if ($null -eq $dll) { return $null }
+    return [System.IO.Path]::GetDirectoryName($dll)
+}
+
+function Get-WindowsFolder {
+    # The Windows folder, from Windows itself rather than from an environment variable.
+    return [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+}
+
+function Get-WingetSearchPath {
+    # The PATH winget is started with as SYSTEM. Started by its path, winget runs without
+    # package identity, so Windows does not look for its DLLs (VCRUNTIME140.dll and the
+    # others) in the VCLibs framework but in the current folder and every PATH folder: a
+    # folder of PATH a user can write to would let that user run code as SYSTEM. Only the
+    # VCLibs folder (when found), winget's own folder, System32 and Windows are kept, never
+    # the PATH inherited.
+    param(
+        [Parameter(Mandatory = $true)][string]$WingetPath,
+        [string]$Root = '',
+        [string]$Architecture = (Get-WingetArchitecture)
+    )
+    $windows = Get-WindowsFolder
+    $folders = @()
+    $vclibs = Find-WingetVCLibs -Root $Root -Architecture $Architecture
+    if ($null -ne $vclibs) { $folders += $vclibs }
+    $folders += [System.IO.Path]::GetDirectoryName($WingetPath)
+    $folders += (Join-Path $windows 'System32')
+    $folders += $windows
+    return ($folders -join ';')
 }
 
 function Join-WingetArgument {
@@ -144,16 +199,27 @@ function Invoke-Winget {
     # 0x8A150001 is -1978335231), Lines (what it printed, as UTF-8) and TimedOut. Past the
     # time-out its process tree is ended, ExitCode is $null and TimedOut is $true.
     # Started directly, never through cmd: an argument is passed as it is written.
+    # machine (as SYSTEM): with the PATH of Get-WingetSearchPath, in winget's own folder,
+    # so no DLL is ever loaded from a folder a user can write to. user (as the user, who
+    # gains nothing): the PATH inherited, in System32.
     # Throws when winget.exe is missing or cannot be started.
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [string[]]$Arguments = @(),
+        [Parameter(Mandatory = $true)][ValidateSet('machine', 'user')][string]$Scope,
         [ValidateRange(1, 86400)][int]$TimeoutSeconds = 300
     )
     if (-not [System.IO.File]::Exists($Path)) { throw ('winget not found: ' + $Path) }
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Path
     $start.Arguments = Join-WingetArgument -Arguments $Arguments
+    if ($Scope -eq 'machine') {
+        $start.EnvironmentVariables['PATH'] = Get-WingetSearchPath -WingetPath $Path
+        $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Path)
+    }
+    else {
+        $start.WorkingDirectory = Join-Path (Get-WindowsFolder) 'System32'
+    }
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true

@@ -198,9 +198,14 @@ function Get-FailureCode {
 function Invoke-CollectorWinget {
     # Invoke-Winget, with a winget that cannot be started told in the result (Started is
     # false, ExitCode the error) instead of an exception.
-    param([string]$Path, [string[]]$Arguments, [int]$TimeoutSeconds)
+    param(
+        [string]$Path,
+        [string[]]$Arguments,
+        [Parameter(Mandatory = $true)][ValidateSet('machine', 'user')][string]$Scope,
+        [int]$TimeoutSeconds
+    )
     try {
-        $run = Invoke-Winget -Path $Path -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+        $run = Invoke-Winget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
         return [pscustomobject]@{ Started = $true; ExitCode = $run.ExitCode; Lines = $run.Lines; TimedOut = $run.TimedOut }
     }
     catch {
@@ -235,13 +240,13 @@ function Get-WingetExport {
     # What "winget export" lists (read with ConvertFrom-Json), to recover the cut Ids, or
     # $null. It writes into a new folder with a random name, removed afterwards. Its exit
     # code is not read: a file that is there and reads as JSON is enough.
-    param([string]$WingetPath, [int]$TimeoutSeconds)
+    param([string]$WingetPath, [string]$Scope, [int]$TimeoutSeconds)
     $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('iafd-winget-' + [guid]::NewGuid().ToString('N'))
     [void][System.IO.Directory]::CreateDirectory($folder)
     try {
         $file = Join-Path $folder 'export.json'
         $arguments = @('export', '--output', $file, '--source', 'winget', '--include-versions', '--accept-source-agreements', '--disable-interactivity')
-        $null = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -TimeoutSeconds $TimeoutSeconds
+        $null = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
         if (-not [System.IO.File]::Exists($file)) { return $null }
         return (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)))
     }
@@ -253,10 +258,10 @@ function Select-ReportedUpdate {
     # The rows to report, as {Id, Installed, Available, Name}: not a row marked Skip, nor a
     # cut Id that the export does not give whole, nor a value the server would refuse.
     # winget export only runs when an Id was cut.
-    param([AllowEmptyCollection()][object[]]$Rows, [string]$WingetPath, [int]$TimeoutSeconds)
+    param([AllowEmptyCollection()][object[]]$Rows, [string]$WingetPath, [string]$Scope, [int]$TimeoutSeconds)
     $export = $null
     if (@($Rows | Where-Object { -not $_.Skip -and $_.Truncated }).Count -gt 0) {
-        $export = Get-WingetExport -WingetPath $WingetPath -TimeoutSeconds $TimeoutSeconds
+        $export = Get-WingetExport -WingetPath $WingetPath -Scope $Scope -TimeoutSeconds $TimeoutSeconds
     }
     foreach ($row in $Rows) {
         if ($row.Skip) { continue }
@@ -275,7 +280,7 @@ function Get-UpdateReport {
     # decides: 0, UPDATE_NOT_APPLICABLE or NO_APPLICATIONS_FOUND mean nothing to update
     # (unless a table was printed and none of its rows could be read: parse_failed), any
     # other code means winget failed.
-    param([object]$Run, [string]$WingetPath, [int]$TimeoutSeconds, [string]$Winget, [string]$User)
+    param([object]$Run, [string]$WingetPath, [string]$Scope, [int]$TimeoutSeconds, [string]$Winget, [string]$User)
     $rows = @(ConvertFrom-WingetOutput -Lines $Run.Lines)
     if ($rows.Count -eq 0) {
         if ($NothingToUpdateCodes -notcontains $Run.ExitCode) {
@@ -285,7 +290,7 @@ function Get-UpdateReport {
             return Format-WingetError -Code 'parse_failed' -Winget $Winget -User $User
         }
     }
-    $updates = @(Select-ReportedUpdate -Rows $rows -WingetPath $WingetPath -TimeoutSeconds $TimeoutSeconds)
+    $updates = @(Select-ReportedUpdate -Rows $rows -WingetPath $WingetPath -Scope $Scope -TimeoutSeconds $TimeoutSeconds)
     return Format-WingetReport -Updates $updates -Found $rows.Count -Skipped ($rows.Count - $updates.Count) -Winget $Winget -User $User -MaxLength $MaxReportLength
 }
 
@@ -302,7 +307,7 @@ function Invoke-Collector {
     if ([string]::IsNullOrEmpty($WingetPath) -or -not [System.IO.File]::Exists($WingetPath)) {
         return Format-WingetError -Code 'no_winget' -User $user
     }
-    $run = Invoke-CollectorWinget -Path $WingetPath -Arguments @('--version') -TimeoutSeconds $TimeoutSeconds
+    $run = Invoke-CollectorWinget -Path $WingetPath -Arguments @('--version') -Scope $Scope -TimeoutSeconds $TimeoutSeconds
     $failure = Get-RunFailure -Run $run -User $user
     if ($null -ne $failure) { return $failure }
     $winget = Read-WingetVersion -Lines $run.Lines
@@ -313,10 +318,10 @@ function Invoke-Collector {
         return Format-WingetError -Code 'winget_too_old' -Winget $winget -User $user
     }
     $arguments = @('upgrade', '--source', 'winget', '--scope', $Scope, '--accept-source-agreements', '--disable-interactivity')
-    $run = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -TimeoutSeconds $TimeoutSeconds
+    $run = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
     $failure = Get-RunFailure -Run $run -Winget $winget -User $user
     if ($null -ne $failure) { return $failure }
-    return Get-UpdateReport -Run $run -WingetPath $WingetPath -TimeoutSeconds $TimeoutSeconds -Winget $winget -User $user
+    return Get-UpdateReport -Run $run -WingetPath $WingetPath -Scope $Scope -TimeoutSeconds $TimeoutSeconds -Winget $winget -User $user
 }
 
 function Read-CollectorScope {

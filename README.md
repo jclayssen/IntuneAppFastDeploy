@@ -614,7 +614,7 @@ Below, one row per application and scope: name, winget Id, scope, the highest ve
 ### What you need
 
 - **Remediations licence.** Detection scripts that run on a schedule need Windows Enterprise or Education E3/E5 (or equivalent) licences, on the Intune side and for the devices, as in the portal.
-- **App Installer with winget on the devices**, version **1.4.3132 or later** (the first release with `--disable-interactivity`). Older versions are reported as *winget is too old*. As SYSTEM, winget is only taken from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH`; the user scope uses the winget of the user's own App Installer.
+- **App Installer with winget on the devices**, version **1.4.3132 or later** (the first release with `--disable-interactivity`). Older versions are reported as *winget is too old*. As SYSTEM, winget is only taken from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH`, and it is started in its own folder with a `PATH` that holds only the VCLibs framework it needs (`Microsoft.VCLibs.140.00.UWPDesktop_*`, taken from the same place), its own folder, `System32` and `Windows`: no DLL can come from a folder a user can write to. The user scope uses the winget of the user's own App Installer.
 - **Permissions**: the section needs `DeviceManagementScripts.Read.All` and `DeviceManagementManagedDevices.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts) and [Device inventory](#device-inventory)); setting up the collection needs `DeviceManagementScripts.ReadWrite.All`. Without the read permissions the tab is **Locked** and says what to grant; with only the read ones, it opens without the set-up button.
 
 ### What to know

@@ -52,6 +52,27 @@ BeforeAll {
         return ('Microsoft.DesktopAppInstaller_' + $Version + '_' + $Arch + '__8wekyb3d8bbwe')
     }
 
+    function Get-VCLibsFolder {
+        param([string]$Version, [string]$Arch)
+        return ('Microsoft.VCLibs.140.00.UWPDesktop_' + $Version + '_' + $Arch + '__8wekyb3d8bbwe')
+    }
+
+    # A fake VCLibs package folder (with its vcruntime140.dll) under Root; returns its path.
+    function New-VCLibs {
+        param([string]$Root, [string]$Version = '14.0.33519.0', [string]$Arch = (Get-WingetArchitecture))
+        $folder = Join-Path $Root (Get-VCLibsFolder -Version $Version -Arch $Arch)
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder 'vcruntime140.dll') -Value 'fake'
+        return $folder
+    }
+
+    # What the fake winget saw on its last run: its PATH and its current folder.
+    function Read-FakeEnvironment {
+        param([string]$Folder)
+        $parts = [System.IO.File]::ReadAllText((Join-Path $Folder 'env.txt')).Split([char]10)
+        return [pscustomobject]@{ Path = $parts[0]; Directory = $parts[1] }
+    }
+
     # A line laid out like winget's tables: each cell but the last padded to its width.
     function Format-Line {
         param([int[]]$Widths, [string[]]$Cells)
@@ -488,6 +509,44 @@ Describe 'Finding winget' {
         Find-Winget -Scope machine -Architecture 'x64' | Should -BeNullOrEmpty
     }
 
+    It 'finds the VCLibs framework like winget: highest version, this architecture, no link' {
+        $root = Join-Path $TestDrive 'VCLibs'
+        $old = New-VCLibs -Root $root -Version '14.0.30704.0' -Arch 'x64'
+        $current = New-VCLibs -Root $root -Version '14.0.33519.0' -Arch 'x64'
+        $x86 = New-VCLibs -Root $root -Version '14.0.33728.0' -Arch 'x86'
+        # A higher version without the DLL, and the other VCLibs package (not UWPDesktop).
+        New-Item -ItemType Directory -Path (Join-Path $root (Get-VCLibsFolder -Version '14.0.40000.0' -Arch 'x64')) -Force | Out-Null
+        $other = Join-Path $root 'Microsoft.VCLibs.140.00_14.0.50000.0_x64__8wekyb3d8bbwe'
+        New-Item -ItemType Directory -Path $other -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $other 'vcruntime140.dll') -Value 'fake'
+        Find-WingetVCLibs -Root $root -Architecture 'x64' | Should -Be $current
+        Find-WingetVCLibs -Root $root -Architecture 'x86' | Should -Be $x86
+        Find-WingetVCLibs -Root $root -Architecture 'arm64' | Should -BeNullOrEmpty
+        Find-WingetVCLibs -Root $root -Architecture $null | Should -BeNullOrEmpty
+        Find-WingetVCLibs -Root (Join-Path $TestDrive 'missing') -Architecture 'x64' | Should -BeNullOrEmpty
+
+        # The highest folder becomes a junction to a folder a user could fill: the next one.
+        $elsewhere = Join-Path $TestDrive 'elsewhere-vclibs'
+        New-Item -ItemType Directory -Path $elsewhere -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $elsewhere 'vcruntime140.dll') -Value 'fake'
+        Remove-Item -LiteralPath $current -Recurse -Force
+        New-Item -ItemType Junction -Path $current -Target $elsewhere | Out-Null
+        try { Find-WingetVCLibs -Root $root -Architecture 'x64' | Should -Be $old }
+        finally { [System.IO.Directory]::Delete($current, $false) }
+    }
+
+    It 'builds the PATH of winget as SYSTEM from fixed folders, never the PATH inherited' {
+        $root = Join-Path $TestDrive 'SearchPath'
+        $vclibs = New-VCLibs -Root $root -Arch 'x64'
+        $env:PATH = (Join-Path $TestDrive 'planted') + ';' + $env:PATH
+        $winget = 'C:\Program Files\WindowsApps\' + (Get-AppInstallerFolder -Version '1.29.380.0' -Arch 'x64') + '\winget.exe'
+        $windows = [Environment]::GetFolderPath('Windows')
+        $tail = @((Split-Path -Parent $winget), (Join-Path $windows 'System32'), $windows)
+        Get-WingetSearchPath -WingetPath $winget -Root $root -Architecture 'x64' | Should -Be ((@($vclibs) + $tail) -join ';')
+        # Without VCLibs, the same folders without it.
+        Get-WingetSearchPath -WingetPath $winget -Root (Join-Path $TestDrive 'missing') -Architecture 'x64' | Should -Be ($tail -join ';')
+    }
+
     It 'takes the user winget from the local app data' {
         $local = Join-Path $TestDrive 'UserLocal'
         $exe = Join-Path $local 'Microsoft\WindowsApps\winget.exe'
@@ -539,7 +598,7 @@ Describe 'Running winget' {
     It 'returns the exit code and the lines, read as UTF-8' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-fr.txt') -ExitCode -1978335231
         $sent = @('upgrade', '--source', 'winget', 'a b', '', 'say "hi"', 'C:\my dir\')
-        $result = Invoke-Winget -Path $script:Fake -Arguments $sent -TimeoutSeconds 30
+        $result = Invoke-Winget -Path $script:Fake -Arguments $sent -Scope user -TimeoutSeconds 30
         $result.TimedOut | Should -BeFalse
         $result.ExitCode | Should -Be -1978335231
         $footer = '2 mises ' + [char]0x00E0 + ' niveau disponibles.'
@@ -557,7 +616,7 @@ Describe 'Running winget' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -ExitCode 3 -Child 30
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         try {
-            $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -TimeoutSeconds 60
+            $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 60
             $clock.Stop()
             $result.TimedOut | Should -BeFalse
             $result.ExitCode | Should -Be 3
@@ -573,7 +632,7 @@ Describe 'Running winget' {
 
     It 'returns no line when winget prints nothing' {
         Set-WingetFake -Folder $script:FakeFolder
-        $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -TimeoutSeconds 30
+        $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 30
         $result.ExitCode | Should -Be 0
         @($result.Lines).Count | Should -Be 0
     }
@@ -581,7 +640,7 @@ Describe 'Running winget' {
     It 'stops a run past its time-out, with the processes it started' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -Sleep 60 -Child 60
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
-        $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -TimeoutSeconds 2
+        $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope machine -TimeoutSeconds 2
         $clock.Stop()
         $result.TimedOut | Should -BeTrue
         $result.ExitCode | Should -BeNullOrEmpty
@@ -598,7 +657,45 @@ Describe 'Running winget' {
     }
 
     It 'throws when winget cannot be started' {
-        { Invoke-Winget -Path (Join-Path $script:Work 'missing\winget.exe') -Arguments @('upgrade') -TimeoutSeconds 5 } | Should -Throw
+        { Invoke-Winget -Path (Join-Path $script:Work 'missing\winget.exe') -Arguments @('upgrade') -Scope machine -TimeoutSeconds 5 } | Should -Throw
+        { Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope 'all' -TimeoutSeconds 5 } | Should -Throw
+    }
+
+    It 'starts winget as SYSTEM in its own folder, with a PATH only administrators can write to' {
+        $saved = @{ Path = $env:PATH; W6432 = $env:ProgramW6432 }
+        try {
+            $programFiles = Join-Path $script:Work 'ProgramFilesVCLibs'
+            $vclibs = New-VCLibs -Root (Join-Path $programFiles 'WindowsApps')
+            $env:ProgramW6432 = $programFiles
+            # A folder a user could write to, in the PATH the script inherits.
+            $planted = Join-Path $script:Work 'planted'
+            New-Item -ItemType Directory -Path $planted -Force | Out-Null
+            $env:PATH = $planted + ';' + $env:PATH
+            $windows = [Environment]::GetFolderPath('Windows')
+            $tail = @($script:FakeFolder, (Join-Path $windows 'System32'), $windows)
+            Set-WingetFake -Folder $script:FakeFolder
+            $result = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope machine -TimeoutSeconds 30
+            $result.ExitCode | Should -Be 0
+            $seen = Read-FakeEnvironment -Folder $script:FakeFolder
+            $seen.Path | Should -Be ((@($vclibs) + $tail) -join ';')
+            $seen.Directory | Should -Be $script:FakeFolder
+            # Without VCLibs, still the same fixed folders: never the PATH inherited.
+            Remove-Item -LiteralPath $vclibs -Recurse -Force
+            $null = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope machine -TimeoutSeconds 30
+            (Read-FakeEnvironment -Folder $script:FakeFolder).Path | Should -Be ($tail -join ';')
+        }
+        finally {
+            $env:PATH = $saved.Path
+            $env:ProgramW6432 = $saved.W6432
+        }
+    }
+
+    It 'starts winget for the user in System32, with the PATH inherited' {
+        Set-WingetFake -Folder $script:FakeFolder
+        $null = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 30
+        $seen = Read-FakeEnvironment -Folder $script:FakeFolder
+        $seen.Path | Should -Be $env:PATH
+        $seen.Directory | Should -Be (Join-Path ([Environment]::GetFolderPath('Windows')) 'System32')
     }
 }
 

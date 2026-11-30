@@ -130,6 +130,18 @@ BeforeAll {
     $script:MachineFolder = Join-Path $script:ProgramFiles (Join-Path 'WindowsApps' $package)
     New-Item -ItemType Directory -Path $script:MachineFolder -Force | Out-Null
     Copy-Item -LiteralPath $script:Fake -Destination (Join-Path $script:MachineFolder 'winget.exe')
+    # The VCLibs framework winget depends on, next to it.
+    $vclibs = 'Microsoft.VCLibs.140.00.UWPDesktop_14.0.33519.0_' + (Get-WingetArchitecture) + '__8wekyb3d8bbwe'
+    $script:VCLibsFolder = Join-Path $script:ProgramFiles (Join-Path 'WindowsApps' $vclibs)
+    New-Item -ItemType Directory -Path $script:VCLibsFolder -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $script:VCLibsFolder 'vcruntime140.dll') -Value 'fake'
+
+    # What the fake winget saw on its last run: its PATH and its current folder.
+    function Read-FakeEnvironment {
+        param([string]$Folder)
+        $parts = [System.IO.File]::ReadAllText((Join-Path $Folder 'env.txt')).Split([char]10)
+        return [pscustomobject]@{ Path = $parts[0]; Directory = $parts[1] }
+    }
 }
 
 AfterAll {
@@ -201,7 +213,7 @@ Describe 'Collecting the updates' {
 
     It 'gives up the export past its time-out, and removes its folder' {
         Set-WingetFake -Folder $script:FakeFolder -Export (Join-Path $script:Fixtures 'export.json') -Sleep 30
-        Get-WingetExport -WingetPath $script:Fake -TimeoutSeconds 1 | Should -BeNullOrEmpty
+        Get-WingetExport -WingetPath $script:Fake -Scope machine -TimeoutSeconds 1 | Should -BeNullOrEmpty
         $received = Get-FakeArgument
         $file = $received[[Array]::IndexOf($received, '--output') + 1]
         Test-Path -LiteralPath (Split-Path -Parent $file) | Should -BeFalse
@@ -281,7 +293,7 @@ Describe 'Collecting the updates' {
 
     It 'says winget failed when the list of updates cannot be started' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
-        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds }
         # Not a Windows error: the HRESULT of the exception (ERROR_SHARING_VIOLATION here).
         Mock Invoke-Winget { throw (New-Object System.IO.IOException 'in use', -2147024864) } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
         Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | Should -Be '{"v":1,"e":"winget_failed","d":"0x80070020","w":"1.29.380"}'
@@ -296,7 +308,7 @@ Describe 'Collecting the updates' {
 
     It 'says time-out when the list of updates does not come' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
-        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds }
         Mock Invoke-Winget { [pscustomobject]@{ ExitCode = $null; Lines = [string[]]@(); TimedOut = $true } } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
         Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | Should -Be '{"v":1,"e":"timeout","d":"","w":"1.29.380"}'
         Should -Invoke Invoke-Winget -Times 1 -Exactly -ParameterFilter { $Arguments[0] -eq 'upgrade' }
@@ -450,6 +462,18 @@ Describe 'Running like Intune' {
                 (Get-FakeArgument -Folder $run.Folder) -join ' ' | Should -Match ('--scope ' + $run.Scope + ' ') -Because $because
                 if ($run.Scope -eq 'user') { $server.user | Should -Be $env:USERNAME -Because $because }
                 else { $server.user | Should -Be '' -Because $because }
+                # As SYSTEM: VCLibs, winget's folder, System32 and Windows only, in winget's
+                # folder. For the user: the PATH inherited, in System32.
+                $seen = Read-FakeEnvironment -Folder $run.Folder
+                $windows = [Environment]::GetFolderPath('Windows')
+                if ($run.Scope -eq 'machine') {
+                    $seen.Path | Should -Be (@($script:VCLibsFolder, $script:MachineFolder, (Join-Path $windows 'System32'), $windows) -join ';') -Because $because
+                    $seen.Directory | Should -Be $script:MachineFolder -Because $because
+                }
+                else {
+                    $seen.Path | Should -Be $env:PATH -Because $because
+                    $seen.Directory | Should -Be (Join-Path $windows 'System32') -Because $because
+                }
             }
         }
     }

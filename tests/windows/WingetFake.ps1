@@ -7,6 +7,7 @@
 #
 # The program reads its behaviour from files next to it:
 #   arguments.txt   written by it: its arguments, one per line (LF between them)
+#   env.txt         written by it: its PATH, then its current folder (LF between them)
 #   child.txt       seconds: first start a copy of itself that sleeps that long and keeps
 #                   the standard output open (a child winget left running); the copy
 #                   writes its process id to child.pid
@@ -41,6 +42,7 @@ public static class IafdFakeWinget
             return 0;
         }
         File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join("\n", args));
+        File.WriteAllText(Path.Combine(here, "env.txt"), Environment.GetEnvironmentVariable("PATH") + "\n" + Environment.CurrentDirectory);
         string child = Path.Combine(here, "child.txt");
         if (File.Exists(child))
         {
@@ -98,8 +100,8 @@ public static class IafdFakeWinget
 
 function Set-WingetFake {
     # Each file not asked for is removed, so the fake starts from its defaults: no output,
-    # no version, no export, no child, no wait, exit code 0. arguments.txt and child.pid
-    # are removed too.
+    # no version, no export, no child, no wait, exit code 0. arguments.txt, env.txt and
+    # child.pid are removed too.
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
         [string]$Output,
@@ -110,7 +112,7 @@ function Set-WingetFake {
         [double]$Child
     )
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    foreach ($name in @('arguments.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt', 'child.txt', 'child.pid')) {
+    foreach ($name in @('arguments.txt', 'env.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt', 'child.txt', 'child.pid')) {
         $path = Join-Path $Folder $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
