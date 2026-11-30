@@ -131,8 +131,24 @@ def test_done_needs_every_rule_device():
 
 
 def test_pending_count():
+    # d1 pending, d2 not listed (waiting), d9 outside the rule
     statuses = [status("d1", "pendingInstall"), status("d9", "notInstalled")]
-    assert updaterule.pending_count(statuses, DEVICES) == 1
+    assert updaterule.pending_count(statuses, DEVICES) == 2
+    assert updaterule.pending_count([status("d1", "failed"), status("d2", "weird")], DEVICES) == 2
+    both = [status("d1", "installed"), status("d2", "notApplicable")]
+    assert updaterule.pending_count(both, DEVICES) == 0
+    result = updaterule.status_rows(statuses, DEVICES)
+    assert updaterule.pending_count(statuses, DEVICES) == len(result["waiting_for"])
+
+
+def test_error_code_must_be_an_integer():
+    for code in ("0x80070005", True, 1.5, None, 0):
+        rows = updaterule.status_rows([status("d1", "failed", errorCode=code)], DEVICES)["rows"]
+        assert [row["error"] for row in rows if row["device"] == "D1"] == [""]
+
+
+def test_timeout_rejects_booleans():
+    assert updaterule.clean_config({**CONFIG, "timeout_seconds": True})["timeout_seconds"] == 1800
 
 
 def test_expired_counts_from_extension():

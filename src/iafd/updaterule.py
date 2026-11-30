@@ -83,6 +83,8 @@ def clean_config(raw: dict) -> dict:
 
 
 def _timeout(value: object) -> int:
+    if isinstance(value, bool):
+        return DEFAULT_TIMEOUT
     try:
         seconds = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
@@ -233,13 +235,14 @@ def status_rows(statuses: list[dict], devices: list[dict]) -> dict:
     rows = []
     for device in devices:
         status = latest.get(str(device.get("id") or "").casefold())
-        code = (status or {}).get("errorCode") or 0
+        code = (status or {}).get("errorCode")
+        has_code = isinstance(code, int) and not isinstance(code, bool) and code != 0
         rows.append(
             {
                 "device": (status or {}).get("deviceName") or device.get("name") or "",
                 "user": (status or {}).get("userPrincipalName") or "",
                 "state": _state_of(status),
-                "error": f"0x{code & 0xFFFFFFFF:08X}" if code else "",
+                "error": f"0x{code & 0xFFFFFFFF:08X}" if has_code else "",
                 "last_sync": (status or {}).get("lastSyncDateTime") or "",
             }
         )
@@ -263,8 +266,8 @@ def done(statuses: list[dict], devices: list[dict]) -> bool:
 
 
 def pending_count(statuses: list[dict], devices: list[dict]) -> int:
-    """Devices of the rule that Intune says are waiting to install."""
-    return _states(statuses, devices).count("pending")
+    """Devices of the rule not finished yet: waiting, pending, failed or unknown."""
+    return sum(1 for state in _states(statuses, devices) if state not in _FINISHED)
 
 
 def expired(rule: dict, now: float) -> bool:
