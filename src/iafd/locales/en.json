@@ -637,6 +637,7 @@
   "error.updates_bad_target": "This is not a version winget reports",
   "error.updates_bad_mode": "Unknown script mode",
   "error.updates_unknown_package": "This package is not among the pending updates",
+  "error.updates_rule_changed": "This update rule was changed meanwhile: try again",
   "scripts.note": "Read from Intune on {time}; kept a few minutes (Refresh to read again).",
   "scripts.before": "Before",
   "scripts.after": "After",

@@ -1,0 +1,370 @@
+"""Pushing a winget update: one Intune app and one device group per package and scope.
+
+Each package of a push is handled on its own, one after the other. A package that
+already has an active rule gets its devices added to that rule (and its target raised
+when the new one is higher) instead of a second app. Everything that changes a rule
+runs under a lock per package and scope, so two pushes of the same package cannot make
+two apps, and a rule cannot be ended while it is being extended.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from . import devicegroups, intunewin, jobs, removal, updaterule, winget
+from .auth import AuthError
+from .graph import Graph, GraphError
+from .store import UpdateStore
+
+log = logging.getLogger("iafd.updates")
+
+Step = Callable[[str], None]
+Progress = Callable[[int, int], None]
+
+REASONS = ("manual", "done", "expired", "app_gone")
+GROUP_DESCRIPTION = (
+    "Devices picked for a winget update. Created by IntuneAppFastDeploy; "
+    "deleted when the update rule ends."
+)
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+@dataclass(frozen=True)
+class PushItem:
+    """One package of a push; ``devices`` are managed devices (id, deviceName, azureADDeviceId)."""
+
+    package_id: str
+    scope: str
+    target: str
+    name: str
+    devices: tuple[dict, ...]
+
+
+def lock_for(package_id: str, scope: str) -> threading.Lock:
+    """The lock of one package and scope; package ids compare case-insensitively."""
+    key = f"{scope}|{package_id.casefold()}"
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def _stamp() -> str:
+    return datetime.now(UTC).strftime(removal.STAMP)
+
+
+# --------------------------------------------------------------------------- push
+
+
+def push_package(
+    graph: Graph,
+    store: UpdateStore,
+    item: PushItem,
+    user: str,
+    work_dir: Path,
+    ids: devicegroups.ObjectIds,
+    step: Step,
+    progress: Progress,
+) -> dict:
+    """Create the rule of a package, or extend its active rule.
+
+    Returns ``{"rule_id", "extended", "added", "missing"}``: ``missing`` names the
+    devices that have no Entra object and could not be put in the group.
+    """
+    config = updaterule.clean_config(
+        {"package_id": item.package_id, "scope": item.scope, "target": item.target}
+    )
+    with lock_for(config["package_id"], config["scope"]):
+        rule = store.active_for(config["package_id"], config["scope"])
+        if rule is not None:
+            if _app_exists(graph, rule["app_id"]):
+                return _extend(graph, store, rule, item, ids, step)
+            # Deleted in the portal: the rule is over, a new one takes its place.
+            _finish(graph, store, rule, user, "app_gone", 0)
+        return _create(graph, store, config, item, user, work_dir, ids, step, progress)
+
+
+def _app_exists(graph: Graph, app_id: str) -> bool:
+    try:
+        graph.get_app(app_id)
+    except GraphError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
+
+
+def _package(config: dict, work_dir: Path) -> intunewin.Package:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    script = work_dir / updaterule.script_file_name(config)
+    # Windows PowerShell 5.1 reads a script without a byte order mark as ANSI.
+    script.write_text(updaterule.render_script(config, "Install"), encoding="utf-8-sig")
+    return intunewin.build_package(script, work_dir / "pkg")
+
+
+def _create(
+    graph: Graph,
+    store: UpdateStore,
+    config: dict,
+    item: PushItem,
+    user: str,
+    work_dir: Path,
+    ids: devicegroups.ObjectIds,
+    step: Step,
+    progress: Progress,
+) -> dict:
+    step("step.package")
+    package = _package(config, work_dir)
+    step("step.create")
+    app_id = graph.create_app(updaterule.app_body(config, item.name))["id"]
+    group = None
+    try:
+        step("step.upload")
+        version = graph.upload_content(app_id, package, progress)
+        step("step.commit")
+        graph.patch_app(app_id, {"@odata.type": removal.WIN32, "committedContentVersion": version})
+        rule = store.save(
+            {
+                "id": app_id,
+                "app_id": app_id,
+                "package_id": config["package_id"],
+                "scope": config["scope"],
+                "name": item.name,
+                "target": config["target"],
+                "config": config,
+                "devices": [],
+                "device_group": None,
+                "created_at": _stamp(),
+                "created_by": user,
+            }
+        )
+        step("step.assign")
+        group = devicegroups.ensure_group(
+            graph,
+            None,
+            updaterule.group_name(config),
+            GROUP_DESCRIPTION,
+            updaterule.nickname(config, app_id),
+        )
+        group, missing = devicegroups.add_devices(
+            graph, group, list(item.devices), ids, batch_size=devicegroups.MEMBER_BATCH
+        )
+        rule = store.save({**rule, "devices": list(group["devices"]), "device_group": group})
+        graph.assign(app_id, updaterule.assignments(group))
+    except Exception:
+        _discard(graph, store, app_id, group)
+        raise
+    return {
+        "rule_id": app_id,
+        "extended": False,
+        "added": len(group["devices"]),
+        "missing": missing,
+    }
+
+
+def _discard(graph: Graph, store: UpdateStore, app_id: str, group: dict | None) -> None:
+    """Remove a half-made rule so a failed push leaves nothing behind."""
+    try:
+        graph.delete_app(app_id)
+    except Exception:  # noqa: BLE001 - the original error matters more
+        log.warning("update app %s of a failed push was not deleted", app_id)
+    try:
+        devicegroups.delete_group(graph, group, app_id)
+    except Exception:  # noqa: BLE001 - the original error matters more
+        log.warning("group of the failed update push %s was not deleted", app_id)
+    try:
+        store.delete(app_id)
+    except Exception:  # noqa: BLE001 - the original error matters more
+        log.warning("update rule %s of a failed push was not removed from the store", app_id)
+
+
+def _extend(
+    graph: Graph,
+    store: UpdateStore,
+    rule: dict,
+    item: PushItem,
+    ids: devicegroups.ObjectIds,
+    step: Step,
+) -> dict:
+    """Add the devices not in the rule yet; raise the target when the new one is higher.
+
+    The devices are saved as soon as they are in the group, so a refused PATCH of the
+    target afterwards leaves them recorded.
+    """
+    step("step.assign")
+    known = {device["id"] for device in rule["devices"]}
+    new = [device for device in item.devices if device["id"] not in known]
+    # A rule always has its group, unless the push that made it stopped half-way.
+    before = devicegroups.ensure_group(
+        graph,
+        rule.get("device_group"),
+        updaterule.group_name(rule["config"]),
+        GROUP_DESCRIPTION,
+        updaterule.nickname(rule["config"], rule["app_id"]),
+    )
+    group, missing = devicegroups.add_devices(
+        graph, before, new, ids, batch_size=devicegroups.MEMBER_BATCH
+    )
+    added = len(group["devices"]) - len(before["devices"])
+    if added:
+        rule = _replace(
+            store,
+            rule,
+            {
+                **rule,
+                "devices": list(group["devices"]),
+                "device_group": group,
+                "extended_at": _stamp(),
+            },
+        )
+    if winget.compare_versions(item.target, rule["target"]) > 0:
+        config = updaterule.clean_config({**rule["config"], "target": item.target})
+        name = item.name or rule.get("name", "")
+        graph.patch_app(
+            rule["app_id"],
+            {
+                "@odata.type": removal.WIN32,
+                "displayVersion": config["target"],
+                **updaterule.content_patch(config, name),
+            },
+        )
+        rule = _replace(
+            store,
+            rule,
+            {**rule, "target": config["target"], "config": config, "extended_at": _stamp()},
+        )
+    return {"rule_id": rule["id"], "extended": True, "added": added, "missing": missing}
+
+
+def _replace(store: UpdateStore, expected: dict, rule: dict) -> dict:
+    if not store.replace(expected, rule):
+        raise updaterule.UpdateError("error.updates_rule_changed")
+    return rule
+
+
+def push_all(
+    graph: Graph,
+    store: UpdateStore,
+    items: list[PushItem],
+    user: str,
+    work_dir: Path,
+    on_result: Callable[[list[dict]], None],
+    step: Step,
+    progress: Progress,
+) -> list[dict]:
+    """Push each package in turn; one result per package.
+
+    A failure goes on with the next package. An expired session cannot do anything
+    more: the packages after it are ``not_attempted``. ``on_result`` receives the
+    results so far after each package.
+    """
+    ids = devicegroups.ObjectIds(graph)
+    results: list[dict] = []
+    for index, item in enumerate(items):
+        base = {"id": item.package_id, "scope": item.scope}
+        try:
+            outcome = push_package(
+                graph, store, item, user, work_dir / f"package-{index + 1}", ids, step, progress
+            )
+        except AuthError as exc:
+            results.append({**base, "state": "failed", "error": jobs.describe_error(exc)})
+            results.extend(
+                {"id": rest.package_id, "scope": rest.scope, "state": "not_attempted"}
+                for rest in items[index + 1 :]
+            )
+            on_result([dict(result) for result in results])
+            break
+        except Exception as exc:  # noqa: BLE001 - reported per package
+            error = jobs.describe_error(exc)
+            if error["code"] == "error.unexpected":
+                log.exception("update push of a package failed")
+            results.append({**base, "state": "failed", "error": error})
+        else:
+            results.append(
+                {
+                    **base,
+                    "state": "done",
+                    "rule_id": outcome["rule_id"],
+                    "missing": outcome["missing"],
+                }
+            )
+        on_result([dict(result) for result in results])
+    return results
+
+
+# --------------------------------------------------------------------------- finish
+
+
+def finish_update(
+    graph: Graph, store: UpdateStore, rule: dict, ended_by: str, reason: str, pending: int = 0
+) -> dict | None:
+    """End a rule: its app and group go, and it moves to the history.
+
+    A failure on the application stops everything and leaves the rule as it was (a
+    refused deletion puts the Required assignment back). Once the application is gone,
+    a group that cannot be deleted is noted in the history entry instead. Returns that
+    entry, or None when the rule was already gone from the store.
+    """
+    if reason not in REASONS:
+        raise ValueError(f"unknown reason {reason!r}")
+    with lock_for(str(rule.get("package_id", "")), str(rule.get("scope", ""))):
+        return _finish(graph, store, rule, ended_by, reason, pending)
+
+
+def _finish(
+    graph: Graph, store: UpdateStore, rule: dict, ended_by: str, reason: str, pending: int
+) -> dict | None:
+    _delete_app(graph, rule)
+    group_left = devicegroups.delete_group(graph, rule.get("device_group"), rule["id"])
+    entry = {
+        "id": rule["id"],
+        "package_id": rule.get("package_id", ""),
+        "scope": rule.get("scope", ""),
+        "name": rule.get("name", ""),
+        "target": rule.get("target", ""),
+        "devices": len(rule.get("devices") or []),
+        "created_at": rule.get("created_at", ""),
+        "created_by": rule.get("created_by", ""),
+        "ended_at": _stamp(),
+        "ended_by": ended_by,
+        "reason": reason,
+        "pending": pending,
+        "group_left": group_left,
+    }
+    return entry if store.end(rule["id"], entry) else None
+
+
+def _delete_app(graph: Graph, rule: dict) -> None:
+    """Unassign and delete a rule's application; an application already gone is fine."""
+    try:
+        graph.assign(rule["app_id"], [])
+    except GraphError as exc:
+        if exc.status != 404:
+            raise
+        return
+    try:
+        graph.delete_app(rule["app_id"])
+    except Exception as exc:
+        if isinstance(exc, GraphError) and exc.status == 404:
+            return
+        # The rule stays: its application must target its group again.
+        _put_assignment_back(graph, rule)
+        raise
+
+
+def _put_assignment_back(graph: Graph, rule: dict) -> None:
+    group = rule.get("device_group")
+    try:
+        graph.assign(rule["app_id"], updaterule.assignments(group) if group else [])
+    except Exception as exc:  # noqa: BLE001 - the refused deletion is the error to report
+        log.warning(
+            "update rule %s: its application was not deleted and its assignment could not "
+            "be put back (%s): it targets no device until the rule is ended",
+            rule["id"],
+            f"HTTP {exc.status} {exc.code}" if isinstance(exc, GraphError) else type(exc).__name__,
+        )

@@ -31,6 +31,8 @@ class FakeIntune:
         self.devices: dict[str, dict] = {}
         self.installed: dict[str, list[tuple[str, str, str]]] = {}  # device id -> software
         self.removal_results: dict[str, dict[str, str]] = {}  # app id -> device id -> state
+        # Update apps: app id -> device id -> installed, failed or notApplicable.
+        self.update_results: dict[str, dict[str, str]] = {}
         self.fail_statuses = False
         self.no_silent: set[str] = set()
         self.groups: dict[str, dict] = {}  # group id -> {name, members: set of object ids}
@@ -50,6 +52,8 @@ class FakeIntune:
         self.refuse_group_read = False  # GET of a group answers 403
         self.refuse_app_list = False  # the list of applications answers 503
         self.refuse_app_delete = False  # DELETE of an application answers 403
+        self.refuse_app_patch = False  # PATCH of an application answers 403
+        self.fail_assign = False  # assign of an application answers 500
         # updateRelationships answers 403 once this many went through (None: never).
         self.refuse_relationship_update_after: int | None = None
         self.refuse_relationship_update_for: set[str] = set()  # these apps answer 403
@@ -359,7 +363,34 @@ class FakeIntune:
                 if not stubborn:
                     self.installed[device_id] = [e for e in self.installed[device_id] if e != entry]
 
+    def _update_statuses(self, app_id: str) -> list[dict]:
+        """Every device of the groups an update app is required for, pending unless set."""
+        by_object = {self._object_id(d): d for d in self.devices}
+        reached: set[str] = set()
+        for assignment in self.assignments.get(app_id, []):
+            group = self.groups.get(assignment["target"].get("groupId", ""))
+            if assignment.get("intent") == "required" and group is not None:
+                reached.update(by_object[o] for o in group["members"] if o in by_object)
+        results = self.update_results.get(app_id, {})
+        rows = []
+        for device_id in sorted(reached - self.unlisted_devices):
+            state = results.get(device_id, "pendingInstall")
+            rows.append(
+                {
+                    "id": f"{app_id}_{device_id}",
+                    "deviceId": device_id,
+                    "deviceName": self.devices[device_id]["deviceName"],
+                    "userPrincipalName": self.devices[device_id]["userPrincipalName"],
+                    "installState": state,
+                    "errorCode": -2016281112 if state == "failed" else 0,
+                    "lastSyncDateTime": "2026-11-26T09:30:00Z",
+                }
+            )
+        return rows
+
     def _device_statuses(self, app_id: str) -> list[dict]:
+        if self.apps[app_id].get("displayName", "").startswith("Update - "):
+            return self._update_statuses(app_id)
         results = dict(self.removal_results.get(app_id, {}))
         for device_id, _ in self._removal_matches(app_id):
             results.setdefault(device_id, "installed")  # targeted, has not checked in yet
@@ -659,6 +690,8 @@ class FakeIntune:
         if rest == "" and method == "GET":
             return httpx.Response(200, json=app)
         if rest == "" and method == "PATCH":
+            if self.refuse_app_patch:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": app_id}})
             self.patches.append(body)
             self._check_settings(body)
             app.update(body)
@@ -690,6 +723,8 @@ class FakeIntune:
         if rest == "/assignments":
             return httpx.Response(200, json={"value": self.assignments[app_id]})
         if rest == "/assign":
+            if self.fail_assign:
+                return httpx.Response(500, json={"error": {"code": "Internal", "message": app_id}})
             keys = [
                 (a["target"].get("groupId") or a["target"]["@odata.type"])
                 for a in body["mobileAppAssignments"]
