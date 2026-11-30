@@ -8,9 +8,11 @@ encoded JSON, so nothing typed by a person is ever assembled into code.
 from __future__ import annotations
 
 import base64
+import calendar
 import json
 import re
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -362,6 +364,74 @@ def status_rows(statuses: list[dict]) -> dict:
     for row in rows:
         counts[row["state"]] = counts.get(row["state"], 0) + 1
     return {"rows": rows, "counts": counts}
+
+
+MIN_RULE_AGE = 24 * 3600  # seconds a one-off rule must exist before it may end by itself
+STAMP = "%Y-%m-%dT%H:%M:%SZ"  # UTC, how ``created_at`` and ``changed_at`` are written
+# Targets that reach every device with the software, whether Intune lists it or not.
+# All users is treated like All devices: a device used by a licensed user is reached.
+EVERYONE = ("allDevices", "allUsers")
+
+
+def _moment(value: object) -> float | None:
+    """Seconds since the epoch of a stored stamp; None when it is missing or malformed."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(value, STAMP)))
+    except (ValueError, OverflowError):
+        return None
+
+
+def auto_end_eligible(rule: dict, now: float) -> bool:
+    """True for a one-off, non-remediation rule left unchanged for at least MIN_RULE_AGE.
+
+    The age counts from the later of ``created_at`` and ``changed_at`` (targets, picked
+    devices or settings changed). A malformed ``changed_at`` is ignored; a malformed
+    ``created_at`` makes the rule not eligible.
+    """
+    if rule.get("permanent") is not False or rule.get("mechanism") == "remediation":
+        return False
+    created = _moment(rule.get("created_at"))
+    if created is None:
+        return False
+    changed = _moment(rule.get("changed_at"))
+    since = created if changed is None else max(created, changed)
+    return now - since >= MIN_RULE_AGE
+
+
+def known_target_has_software(rule: dict, with_software: set[str]) -> bool:
+    """True when a device the rule is known to target still has the software.
+
+    Intune may not list such a device yet: a device picked one by one can take up to an
+    hour to count as a member of the rule's group, and under All devices or All users
+    every device with the software is targeted, checked in since or not.
+    """
+    if not with_software:
+        return False
+    if any(target.get("type") in EVERYONE for target in rule.get("targets") or []):
+        return True
+    still_there = {device_id.casefold() for device_id in with_software}
+    picked = (rule.get("device_group") or {}).get("devices") or []
+    return any(str(device.get("id") or "").casefold() in still_there for device in picked)
+
+
+def finished_on_devices(statuses: list[dict], with_software: set[str]) -> bool:
+    """True when every listed device reports the removal done and none still has the software."""
+    if not statuses:
+        return False
+    # Graph resources do not always write an identifier in the same case.
+    still_there = {device_id.casefold() for device_id in with_software}
+    for status in statuses:
+        device_id = status.get("deviceId")
+        if not device_id or device_id.casefold() in still_there:
+            return False
+        if STATES.get(status.get("installState", ""), "unknown") not in (
+            "removed",
+            "not_applicable",
+        ):
+            return False
+    return True
 
 
 def main(argv: list[str]) -> int:

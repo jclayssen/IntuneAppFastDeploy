@@ -45,6 +45,10 @@ class DemoAuth:
     def session(self, _):
         return self._session
 
+    def finish_login(self, query: dict[str, str], browser: str | None = None) -> Session:
+        """Any return from the sign-in page signs in as the demo administrator."""
+        return self._session
+
     def token(self, _):
         return "test-token"
 
@@ -353,16 +357,18 @@ def build(group_picker: bool = False, permissions: list[str] | None = None):
         work_dir=root / "work",
         default_language="fr",
     )
+    demo_auth = DemoAuth(demo_permissions(group_picker) if permissions is None else permissions)
     app = create_app(
         settings,
         graph_factory=lambda token: Graph(
             token, BASE, transport=intune.transport(), sleep=lambda _: None
         ),
-        auth=DemoAuth(demo_permissions(group_picker) if permissions is None else permissions),
+        auth=demo_auth,
     )
     # Tests and the screenshot script reach the simulated tenant through these.
     app.state.intune = intune
     app.state.settings = settings
+    app.state.demo_auth = demo_auth
 
     def demo_sync() -> dict:
         """Pretend the devices checked in with Intune (demo only)."""

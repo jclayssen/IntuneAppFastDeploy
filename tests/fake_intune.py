@@ -43,6 +43,12 @@ class FakeIntune:
         self.list_without_content = False  # the list leaves the script content out
         self.refuse_health_assign = False
         self.refuse_summaries = False
+        self.refuse_group_delete = False  # DELETE of a group answers 403
+        self.refuse_app_delete = False  # DELETE of an application answers 403
+        self.detected_list_empty = False  # a new tenant: Intune has no software list yet
+        self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
+        # Devices deviceStatuses leaves out: they have not checked in since the assignment.
+        self.unlisted_devices: set[str] = set()
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -340,6 +346,7 @@ class FakeIntune:
         return [
             {
                 "id": f"{app_id}_{device_id}",
+                "deviceId": device_id,
                 "deviceName": self.devices[device_id]["deviceName"],
                 "userPrincipalName": self.devices[device_id]["userPrincipalName"],
                 "installState": state,
@@ -347,6 +354,7 @@ class FakeIntune:
                 "lastSyncDateTime": "2026-11-26T09:30:00Z",
             }
             for device_id, state in sorted(results.items())
+            if device_id not in self.unlisted_devices
         ]
 
     def _detected(self, device_id: str | None = None) -> list[dict]:
@@ -447,6 +455,8 @@ class FakeIntune:
             members.add(object_id)
             return httpx.Response(204)
         match = re.fullmatch(r"/groups/([^/]+)", path)
+        if match and method == "DELETE" and self.refuse_group_delete:
+            return httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
         if match and method == "DELETE" and self.groups.pop(match.group(1), None) is not None:
             return httpx.Response(204)
         return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
@@ -458,6 +468,8 @@ class FakeIntune:
         assert request.method == "GET", "the inventory is read-only"
         public = lambda row: {k: v for k, v in row.items() if not k.startswith("_")}  # noqa: E731
         if path == "/detectedApps":
+            if self.detected_list_empty:
+                return httpx.Response(200, json={"value": []})
             rows = [public(row) for row in self._detected()]
             # An iPhone app proves that other platforms are filtered out.
             rows.append(
@@ -471,6 +483,9 @@ class FakeIntune:
             )
             return httpx.Response(200, json={"value": rows})
         match = re.fullmatch(r"/detectedApps/([^/]+)/managedDevices", path)
+        if match and self.detected_list_empty:
+            # No software list yet, so no entry of it to ask about.
+            return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
         if match:
             row = next((r for r in self._detected() if r["id"] == match.group(1)), None)
             if row is None:
@@ -556,6 +571,8 @@ class FakeIntune:
             app.update(body)
             return httpx.Response(204)
         if rest == "" and method == "DELETE":
+            if self.refuse_app_delete:
+                return httpx.Response(403, json={"error": {"code": "Forbidden", "message": app_id}})
             if any(i["targetId"] == app_id for items in self.relationships.values() for i in items):
                 return httpx.Response(
                     400, json={"error": {"code": "BadRequest", "message": "app is superseded"}}
@@ -563,6 +580,8 @@ class FakeIntune:
             del self.apps[app_id]
             return httpx.Response(204)
         if rest == "/deviceStatuses":
+            if self.statuses_not_found:
+                return httpx.Response(404, json={"error": {"code": "NotFound", "message": rest}})
             if self.fail_statuses:
                 return httpx.Response(
                     400, json={"error": {"code": "BadRequest", "message": "report not available"}}
