@@ -613,7 +613,7 @@ Below, one row per application and scope: name, winget Id, scope, the highest ve
 
 ### What you need
 
-- **Remediations licence.** Detection scripts that run on a schedule need Windows Enterprise or Education E3/E5 (or equivalent) licences, on the Intune side and for the devices, as in the portal. Whether Intune refuses to create the scripts without it has not been checked.
+- **Remediations licence.** Detection scripts that run on a schedule need Windows Enterprise or Education E3/E5 (or equivalent) licences, on the Intune side and for the devices, as in the portal.
 - **App Installer with winget on the devices**, version **1.4.3132 or later** (the first release with `--disable-interactivity`). Older versions are reported as *winget is too old*. As SYSTEM, winget is only taken from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH`; the user scope uses the winget of the user's own App Installer.
 - **Permissions**: the section needs `DeviceManagementScripts.Read.All` and `DeviceManagementManagedDevices.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts) and [Device inventory](#device-inventory)); setting up the collection needs `DeviceManagementScripts.ReadWrite.All`. Without the read permissions the tab is **Locked** and says what to grant; with only the read ones, it opens without the set-up button.
 
@@ -623,7 +623,7 @@ Below, one row per application and scope: name, winget Id, scope, the highest ve
 - **One day behind.** The devices report once a day, and a device answers at its next check-in: what you see can be up to a day or two old.
 - **About 2000 characters per device.** Intune keeps about 2048 characters of a script's output, so the line is kept to 2000 in ASCII: names are dropped first, then entries from the end of the list (sorted by Id). The page says when a list was cut (*Devices with a cut list*). A run may call winget up to three times (version, list, and an export when an Id is cut by winget's table), each with a limit of 300 seconds.
 - **What winget's table lets through.** The table is read whatever the display language of the device. A row whose installed version contains spaces is read by column position, but on rows with wide characters (Chinese, Japanese, Korean) it can only be skipped, and is counted in *Entries skipped*. Packages winget lists only as *needing explicit targeting* can appear when they are the only ones on the device.
-- **The user scope reflects the last user who ran the script on that device**, not everyone who has a profile there. Nothing is collected from a device while nobody has signed in.
+- **The user scope reflects the last user who ran the script on that device**, not everyone who has a profile there. It runs in the context of the signed-in user.
 - Everything the devices write is shown as text; the server validates every winget Id and version and takes the scope from the account the script runs as, never from its output.
 
 ## Running on a server with HTTPS

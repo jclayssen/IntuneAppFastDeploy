@@ -615,7 +615,7 @@ En dessous, une ligne par application et par portée : nom, Id winget, portée, 
 
 ### Ce qu'il vous faut
 
-- **Licence pour les remédiations.** Les scripts de détection planifiés demandent des licences Windows Enterprise ou Éducation E3/E5 (ou équivalent), côté Intune et pour les appareils, comme dans le portail. Nous n'avons pas vérifié si Intune refuse de créer les scripts sans elle.
+- **Licence pour les remédiations.** Les scripts de détection planifiés demandent des licences Windows Enterprise ou Éducation E3/E5 (ou équivalent), côté Intune et pour les appareils, comme dans le portail.
 - **Le Programme d'installation d'application avec winget sur les postes**, en version **1.4.3132 ou plus récente** (la première avec `--disable-interactivity`). Les versions plus anciennes sont signalées par *winget est trop ancien*. En SYSTEM, winget n'est pris que dans `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, jamais dans le `PATH` ; la portée utilisateur emploie le winget du Programme d'installation d'application de l'utilisateur.
 - **Autorisations** : la section demande `DeviceManagementScripts.Read.All` et `DeviceManagementManagedDevices.Read.All` (voir [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation) et [Inventaire des postes](#inventaire-des-postes)) ; mettre la collecte en place demande `DeviceManagementScripts.ReadWrite.All`. Sans les autorisations de lecture, l'onglet est **Verrouillé** et indique ce qu'il faut accorder ; avec elles seules, il s'ouvre sans le bouton de mise en place.
 
@@ -625,7 +625,7 @@ En dessous, une ligne par application et par portée : nom, Id winget, portée, 
 - **Un jour de retard.** Les postes rapportent une fois par jour, et un poste répond à sa prochaine synchronisation : ce que vous voyez peut dater d'un à deux jours.
 - **Environ 2000 caractères par appareil.** Intune garde environ 2048 caractères de la sortie d'un script : la ligne est donc limitée à 2000, en ASCII. Les noms sont retirés d'abord, puis des entrées à partir de la fin de la liste (triée par Id). La page signale une liste coupée (*Appareils à liste tronquée*). Une exécution peut appeler winget jusqu'à trois fois (la version, la liste, et un export quand une Id est coupée par le tableau de winget), chacune limitée à 300 secondes.
 - **Ce que le tableau de winget laisse passer.** Le tableau est lu quelle que soit la langue d'affichage du poste. Une ligne dont la version installée contient des espaces est lue par position de colonne, mais sur les lignes à caractères larges (chinois, japonais, coréen) elle ne peut qu'être ignorée, et elle est comptée dans *Entrées ignorées*. Des paquets que winget ne liste que comme *demandant un ciblage explicite* peuvent apparaître quand ce sont les seuls sur le poste.
-- **La portée utilisateur reflète le dernier utilisateur qui a exécuté le script sur ce poste**, pas tous ceux qui y ont un profil. Rien n'est collecté sur un poste tant que personne ne s'y est connecté.
+- **La portée utilisateur reflète le dernier utilisateur qui a exécuté le script sur ce poste**, pas tous ceux qui y ont un profil. Il s'exécute dans le contexte de l'utilisateur connecté.
 - Tout ce que les postes écrivent est affiché comme du texte ; le serveur valide chaque Id winget et chaque version, et prend la portée dans le compte sous lequel le script s'exécute, jamais dans sa sortie.
 
 ## Sur un serveur, en HTTPS
