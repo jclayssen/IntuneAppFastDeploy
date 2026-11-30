@@ -257,9 +257,6 @@ Seule compte l'application la plus récente de sa chaîne de supersédance (une 
 - **Intune ne peut pas être lu pour cette recherche** : la nouvelle application est publiée comme avant ; cette recherche ne bloque jamais une publication.
 
 Le bloc **Postes ayant déjà une version antérieure** (voir [Remplacer une version antérieure](#remplacer-une-version-antérieure)) reste tel que vous l'avez réglé, y compris quand l'écran bascule. Rien ne change dans Intune avant **Publier dans Intune**.
-
-Cette recherche n'a été essayée que contre l'Intune simulé des tests, jamais sur un vrai tenant. On ne sait pas encore si la liste des applications renvoie `msiInformation.upgradeCode` sur un vrai tenant.
-
 ### Les deux méthodes de mise à jour
 
 | | Nouvelle application qui remplace l'actuelle | Modifier l'application existante |

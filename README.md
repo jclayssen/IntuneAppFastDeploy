@@ -255,9 +255,6 @@ Only the newest application of its supersedence chain counts (an application tha
 - **Intune cannot be read for this search**: the new application is published as before; this search never blocks a publication.
 
 The block **Devices that already have an older version** (see [Replacing an older version](#replacing-an-older-version)) stays as you set it, including when the screen switches. Nothing changes in Intune before **Publish to Intune**.
-
-This search has only been tried against the simulated Intune of the tests, never on a real tenant. Whether the list of applications returns `msiInformation.upgradeCode` on a real tenant is not verified yet.
-
 ### The two update methods
 
 | | New application that replaces the current one | Modify the existing application |
