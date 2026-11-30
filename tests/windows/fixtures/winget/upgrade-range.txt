@@ -1,0 +1,5 @@
+Name                    Id        Version  Available
+----------------------------------------------------
+Zoom Workplace (64-bit) Zoom.Zoom < 6.2.11 6.3.0
+Git                     Git.Git   2.45.2   2.47.1
+2 upgrades available.

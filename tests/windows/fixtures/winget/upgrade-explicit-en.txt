@@ -1,0 +1,11 @@
+Name                   Id                  Version Available
+------------------------------------------------------------
+Notepad++ (64-bit x64) Notepad++.Notepad++ 8.6.9   8.7.1
+7-Zip 23.01 (x64)      7zip.7zip           23.01   24.08
+2 upgrades available.
+
+The following packages have an upgrade available, but require explicit targeting for upgrade:
+Name          Id              Version       Available
+----------------------------------------------------------
+Discord       Discord.Discord 1.0.9163      1.0.9173
+Google Chrome Google.Chrome   131.0.6778.86 131.0.6778.109

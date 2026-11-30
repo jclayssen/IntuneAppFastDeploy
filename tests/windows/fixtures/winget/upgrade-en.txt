@@ -1,0 +1,9 @@
+Name                                                               Id                           Version       Available     Source
+----------------------------------------------------------------------------------------------------------------------------------
+Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38.33135 Microsoft.VCRedist.2015+.x64 14.38.33135.0 14.42.34433.0 winget
+Notepad++ (64-bit x64)                                             Notepad++.Notepad++          8.6.9         8.7.1         winget
+7-Zip 23.01 (x64)                                                  7zip.7zip                    23.01         24.08         winget
+Git                                                                Git.Git                      2.45.2        2.47.1        winget
+PowerShell 7-x64                                                   Microsoft.PowerShell         7.4.5.0       7.4.6.0       winget
+5 upgrades available.
+1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.

@@ -1,0 +1,7 @@
+Name                           Id                          Version       Available     Source
+---------------------------------------------------------------------------------------------
+Microsoft Visual C++ 2015-202… Microsoft.VCRedist.2015+.x… 14.38.33135.0 14.42.34433.0 winget
+IntelliJ IDEA Community Editi… JetBrains.IntelliJIDEA.Com… 242.23726.103 243.22562.218 winget
+Google Chrome                  Google.Chrome               131.0.6778.86 131.0.6778.1… winget
+Git                            Git.Git                     2.45.2        2.47.1        winget
+4 upgrades available.

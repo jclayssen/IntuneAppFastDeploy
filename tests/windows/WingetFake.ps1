@@ -1,0 +1,113 @@
+# A fake winget.exe for the Pester tests: a real console program, so the scripts start it
+# exactly as they start winget (no cmd, no PowerShell in between).
+#
+# Dot-source this file, then:
+#   New-WingetFake -Folder <dir>        compiles <dir>\winget.exe (once per folder), returns its path
+#   Set-WingetFake -Folder <dir> ...    chooses what it does on its next runs
+#
+# The program reads its behaviour from files next to it:
+#   arguments.txt   written by it: its arguments, joined by spaces
+#   sleep.txt       seconds to wait before anything else (a winget that hangs)
+#   version.txt     printed for "--version"
+#   export.json     copied to the path after -o / --output for "export"
+#   output.txt      written to standard output byte for byte for anything else
+#   exitcode.txt    its exit code, a decimal int32 (may be negative), default 0
+
+function New-WingetFake {
+    param([Parameter(Mandatory = $true)][string]$Folder)
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    $exe = Join-Path $Folder 'winget.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { return $exe }
+    $source = @'
+using System;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+
+public static class IafdFakeWinget
+{
+    public static int Main(string[] args)
+    {
+        string here = AppDomain.CurrentDomain.BaseDirectory;
+        File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join(" ", args));
+        string sleep = Path.Combine(here, "sleep.txt");
+        if (File.Exists(sleep))
+        {
+            double seconds = double.Parse(File.ReadAllText(sleep).Trim(), CultureInfo.InvariantCulture);
+            Thread.Sleep(TimeSpan.FromSeconds(seconds));
+        }
+        string first = args.Length > 0 ? args[0] : "";
+        if (first == "--version")
+        {
+            WriteRaw(Path.Combine(here, "version.txt"));
+        }
+        else if (first == "export")
+        {
+            for (int i = 1; i < args.Length - 1; i++)
+            {
+                if (args[i] == "-o" || args[i] == "--output")
+                {
+                    File.Copy(Path.Combine(here, "export.json"), args[i + 1], true);
+                    break;
+                }
+            }
+        }
+        else
+        {
+            WriteRaw(Path.Combine(here, "output.txt"));
+        }
+        string code = Path.Combine(here, "exitcode.txt");
+        if (!File.Exists(code)) { return 0; }
+        return int.Parse(File.ReadAllText(code).Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+    }
+
+    private static void WriteRaw(string path)
+    {
+        if (!File.Exists(path)) { return; }
+        byte[] bytes = File.ReadAllBytes(path);
+        using (Stream output = Console.OpenStandardOutput())
+        {
+            output.Write(bytes, 0, bytes.Length);
+            output.Flush();
+        }
+    }
+}
+'@
+    Add-Type -TypeDefinition $source -Language CSharp -OutputAssembly $exe -OutputType ConsoleApplication
+    return $exe
+}
+
+function Set-WingetFake {
+    # Each file not asked for is removed, so the fake starts from its defaults: no output,
+    # no version, no export, no wait, exit code 0. arguments.txt is removed too.
+    param(
+        [Parameter(Mandatory = $true)][string]$Folder,
+        [string]$Output,
+        [int]$ExitCode,
+        [string]$Version,
+        [string]$Export,
+        [double]$Sleep
+    )
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    foreach ($name in @('arguments.txt', 'output.txt', 'exitcode.txt', 'version.txt', 'export.json', 'sleep.txt')) {
+        $path = Join-Path $Folder $name
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+    }
+    if ($PSBoundParameters.ContainsKey('Output')) {
+        Copy-Item -LiteralPath $Output -Destination (Join-Path $Folder 'output.txt') -Force
+    }
+    if ($PSBoundParameters.ContainsKey('ExitCode')) {
+        $text = $ExitCode.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        [System.IO.File]::WriteAllText((Join-Path $Folder 'exitcode.txt'), $text, $utf8)
+    }
+    if ($PSBoundParameters.ContainsKey('Version')) {
+        [System.IO.File]::WriteAllText((Join-Path $Folder 'version.txt'), ($Version + "`r`n"), $utf8)
+    }
+    if ($PSBoundParameters.ContainsKey('Export')) {
+        Copy-Item -LiteralPath $Export -Destination (Join-Path $Folder 'export.json') -Force
+    }
+    if ($PSBoundParameters.ContainsKey('Sleep') -and $Sleep -gt 0) {
+        $text = $Sleep.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        [System.IO.File]::WriteAllText((Join-Path $Folder 'sleep.txt'), $text, $utf8)
+    }
+}
