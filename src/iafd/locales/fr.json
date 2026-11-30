@@ -638,6 +638,7 @@
   "error.updates_bad_mode": "Mode de script inconnu",
   "error.updates_unknown_package": "Ce paquet n'est pas parmi les mises à jour en attente",
   "error.updates_rule_changed": "Cette règle de mise à jour a été modifiée entre-temps : réessayez",
+  "error.updates_no_device": "Aucun de ces appareils ne peut être mis dans un groupe : ils n'ont pas d'objet Microsoft Entra.",
   "scripts.note": "Lu dans Intune le {time} ; gardé quelques minutes (Rafraîchir pour relire).",
   "scripts.before": "Avant",
   "scripts.after": "Après",

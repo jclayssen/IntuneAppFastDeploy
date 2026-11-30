@@ -118,6 +118,10 @@ def _create(
     step: Step,
     progress: Progress,
 ) -> dict:
+    # Nothing is made for devices none of which can go in a group.
+    object_ids = [ids.of(device.get("azureADDeviceId")) for device in item.devices]
+    if not any(object_ids):
+        raise updaterule.UpdateError("error.updates_no_device")
     step("step.package")
     package = _package(config, work_dir)
     step("step.create")
@@ -200,6 +204,7 @@ def _extend(
     known = {device["id"] for device in rule["devices"]}
     new = [device for device in item.devices if device["id"] not in known]
     # A rule always has its group, unless the push that made it stopped half-way.
+    new_group = rule.get("device_group") is None
     before = devicegroups.ensure_group(
         graph,
         rule.get("device_group"),
@@ -222,6 +227,11 @@ def _extend(
                 "extended_at": _stamp(),
             },
         )
+    if new_group:
+        # The group was only just made: the application must target it.
+        if rule.get("device_group") is None:
+            rule = _replace(store, rule, {**rule, "device_group": group})
+        graph.assign(rule["app_id"], updaterule.assignments(group))
     if winget.compare_versions(item.target, rule["target"]) > 0:
         config = updaterule.clean_config({**rule["config"], "target": item.target})
         name = item.name or rule.get("name", "")
@@ -309,11 +319,21 @@ def finish_update(
     refused deletion puts the Required assignment back). Once the application is gone,
     a group that cannot be deleted is noted in the history entry instead. Returns that
     entry, or None when the rule was already gone from the store.
+
+    ``rule`` is the copy the caller judged: a rule stored differently by now (a push
+    extended it meanwhile) is kept, and None is returned; the caller judges it again
+    next time. Callers must not hold ``lock_for`` of the rule: it is not reentrant.
     """
     if reason not in REASONS:
         raise ValueError(f"unknown reason {reason!r}")
     with lock_for(str(rule.get("package_id", "")), str(rule.get("scope", ""))):
-        return _finish(graph, store, rule, ended_by, reason, pending)
+        current = store.get(rule["id"])
+        if current is None:
+            return None
+        if current != rule:
+            log.info("update rule %s changed since it was judged: it is kept", rule["id"])
+            return None
+        return _finish(graph, store, current, ended_by, reason, pending)
 
 
 def _finish(

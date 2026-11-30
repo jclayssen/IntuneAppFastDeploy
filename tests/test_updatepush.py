@@ -334,3 +334,44 @@ def test_finish_of_gone_app_still_ends_rule(tmp_path):
     )
     assert entry["reason"] == "expired" and entry["pending"] == 2
     assert intune.groups == {}
+
+
+def test_finish_keeps_rule_extended_since_it_was_judged(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    rule_id = push(graph, store, tmp_path, item(found))["rule_id"]
+    judged = store.get(rule_id)
+    push(graph, store, tmp_path, item(found + devices(intune, 1, start=3)))
+    assert updatepush.finish_update(graph, store, judged, "sweep@x.test", "done") is None
+    assert rule_id in intune.apps and judged["device_group"]["id"] in intune.groups
+    assert len(store.get(rule_id)["devices"]) == 3 and store.ended() == []
+
+
+def test_new_rule_without_any_entra_device_makes_nothing(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    intune.unregistered.update({"dev-1", "dev-2"})
+    [result] = push_all(graph, store, tmp_path, [item(found)])
+    assert result["state"] == "failed"
+    assert result["error"] == {"code": "error.updates_no_device", "detail": ""}
+    assert update_apps(intune) == [] and intune.groups == {}
+    assert store.all() == []
+
+
+def test_extending_a_rule_without_group_assigns_the_new_group(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    rule_id = push(graph, store, tmp_path, item(found))["rule_id"]
+    # A push that stopped half-way: the rule has no group and the app no assignment.
+    rule = store.get(rule_id)
+    store.save({**rule, "devices": [], "device_group": None})
+    intune.assignments[rule_id] = []
+    result = push(graph, store, tmp_path, item(found))
+    assert result["added"] == 2
+    group_id = store.get(rule_id)["device_group"]["id"]
+    assert group_id != rule["device_group"]["id"]
+    [assignment] = intune.assignments[rule_id]
+    assert assignment["intent"] == "required" and assignment["target"]["groupId"] == group_id
