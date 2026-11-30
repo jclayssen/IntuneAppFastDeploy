@@ -492,6 +492,27 @@ class FakeIntune:
             members.add(object_id)
             return httpx.Response(204)
         match = re.fullmatch(r"/groups/([^/]+)", path)
+        if match and method == "PATCH" and match.group(1) in self.groups:
+            bound = body["members@odata.bind"]
+            if len(bound) > 20:
+                return httpx.Response(
+                    400,
+                    json={"error": {"code": "Request_BadRequest", "message": "At most 20"}},
+                )
+            object_ids = [reference.rsplit("/", 1)[1] for reference in bound]
+            members = self.groups[match.group(1)]["members"]
+            if any(object_id in members for object_id in object_ids):
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "Request_BadRequest",
+                            "message": "One or more added object references already exist",
+                        }
+                    },
+                )
+            members.update(object_ids)
+            return httpx.Response(204)
         if match and method == "GET":
             group_id = match.group(1)
             if self.refuse_group_read:

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import appmodel, intunewin, inventory, protected, removal
+from . import appmodel, devicegroups, intunewin, inventory, protected, removal
 from .graph import Graph, GraphError
 from .intunewin import Package
 from .store import RemovalStore, RolloutStore, StoreError, clean_notifications, clean_stage
@@ -507,30 +507,18 @@ def target_devices(
     returns them. Returns the rule and the names of devices that have no Entra
     object (they cannot be put in a group).
     """
-    group = rule.get("device_group")
-    if group is None:
-        name = ("IntuneAppFastDeploy removal - " + rule["label"])[:120]
-        group_id = graph.create_security_group(
-            name,
-            "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
-            "deleted when the removal rule ends.",
-            "iafd-removal-" + removal.slug(rule["label"])[:30] + "-" + rule["id"][:8],
-        )
-        group = {"id": group_id, "name": name, "devices": []}
-    known = {device["id"] for device in group["devices"]}
-    missing: list[str] = []
-    for device in devices:
-        if device["id"] in known:
-            continue
-        name = device.get("deviceName") or device["id"]
-        object_id = None
-        if device.get("azureADDeviceId"):
-            object_id = graph.entra_device_object_id(device["azureADDeviceId"])
-        if object_id is None:
-            missing.append(name)
-            continue
-        graph.add_group_member(group["id"], object_id)
-        group["devices"].append({"id": device["id"], "name": name})
+    group = devicegroups.ensure_group(
+        graph,
+        rule.get("device_group"),
+        ("IntuneAppFastDeploy removal - " + rule["label"])[:120],
+        "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
+        "deleted when the removal rule ends.",
+        "iafd-removal-" + removal.slug(rule["label"])[:30] + "-" + rule["id"][:8],
+    )
+    # One request per device: removals keep the Graph calls they always made.
+    group, missing = devicegroups.add_devices(
+        graph, group, devices, devicegroups.ObjectIds(graph), batch_size=1
+    )
     # Stamped here too: the group has its new members even if the assignment below fails.
     rule = store.save({**rule, "device_group": group, "changed_at": _stamp()})
     targets = [t for t in rule["targets"] if t.get("id") != group["id"]]
@@ -555,19 +543,7 @@ def finish_removal(
     # script, if any, is deleted in the portal under Devices > Scripts and remediations).
     if rule.get("mechanism") != "remediation":
         app_gone = _delete_removal_app(graph, rule)
-        group = rule.get("device_group")
-        if group:
-            try:
-                graph.delete_group(group["id"])
-            except GraphError as exc:
-                if exc.status != 404:
-                    group_left = group.get("name") or group["id"]
-                    log.warning(
-                        "Group %s of the ended rule %s was not deleted (HTTP %s)",
-                        group["id"],
-                        rule["id"],
-                        exc.status,
-                    )
+        group_left = devicegroups.delete_group(graph, rule.get("device_group"), rule["id"])
     entry = {
         "id": rule["id"],
         "label": rule.get("label", ""),
