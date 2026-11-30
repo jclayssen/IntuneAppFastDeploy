@@ -23,6 +23,7 @@ rewriting them.
 | `upgrade-none-fr.txt` | French, nothing to update: no table at all |
 | `list-found.txt` | `winget list --id Git.Git --exact`: one row, with the Available and Source columns |
 | `list-approx.txt` | `winget list` of a package whose installed version winget only approximates (`< 133.0`) |
+| `list-truncated.txt` | `winget list` from a narrow console: name and Id cut with `…`, version whole |
 | `list-none.txt` | `winget list` of a package that is not installed: no table, only the message |
 | `export.json` | `winget export --source winget --include-versions`, for recovering the cut Ids |
 

@@ -16,6 +16,8 @@ BeforeAll {
     $script:Work = Get-LongPath -Path $script:Work
     $script:Counter = 0
     $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
+    $script:Ellipsis = [string][char]0x2026
+    $script:VCRedist = 'Microsoft.VCRedist.2015+.x64'
     # winget's own exit codes, as the int32 a process returns (winget-cli returnCodes.md).
     $script:NoApplicationsFound = -1978335212   # 0x8A150014
     $script:SourceDataMissing = -1978335217     # 0x8A15000F
@@ -43,6 +45,14 @@ BeforeAll {
         $path = Join-Path $script:Work ("text-$($script:Counter).txt")
         [System.IO.File]::WriteAllText($path, $Text, $script:Utf8)
         return $path
+    }
+
+    # A winget list table with the given rows (Name, Id, Version), laid out by spaces.
+    function New-ListOutput {
+        param([object[]]$Rows)
+        $lines = @('Name Id Version Source', ('-' * 40))
+        foreach ($row in $Rows) { $lines += ($row[0] + ' ' + $row[1] + ' ' + $row[2] + ' winget') }
+        return New-TextFile -Text (($lines -join "`r`n") + "`r`n")
     }
 
     function Get-FakeArgument {
@@ -144,7 +154,7 @@ Describe 'Installing the update' {
     It 'maps <Name> to <Expected>' -ForEach @(
         @{ Name = 'UPDATE_NOT_APPLICABLE'; Code = -1978335189; Expected = 0 }                # 0x8A15002B
         @{ Name = 'NO_APPLICATIONS_FOUND'; Code = -1978335212; Expected = 0 }                # 0x8A150014
-        @{ Name = 'INSTALL_ALREADY_INSTALLED'; Code = -1978334963; Expected = 0 }            # 0x8A15010D
+        @{ Name = 'INSTALL_ALREADY_INSTALLED'; Code = -1978334963; Expected = 1 }            # 0x8A15010D
         @{ Name = 'INSTALL_REBOOT_REQUIRED_TO_FINISH'; Code = -1978334967; Expected = 3010 } # 0x8A150109
         @{ Name = 'INSTALL_REBOOT_REQUIRED_FOR_INSTALL'; Code = -1978334966; Expected = 3010 } # 0x8A15010A
         @{ Name = 'INSTALL_REBOOT_INITIATED'; Code = -1978334965; Expected = 1641 }          # 0x8A15010B
@@ -229,7 +239,7 @@ Describe 'Installing the update' {
     It 'exits 1 when winget --version does not answer' {
         Mock Invoke-Winget { [pscustomobject]@{ ExitCode = $null; Lines = [string[]]@(); TimedOut = $true } }
         (Invoke-Main -Action Install -Settings (New-Settings)).ExitCode | Should -Be 1
-        Should -Invoke Invoke-Winget -Times 1 -Exactly
+        Should -Invoke Invoke-Winget -Times 1 -Exactly -ParameterFilter { $TimeoutSeconds -eq 120 }
     }
 
     It 'exits 1 when winget cannot be started' {
@@ -279,6 +289,32 @@ Describe 'Detecting the update' {
         $result = Invoke-Main -Action Detect -Settings (New-Settings -Target '2.47.1')
         $result.Output | Should -BeNullOrEmpty
         $result.ExitCode | Should -Be 0
+    }
+
+    It 'reads the whole version of an Id winget cut with an ellipsis' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-truncated.txt')
+        $settings = New-Settings -Target '14.38'
+        $settings.package_id = $script:VCRedist
+        (Invoke-Main -Action Detect -Settings $settings).Output | Should -Be 'Up to date: 14.38.33135.0'
+        $settings.target = '14.42.34433.0'
+        (Invoke-Main -Action Detect -Settings $settings).Output | Should -BeNullOrEmpty
+    }
+
+    It 'prints nothing when the version of a cut Id is cut too' {
+        $output = New-ListOutput -Rows @(, @(('Microsoft Visual' + $script:Ellipsis), ('Microsoft.VCRe' + $script:Ellipsis), ('14.38.33' + $script:Ellipsis)))
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output $output
+        $settings = New-Settings -Target '1.0'
+        $settings.package_id = $script:VCRedist
+        (Invoke-Main -Action Detect -Settings $settings).Output | Should -BeNullOrEmpty
+        (Invoke-Main -Action Requirement -Settings $settings).Output | Should -Be 'present'
+    }
+
+    It 'uses the highest version of side-by-side installs' {
+        $output = New-ListOutput -Rows @(@('Git', 'Git.Git', '2.40.0'), @('Git', 'Git.Git', '2.47.1'), @('Git', 'Git.Git', '< 2.50'))
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output $output
+        (Invoke-Main -Action Detect -Settings (New-Settings -Target '2.47.1')).Output | Should -Be 'Up to date: 2.47.1'
+        Select-HighestVersion -Versions @('?', '?') | Should -Be '?'
+        Select-HighestVersion -Versions @('?', '1.0', '1.10', '1.9') | Should -Be '1.10'
     }
 
     It 'prints nothing for a version winget only approximates' {
@@ -331,6 +367,13 @@ Describe 'Requirement' {
         $result = Invoke-Main -Action Requirement -Settings (New-Settings)
         $result.Output | Should -Be 'present'
         $result.ExitCode | Should -Be 0
+    }
+
+    It 'says present for an Id winget cut with an ellipsis' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-truncated.txt')
+        $settings = New-Settings
+        $settings.package_id = $script:VCRedist
+        (Invoke-Main -Action Requirement -Settings $settings).Output | Should -Be 'present'
     }
 
     It 'says present for a version winget only approximates' {
@@ -477,6 +520,17 @@ Describe 'Logging' {
         Clear-Log
         Write-Log 'as user'
         Read-Log | Should -Match '\] as user'
+    }
+
+    It 'starts the log afresh past 1 MB' {
+        Mock Test-RunningAsSystem { $false }
+        Clear-Log
+        [System.IO.File]::WriteAllText($script:UserLog, ('x' * (1MB + 1)), $script:Utf8)
+        Write-Log 'fresh'
+        (Get-Item -LiteralPath $script:UserLog).Length | Should -BeLessThan 1000
+        Read-Log | Should -Match '\] fresh'
+        Write-Log 'appended'
+        Read-Log | Should -Match '(?s)fresh.*appended'
     }
 
     It 'never fails the script when the log cannot be written' {

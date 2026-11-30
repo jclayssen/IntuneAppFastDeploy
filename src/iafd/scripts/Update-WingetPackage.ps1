@@ -47,7 +47,10 @@ $Config = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64Str
 # the one it sends to 60-3600 seconds).
 $DefaultTimeoutSeconds = 1800
 # winget --version and winget list answer in seconds; a winget stuck longer has failed.
-$QueryTimeoutSeconds = 300
+# Short, as Detect and Requirement must answer Intune quickly.
+$QueryTimeoutSeconds = 120
+# Past this size the log starts afresh, so a rule running for 30 days cannot fill a disk.
+$MaxLogBytes = 1MB
 
 # @@WINGET-COMMON@@
 
@@ -74,6 +77,11 @@ function Write-Log {
         if ($file -eq '') { return }
         $bits = [System.IntPtr]::Size * 8
         $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $Mode + ', ' + $bits + '-bit] ' + $Message
+        $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        if ($null -ne $item -and $item.Length -gt $MaxLogBytes) {
+            Set-Content -LiteralPath $file -Value $line -ErrorAction Stop
+            return
+        }
         Add-Content -LiteralPath $file -Value $line -ErrorAction Stop
     }
     catch {
@@ -112,11 +120,52 @@ function Find-UsableWinget {
     return $path
 }
 
+function Test-ListedId {
+    # Whether a word of a row is the Id, ignoring case: the Id itself, or the Id cut by
+    # winget with an ellipsis (U+2026), when the Id starts with the text before it.
+    param([string]$Word, [string]$Id)
+    if ($Word -ieq $Id) { return $true }
+    $ellipsis = [string][char]0x2026
+    if (-not $Word.EndsWith($ellipsis, [System.StringComparison]::Ordinal) -or $Word.Length -lt 2) { return $false }
+    return $Id.StartsWith($Word.Substring(0, $Word.Length - 1), [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Read-ListedVersion {
+    # The installed version of a row of "winget list": the word after the Id (the last
+    # word matching it: a name may hold the Id too, the Id column comes after it); '?'
+    # when winget approximates it ("< 1.2") or cut it with an ellipsis; $null when no
+    # word of the row is the Id.
+    param([string]$Line, [string]$Id)
+    $tokens = Get-WingetToken -Line $Line
+    for ($t = $tokens.Count - 2; $t -ge 0; $t--) {
+        if (-not (Test-ListedId -Word $tokens[$t].Value -Id $Id)) { continue }
+        $version = $tokens[$t + 1].Value
+        $ordinal = [System.StringComparison]::Ordinal
+        if ($version.StartsWith('<', $ordinal) -or $version.StartsWith('>', $ordinal)) { return '?' }
+        if ($version.EndsWith([string][char]0x2026, $ordinal)) { return '?' }
+        return $version
+    }
+    return $null
+}
+
+function Select-HighestVersion {
+    # The highest of the versions read (Compare-WingetVersion), side-by-side installs
+    # giving several rows; '?' when every one is approximate or cut; $null for none.
+    param([AllowEmptyCollection()][string[]]$Versions)
+    $highest = $null
+    foreach ($version in $Versions) {
+        if ($version -eq '?') { continue }
+        if ($null -eq $highest -or (Compare-WingetVersion -A $version -B $highest) -gt 0) { $highest = $version }
+    }
+    if ($null -eq $highest -and @($Versions).Count -gt 0) { return '?' }
+    return $highest
+}
+
 function Get-InstalledVersion {
-    # The installed version winget lists for the Id: the word right after the Id (ignoring
-    # case) on a row of its table; '?' when winget only approximates it ("< 1.2"); $null
-    # when no row holds the Id. A row is kept whatever the exit code; without one, an exit
-    # code other than 0 or NO_APPLICATIONS_FOUND, or a time-out, throws.
+    # The installed version winget lists for the Id (Read-ListedVersion, the highest when
+    # several rows hold it), '?' when it only approximates or cuts it, $null when no row
+    # holds the Id. Rows are kept whatever the exit code; without one, an exit code other
+    # than 0 or NO_APPLICATIONS_FOUND, or a time-out, throws.
     param(
         [Parameter(Mandatory = $true)][string]$WingetPath,
         [Parameter(Mandatory = $true)][string]$Id,
@@ -128,19 +177,15 @@ function Get-InstalledVersion {
     if ($run.TimedOut) { throw 'winget list did not finish in time' }
     $lines = @(ConvertTo-CleanLine -Lines $run.Lines)
     $layout = Get-WingetLayout -Lines $lines
+    $versions = @()
     if ($null -ne $layout) {
         for ($i = $layout.First; $i -lt $lines.Count; $i++) {
             if ([string]::IsNullOrWhiteSpace($lines[$i])) { break }
-            $tokens = Get-WingetToken -Line $lines[$i]
-            # The last match: a name may hold the Id too, the Id column comes after it.
-            for ($t = $tokens.Count - 2; $t -ge 0; $t--) {
-                if ($tokens[$t].Value -ine $Id) { continue }
-                $version = $tokens[$t + 1].Value
-                if ($version.StartsWith('<') -or $version.StartsWith('>')) { return '?' }
-                return $version
-            }
+            $version = Read-ListedVersion -Line $lines[$i] -Id $Id
+            if ($null -ne $version) { $versions += $version }
         }
     }
+    if ($versions.Count -gt 0) { return Select-HighestVersion -Versions $versions }
     # 0x8A150014 NO_APPLICATIONS_FOUND (winget-cli returnCodes.md): nothing installed.
     if ($run.ExitCode -eq 0 -or $run.ExitCode -eq 0x8A150014) { return $null }
     throw ('winget list failed: ' + (Format-ExitCode -Code ([int]$run.ExitCode)))
@@ -159,7 +204,9 @@ function ConvertTo-IntuneExitCode {
         0          = 0
         0x8A15002B = 0      # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
         0x8A150014 = 0      # APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
-        0x8A15010D = 0      # APPINSTALLER_CLI_ERROR_INSTALL_ALREADY_INSTALLED
+        # 0x8A15010D APPINSTALLER_CLI_ERROR_INSTALL_ALREADY_INSTALLED ("Another version of
+        # this application is already installed"): the upgrade did not happen, so 1.
+        0x8A15010D = 1
         0x8A150109 = 3010   # APPINSTALLER_CLI_ERROR_INSTALL_REBOOT_REQUIRED_TO_FINISH
         0x8A15010A = 3010   # APPINSTALLER_CLI_ERROR_INSTALL_REBOOT_REQUIRED_FOR_INSTALL
         0x8A15010B = 1641   # APPINSTALLER_CLI_ERROR_INSTALL_REBOOT_INITIATED
