@@ -230,7 +230,7 @@ export async function showUpdates(flash = null, refresh = false) {
   const collection = h("div");
   const list = h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading")));
   const note = h("p", { class: "hint" });
-  const listing = h("div", { hidden: true }, h("div", { class: "row" }, search, button(t("inventory.refresh"), (event) => busy(event.target, () => load(true)), "ghost")), note, list);
+  const listing = h("div", {}, h("div", { class: "row" }, search, button(t("inventory.refresh"), (event) => busy(event.target, () => load(true)), "ghost")), note, list);
   const memory = new Map();
   const mine = currentScreen();
   let data = null;
@@ -262,6 +262,8 @@ export async function showUpdates(flash = null, refresh = false) {
       list.replaceChildren(errorBox(error));
       return;
     }
+    // Devices read before are old now: open rows read them again.
+    if (reload) memory.forEach((state) => { state.devices = null; });
     note.textContent = t("updates.note", { time: when(data.fetched_at) });
     collection.replaceChildren(collectionPanel(data, done));
     // With no collector at all, the intro and the set-up are all there is to show.
