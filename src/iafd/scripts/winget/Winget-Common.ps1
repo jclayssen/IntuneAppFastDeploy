@@ -193,7 +193,10 @@ function Stop-WingetTree {
         try {
             $null = $killer.StandardOutput.ReadToEndAsync()
             $null = $killer.StandardError.ReadToEndAsync()
-            $ended = $killer.WaitForExit(10000) -and $killer.ExitCode -eq 0
+            $exited = $killer.WaitForExit(10000)
+            # A taskkill that hangs is not left behind.
+            if (-not $exited) { try { $killer.Kill() } catch { $null = $_ } }
+            $ended = $exited -and $killer.ExitCode -eq 0
         }
         finally { $killer.Dispose() }
     }
@@ -265,12 +268,14 @@ function Invoke-Winget {
         }
         # The output ends when every process holding it has ended; a child left running
         # is not waited for more than a few seconds, and what was copied until then is
-        # kept. The copy may still be writing while it is read (a race accepted: at worst
-        # the last bytes, or half of a character, are missing). A copy that failed keeps
-        # what it copied too.
+        # kept; a copy that failed keeps what it copied too. The copy may still be
+        # writing while it is read: its length is taken first, then only that many bytes
+        # of its buffer are decoded (a growing buffer keeps the bytes before that length),
+        # so at worst the last bytes, or half of a character, are missing (a race accepted).
         try { $null = $copy.Wait(5000) } catch { $null = $_ }
-        $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.ToArray())
-        $text = $text.TrimStart([char]0xFEFF)
+        $length = [int]$buffer.Length
+        $text = (New-Object System.Text.UTF8Encoding($false)).GetString($buffer.GetBuffer(), 0, $length)
+        $text = $text.TrimStart([char]0xFEFF).TrimEnd([char]0)
         return [pscustomobject]@{
             ExitCode = $exitCode
             Lines    = [string[]]@(Split-WingetOutput -Text $text)

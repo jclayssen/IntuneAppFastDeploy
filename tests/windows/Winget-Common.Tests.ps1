@@ -732,28 +732,65 @@ Describe 'Running winget' {
 }
 
 Describe 'Ending a process tree' {
+    BeforeAll {
+        # A program that runs for a while and starts nothing, to be ended.
+        function Start-LongPing {
+            $start = New-Object System.Diagnostics.ProcessStartInfo
+            $start.FileName = Join-Path ([Environment]::GetFolderPath('Windows')) 'System32\PING.EXE'
+            $start.Arguments = '-n 30 127.0.0.1'
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true
+            return [System.Diagnostics.Process]::Start($start)
+        }
+
+        # Stop-WingetTree on a long PING, with $env:SystemRoot pointing at Root (so taskkill
+        # is Root\System32\taskkill.exe); returns whether PING has ended.
+        function Test-StopWithRoot {
+            param([string]$Root)
+            $ping = Start-LongPing
+            $saved = $env:SystemRoot
+            try {
+                $env:SystemRoot = $Root
+                Stop-WingetTree -ProcessId $ping.Id
+                $env:SystemRoot = $saved
+                $null = $ping.WaitForExit(5000)
+                return $ping.HasExited
+            }
+            finally {
+                $env:SystemRoot = $saved
+                if (-not $ping.HasExited) { $ping.Kill() }
+                $ping.Dispose()
+            }
+        }
+
+        # A taskkill.exe that ends nothing: the fake winget under that name, which reads its
+        # exit code and its wait from the files next to it.
+        $script:FakeRoot = Join-Path $script:Work 'FakeRoot'
+        $script:FakeSystem32 = Join-Path $script:FakeRoot 'System32'
+        $fake = New-WingetFake -Folder $script:FakeSystem32
+        Copy-Item -LiteralPath $fake -Destination (Join-Path $script:FakeSystem32 'taskkill.exe') -Force
+    }
+
     It 'falls back to Kill when taskkill cannot start' {
-        $windows = [Environment]::GetFolderPath('Windows')
-        $start = New-Object System.Diagnostics.ProcessStartInfo
-        $start.FileName = Join-Path $windows 'System32\PING.EXE'
-        $start.Arguments = '-n 30 127.0.0.1'
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $start.RedirectStandardOutput = $true
-        $ping = [System.Diagnostics.Process]::Start($start)
-        $saved = $env:SystemRoot
+        # A Windows folder without taskkill.exe.
+        Test-StopWithRoot -Root (Join-Path $script:Work 'NoWindows') | Should -BeTrue
+    }
+
+    It 'falls back to Kill when taskkill fails' {
+        Set-WingetFake -Folder $script:FakeSystem32 -ExitCode 1
+        Test-StopWithRoot -Root $script:FakeRoot | Should -BeTrue
+    }
+
+    It 'falls back to Kill when taskkill does not end in 10 seconds, and ends taskkill' {
+        Set-WingetFake -Folder $script:FakeSystem32 -Sleep 11
+        $fakeKill = Join-Path $script:FakeSystem32 'taskkill.exe'
         try {
-            # A Windows folder without taskkill.exe: taskkill cannot be started.
-            $env:SystemRoot = Join-Path $script:Work 'NoWindows'
-            Stop-WingetTree -ProcessId $ping.Id
-            $env:SystemRoot = $saved
-            $ping.WaitForExit(5000) | Should -BeTrue
-            $ping.HasExited | Should -BeTrue
+            Test-StopWithRoot -Root $script:FakeRoot | Should -BeTrue
+            @(Get-Process -Name 'taskkill' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $fakeKill }).Count | Should -Be 0
         }
         finally {
-            $env:SystemRoot = $saved
-            if (-not $ping.HasExited) { $ping.Kill() }
-            $ping.Dispose()
+            Get-Process -Name 'taskkill' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $fakeKill } | Stop-Process -Force -ErrorAction SilentlyContinue
         }
     }
 

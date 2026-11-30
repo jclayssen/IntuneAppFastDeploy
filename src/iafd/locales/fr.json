@@ -659,6 +659,7 @@
   "updates.scope_machine": "Appareil (tous les utilisateurs)",
   "updates.scope_user": "Utilisateur connecté",
   "updates.not_set_up": "Pas encore en place",
+  "updates.collector_unreadable": "Le collecteur existe mais n'a pas pu être lu : réessayez plus tard.",
   "updates.set_up": "Mettre la collecte en place",
   "updates.set_up_hint": "Crée les scripts de détection manquants et les affecte à ces cibles, une fois par jour à cette heure.",
   "updates.set_up_time": "Heure de l'exécution quotidienne (heure locale des appareils)",

@@ -99,7 +99,7 @@ function collectorLine(collector) {
   );
 }
 
-function scopePanel(scope, health, missing) {
+function scopePanel(scope, health, missing, unreadable) {
   const notSetUp = missing.includes(scope);
   const errors = errorCounts(health.errors, health.error_details);
   return h(
@@ -107,6 +107,7 @@ function scopePanel(scope, health, missing) {
     { class: "up-scope" },
     h("h3", {}, scopeLabel(scope), " ", notSetUp ? h("span", { class: "badge idle" }, t("updates.not_set_up")) : null),
     (health.collectors || []).map(collectorLine),
+    unreadable.includes(scope) ? h("p", { class: "muted up-sub" }, t("updates.collector_unreadable")) : null,
     h("ul", { class: "up-counts" }, counts(health)),
     errors.length ? [h("p", { class: "muted up-sub" }, t("updates.errors")), h("ul", { class: "up-counts" }, errors)] : null,
   );
@@ -143,7 +144,9 @@ function hasCollector(health) {
 function collectionPanel(data, onDone) {
   const { health } = data;
   const missing = health.missing || [];
-  const noCollector = !hasCollector(health);
+  // Scopes whose collector exists but could not be read: not offered for setup.
+  const unreadable = health.unreadable || [];
+  const noCollector = !hasCollector(health) && !unreadable.length;
   let action = null;
   if (missing.length) action = data.can_setup ? setUpForm(onDone) : config.scripts_write ? null : lockedNote("scripts_write");
   return h(
@@ -151,7 +154,7 @@ function collectionPanel(data, onDone) {
     { class: "panel" },
     h("h2", {}, t("updates.collection")),
     noCollector ? h("p", { class: "hint" }, t("updates.setup_intro")) : null,
-    h("div", { class: "up-scopes" }, Object.keys(SCOPES).map((scope) => scopePanel(scope, health[scope] || {}, missing))),
+    h("div", { class: "up-scopes" }, Object.keys(SCOPES).map((scope) => scopePanel(scope, health[scope] || {}, missing, unreadable))),
     action,
   );
 }

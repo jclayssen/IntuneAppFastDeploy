@@ -659,6 +659,7 @@
   "updates.scope_machine": "Device (all users)",
   "updates.scope_user": "Signed-in user",
   "updates.not_set_up": "Not set up",
+  "updates.collector_unreadable": "The collector exists but could not be read: try again later.",
   "updates.set_up": "Set up the collection",
   "updates.set_up_hint": "Creates the missing detection scripts and assigns them to these targets, once a day at this time.",
   "updates.set_up_time": "Time of the daily run (local time of the devices)",

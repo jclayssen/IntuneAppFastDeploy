@@ -11,6 +11,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -44,20 +45,22 @@ def _collector_of(graph: Graph, script: dict) -> dict | None:
 
     The list may leave the script content out, or give it as null or empty: the script is
     then read on its own, otherwise every collector would be missed (and set up again).
-    A script that cannot be read is skipped, so one failure does not take the list down.
+    Raises GraphError when that read fails.
     """
     try:
         script_id = inventory.safe_id(script.get("id", ""))
     except ValueError:
         return None
     if not script.get("detectionScriptContent"):
-        try:
-            script = graph.health_script(script_id)
-        except GraphError as exc:
-            log.warning("script %s not read: %s", script_id, exc)
-            return None
+        script = graph.health_script(script_id)
     info = winget.collector(script)
     return {**info, "id": script_id} if info else None
+
+
+def _named_scope(script: dict) -> str | None:
+    """The scope whose collector name the script has, or None."""
+    name = script.get("displayName")
+    return next((s for s in winget.SCOPES if NAME.format(scope=s) == name), None)
 
 
 def _assigned(graph: Graph, script_id: str) -> bool | None:
@@ -74,26 +77,48 @@ def load(graph: Graph) -> dict:
     return _load(graph, graph.health_scripts())
 
 
+@dataclass(frozen=True)
+class _Skipped:
+    """A script skipped because it could not be read, with its scope when known."""
+
+    scope: str | None
+
+
 def _load(graph: Graph, scripts: list[dict]) -> dict:
+    """Aggregate the collectors. One that cannot be read (the script or its states) is
+    skipped, so the others still answer; its scope is listed as unreadable, not missing,
+    so the panel does not offer to set up a collector that exists."""
+
+    def listed_one(script: dict) -> dict | _Skipped | None:
+        try:
+            return _collector_of(graph, script)
+        except GraphError as exc:
+            log.warning("script %s not read: %s", script.get("id"), exc)
+            return _Skipped(_named_scope(script))
+
+    def read(info: dict) -> tuple[dict, list[dict]] | _Skipped:
+        try:
+            states = graph.health_script_states(info["id"])
+        except GraphError as exc:
+            log.warning("states of collector %s not read: %s", info["id"], exc)
+            return _Skipped(info["scope"])
+        rows = [healthscripts.device_row(s) for s in states]
+        return {**info, "assigned": _assigned(graph, info["id"])}, rows
+
     with ThreadPoolExecutor(SUMMARY_WORKERS) as pool:
-        listed = list(pool.map(lambda script: _collector_of(graph, script), scripts))
-        infos = [info for info in listed if info is not None]
-
-        def read(info: dict) -> tuple[dict, list[dict]] | None:
-            try:
-                states = graph.health_script_states(info["id"])
-            except GraphError as exc:
-                # Skipped like a script that cannot be read: the others still answer.
-                log.warning("states of collector %s not read: %s", info["id"], exc)
-                return None
-            rows = [healthscripts.device_row(s) for s in states]
-            return {**info, "assigned": _assigned(graph, info["id"])}, rows
-
-        results = [result for result in pool.map(read, infos) if result is not None]
+        listed = list(pool.map(listed_one, scripts))
+        infos = [item for item in listed if isinstance(item, dict)]
+        read_all = list(pool.map(read, infos))
+    results = [item for item in read_all if isinstance(item, tuple)]
+    skipped = [item.scope for item in listed + read_all if isinstance(item, _Skipped)]
     found = winget.aggregate(results, datetime.now(UTC))
-    # A scope whose only collector is misconfigured is shown as such, not created again.
-    present = {info["scope"] for info, _ in results}
-    found["health"]["missing"] = [scope for scope in winget.SCOPES if scope not in present]
+    health = found["health"]
+    health["unreadable"] = [scope for scope in winget.SCOPES if scope in skipped]
+    health["unreadable_scripts"] = skipped.count(None)
+    # A scope whose only collector is misconfigured is shown as such, not created again;
+    # nor is one whose collector could not be read.
+    present = {info["scope"] for info, _ in results} | set(skipped)
+    health["missing"] = [scope for scope in winget.SCOPES if scope not in present]
     return found
 
 

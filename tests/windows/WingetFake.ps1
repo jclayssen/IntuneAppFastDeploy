@@ -47,7 +47,7 @@ public static class IafdFakeWinget
         File.WriteAllText(Path.Combine(here, "env.txt"), Environment.GetEnvironmentVariable("PATH") + "\n" + Environment.CurrentDirectory);
         bool printed = File.Exists(Path.Combine(here, "first.txt"));
         if (printed) { WriteRaw(Path.Combine(here, "output.txt")); }
-        string child =Path.Combine(here, "child.txt");
+        string child = Path.Combine(here, "child.txt");
         if (File.Exists(child))
         {
             // Not redirected: the copy inherits this program's standard output.
