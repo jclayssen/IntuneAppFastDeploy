@@ -95,7 +95,7 @@ A completed check sets `last_done`. A check that does not complete leaves `last_
 A check does **not** complete when:
 
 - the inventory cannot be read, is empty, or is incomplete. The device-by-device fallback of `load_detected` stopped at `DEVICE_SCAN_LIMIT`, and the loader must now report it;
-- a write was refused with 403 (`assign`, `delete_app`, `delete_group`). The check stops there, so a later administrator with the rights can act;
+- a write before the point of no return was refused with 403 (`assign`, `delete_app`). The check stops there, so a later administrator with the rights can act. A refused `delete_group` comes after the application is deleted: it is recorded as a leftover group (see *Ending a rule, and a partial failure*), not as a stop;
 - a rule that would be ended has a device group and the session lacks the `device_groups` feature. That rule is skipped.
 
 Any other error on one rule is logged, and the check goes on with the next rule.
