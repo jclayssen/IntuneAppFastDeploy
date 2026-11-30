@@ -517,7 +517,10 @@ Sur la page d'un script : **Modifier** (sous **Script**) n'envoie que ce qui a c
 
 ## Sur un serveur, en HTTPS
 
-En dehors de `localhost`, la connexion Microsoft exige HTTPS. Le profil `https` démarre un petit serveur web (Caddy) devant l'outil.
+Par défaut, l'outil répond en HTTP, sur `localhost` seulement, et Caddy n'est ni téléchargé ni démarré. En dehors de `localhost`, la connexion Microsoft exige HTTPS dans le navigateur. Deux façons de l'obtenir, toutes deux facultatives :
+
+- le profil `https`, qui démarre un petit serveur web (Caddy) devant l'outil : les étapes ci-dessous ;
+- [votre propre proxy inverse](#derrière-votre-propre-proxy-inverse), qui sert HTTPS aux navigateurs et joint l'outil en HTTP.
 
 1. Dans `docker-compose.yml`, renseignez l'adresse dans le service `app`, puis le nom et le certificat dans le service `https` :
 

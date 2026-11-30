@@ -8,6 +8,8 @@
 #
 #   Update / Mise à jour :   docker compose pull && docker compose up -d
 #   Server with HTTPS / Serveur en HTTPS :   see the "https" service below.
+#      Optional: without --profile https it is neither downloaded nor started.
+#      Facultatif : sans --profile https, il n'est ni téléchargé ni démarré.
 #
 # https://github.com/jclayssen/IntuneAppFastDeploy
 

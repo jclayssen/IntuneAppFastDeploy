@@ -515,7 +515,10 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 
 ## Running on a server with HTTPS
 
-Away from `localhost`, Microsoft sign-in requires HTTPS. The `https` profile starts a small web server (Caddy) in front of the tool.
+By default the tool answers in plain HTTP, on `localhost` only, and Caddy is neither downloaded nor started. Away from `localhost`, Microsoft sign-in requires HTTPS in the browser. Two ways to get it, both optional:
+
+- the `https` profile, which starts a small web server (Caddy) in front of the tool: the steps below;
+- [a reverse proxy you already have](#behind-a-reverse-proxy-you-already-have), which serves HTTPS to the browsers and reaches the tool in HTTP.
 
 1. In `docker-compose.yml`, set the address in the `app` service and the name and certificate in the `https` service:
 
