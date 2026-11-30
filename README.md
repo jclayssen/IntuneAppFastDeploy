@@ -385,6 +385,8 @@ On each device the script looks for the program by its **exact name** and remove
 
 The script runs as SYSTEM. Before it starts an uninstaller, it checks who can change it: if an account other than SYSTEM, TrustedInstaller, the Administrators group or one of its direct members owns it, can modify it, or can add a file to its folder (where a planted DLL would be loaded), it is **not run** and the device reports *not run, its uninstaller can be changed by a standard account*. Otherwise a standard user could replace it and have their own program run as SYSTEM. This happens with programs installed for the whole machine in a folder users can write to (`C:\ProgramData\…`, `C:\Tools\…`); programs in *Program Files* are not affected. Remove such a program by hand, or fix the rights of its folder first.
 
+The uninstallers the script recognised (`msiexec` for an MSI, the programs of NSIS, Inno Setup, WiX Burn and Squirrel) are started directly with the switches above, without `cmd`, and only from a full path to a file that exists: the file that runs is the one whose rights were checked, and a `%`, `^` or `&` in the name of its folder stays a plain character. A command the program declares, an uninstall string that is already silent and the command given in the rule go through `cmd`, as they were written.
+
 You do not have to say how the program was installed: by default (**Automatic**) the script looks in *Programs and features*, then in the Store, and recognises the installer from what it left on the device. Switches only come from the installer it recognised, never from trying at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
 
 ### Creating a removal
@@ -405,7 +407,7 @@ The **Removals** section lists the rules. A rule shows the result on each device
 
 A device only acts when it next checks in with Intune, and the inventory is refreshed about once a day: allow that long before concluding.
 
-On a device, the script writes `IAFD-Remove-<program>.log` in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), which the portal's *Collect diagnostics* action retrieves.
+On a device, the script writes `IAFD-Remove-<program>.log` in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`), which the portal's *Collect diagnostics* action retrieves. When it cannot write there (a device without the Intune agent, or a removal run in a user's session), it writes in the temp folder, but never in a folder where another account can create files, such as `C:\Windows\Temp` for SYSTEM: a standard user could plant a file or a link there under that name and have SYSTEM write where they chose. In that case nothing is logged, and the device still reports its result to Intune. The log names the program each uninstall starts; for the command given in the rule it leaves out the arguments, which may hold an uninstall password.
 
 ### Picking devices one by one
 
