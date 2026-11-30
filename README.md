@@ -396,7 +396,7 @@ You do not have to say how the program was installed: by default (**Automatic**)
    - **Advanced options** (folded): leave **Kind** on *Automatic* except for a program installed in a user's profile, which is then removed in that user's session, so only while they are signed in. **Command** is only needed when the script did not recognise the installer; `{UninstallString}` stands for the uninstaller found on the device, for example `{UninstallString} /S`.
    - **Targets**: existing groups, all devices or all users. Start with a small group. This needs no extra permission.
    - **Devices picked one by one**: with the permissions of [picking devices](#picking-devices-one-by-one), **Show the devices that have this software** lists them; the ones you tick go into a group created for the rule and deleted when it ends. Without those permissions the section is marked **Locked** and existing groups remain the way to aim at devices.
-   - **Duration**: *one-off* (you end the rule when the program is gone) or *permanent* (it is removed again if it comes back).
+   - **Duration**: *one-off* (closed automatically once the software is gone from the devices it targets, see [One-off rules end themselves](#one-off-rules-end-themselves)) or *permanent* (it is removed again if it comes back).
 3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, then **Publish the removal**.
 
 ### Following and ending a removal
@@ -410,12 +410,17 @@ A device only acts when it next checks in with Intune, and the inventory is refr
 A rule created with **Duration: One-off** ("One-off: closed automatically once the software is gone from the devices it targets") ends itself. A permanent rule never does.
 
 - **When**: at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background with that administrator's delegated rights, and needs the device inventory permission. Nothing happens while nobody signs in. Intune's audit log names that administrator as the one who deleted the application.
-- **A rule ends only when all of this is true**: it is at least 24 hours old; Intune lists at least one device for its application and every listed device is removed or not applicable (none pending, failed or unknown); and the inventory shows the software on none of those listed devices.
-- **The risk**: a targeted device that never checked in may not be listed by Intune, so it is not waited for. If a device matters, end the rule by hand once it has acted.
-- **It is not ended** when the status report or the inventory cannot be read, or when the inventory is incomplete (the device-by-device fallback stopped at 200 devices). If Intune answers that the status report does not exist, the tool checks whether the application still exists before treating it as gone.
-- **If a deletion is refused (403)** before the application is deleted, that day's check does not count and the next sign-in tries again. A rule with a device group is only ended by an administrator allowed to delete groups.
+- **A rule ends only when all of this is true**:
+  - it has not changed for 24 hours: the 24 hours count from its creation, and again from the last change of its targets, of its devices picked one by one or of its settings;
+  - Intune lists at least one device for its application, and every listed device is removed or not applicable (none pending, failed or unknown);
+  - the inventory shows the software on none of those listed devices;
+  - and on none of the devices the tool knows the rule targets, even those Intune does not list yet: a device picked one by one that still has the software keeps the rule (Intune can take up to an hour to take a new member of the group into account), and so does any device that still has it when the rule targets All devices or All users.
+- **The risk**: a device of an existing group the rule targets, which never checked in, may not be listed by Intune, so it is not waited for (the tool does not read the members of those groups). If a device matters, end the rule by hand once it has acted.
+- **It is not ended** when the status report or the inventory cannot be read, or when the inventory is empty or incomplete (the device-by-device fallback stopped at 200 devices): that day's check does not count, and the container log says why. If Intune answers that the status report does not exist, the tool checks whether the application still exists before treating it as gone. A check also stops, without counting, when the session of the administrator who started it ends (signed out or expired).
+- **If a deletion is refused (403)** before the application is deleted, its assignments are put back as the rule stores them, that day's check does not count and the next sign-in tries again.
+- **A rule with a device group** is left for an administrator allowed to delete groups (the permissions of [picking devices one by one](#picking-devices-one-by-one)): when the one who signed in cannot delete its group, the rule is kept and that day's check does not count.
 
-Ending does what **End the rule** does. Once the application is deleted the rule is ended; a device group that cannot be deleted is noted in the history ("delete it by hand").
+Ending does what **End the rule** does. Once the application is deleted the rule is ended; a device group that Entra ID then refuses to delete is noted in the history ("delete it by hand") and does not stop the check. If Intune refuses to delete the application, by hand or automatically, the rule stays as it was and its application is assigned to its targets again.
 
 #### History of ended rules
 
