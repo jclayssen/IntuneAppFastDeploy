@@ -1,6 +1,6 @@
 # winget output fixtures
 
-Read by `tests/windows/Winget-Common.Tests.ps1` (and the collector's tests), either
+Read by `tests/windows/Winget-Common.Tests.ps1` (and the tests of the collector and of the update script), either
 directly or replayed by the fake `winget.exe` of `tests/windows/WingetFake.ps1`.
 
 **Every file here is synthetic.** None is a capture of a real device: the package
@@ -21,6 +21,9 @@ rewriting them.
 | `upgrade-truncated-en.txt` | A narrow console: names, Ids and one version cut with `…` |
 | `upgrade-fr.txt` | French, from a console: spinner, progress bar, VT and OSC codes before the header, footer `2 mises à niveau disponibles.`, then the explicit-targeting table |
 | `upgrade-none-fr.txt` | French, nothing to update: no table at all |
+| `list-found.txt` | `winget list --id Git.Git --exact`: one row, with the Available and Source columns |
+| `list-approx.txt` | `winget list` of a package whose installed version winget only approximates (`< 133.0`) |
+| `list-none.txt` | `winget list` of a package that is not installed: no table, only the message |
 | `export.json` | `winget export --source winget --include-versions`, for recovering the cut Ids |
 
 ## What was checked against a real run

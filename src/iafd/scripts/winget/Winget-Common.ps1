@@ -16,6 +16,9 @@
     ConvertFrom-WingetOutput the rows of "winget upgrade", whatever the display language
     Resolve-TruncatedId      the full Id of a row cut with an ellipsis, from "winget export"
     Compare-WingetVersion    winget's version order, the same as the server's (winget.py)
+    Test-WingetSupported     whether a winget version is recent enough for the scripts
+    Read-WingetVersion       the version "winget --version" printed
+    Format-ExitCode          an exit code as winget's documentation writes it (0x8A150014)
 #>
 
 function Get-WingetArchitecture {
@@ -583,4 +586,34 @@ function Compare-WingetVersion {
         return [int]1
     }
     return [int]0
+}
+
+function Test-WingetSupported {
+    # Whether this winget version has --disable-interactivity, which the scripts always
+    # pass. The first winget-cli release with it is v1.4.3132-preview (2022-11-15): the
+    # argument is absent from src/AppInstallerCLICore/Argument.cpp at the tag
+    # v1.4.2161-preview and present at v1.4.3132-preview (the release notes do not name
+    # it). A preview build prints "-preview" after its version, which ranks below the same
+    # version without it, hence the suffix here.
+    param([AllowEmptyString()][string]$Version)
+    return ((Compare-WingetVersion -A $Version -B '1.4.3132-preview') -ge 0)
+}
+
+function Read-WingetVersion {
+    # The version "winget --version" printed ("v1.29.380" gives 1.29.380), or $null.
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Lines)
+    foreach ($line in @(ConvertTo-CleanLine -Lines $Lines)) {
+        $text = $line.Trim()
+        if ($text.Length -eq 0) { continue }
+        if ($text -cmatch '^[vV]?([0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z]+)?)\z') { return $Matches[1] }
+        return $null
+    }
+    return $null
+}
+
+function Format-ExitCode {
+    # An exit code or a Windows error as winget's documentation writes them: 0x and the
+    # eight hexadecimal digits of the int32 (-1978335217 is 0x8A15000F).
+    param([int]$Code)
+    return '0x' + $Code.ToString('X8', [System.Globalization.CultureInfo]::InvariantCulture)
 }
