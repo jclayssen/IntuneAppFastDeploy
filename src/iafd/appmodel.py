@@ -157,6 +157,10 @@ def summarize(app: dict) -> dict:
         "modified": app.get("lastModifiedDateTime", ""),
         "superseded_count": app.get("supersededAppCount", 0),
         "superseding_count": app.get("supersedingAppCount", 0),
+        # Seen on a real tenant: Intune counts on the newer app the apps it supersedes
+        # (supersededAppCount) and on the older one the apps that supersede it
+        # (supersedingAppCount). An app is replaced when another one supersedes it.
+        "superseded": bool(app.get("supersedingAppCount")),
     }
 
 

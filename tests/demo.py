@@ -93,7 +93,6 @@ def seed(intune: FakeIntune) -> None:
         }
     ]
     current["isAssigned"] = True
-    old["supersededAppCount"] = 1
     current["description"] = "File archiver with a high compression ratio."
     intune.add_app(
         displayName="Notepad++",
