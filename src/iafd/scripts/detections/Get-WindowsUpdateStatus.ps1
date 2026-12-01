@@ -17,6 +17,10 @@
   if it cannot be read, LastUpdateKB, LastUpdateDate and LastResult are empty and the rest is
   still reported. RebootPending is true when Component Based Servicing, Windows Update or a
   pending file rename asks for a restart.
+
+  Dates are UTC, as the update agent gives them: LastUpdateDate is the UTC date and
+  DaysSinceLastUpdate counts whole days from it to now in UTC. Titles that name .NET or
+  Framework are never taken for the update of Windows.
 #>
 param(
     [ValidateSet('Run', 'Library')]
@@ -61,6 +65,8 @@ function Get-TitleBuild {
 function Test-OsUpdate {
     param([string]$Title, [string]$CurrentBuild)
     if ($Title -match 'KB\d{6,7}' -and (Get-TitleBuild -Title $Title -CurrentBuild $CurrentBuild)) { return $true }
+    # .NET Framework updates are cumulative too, but they are not the update of Windows.
+    if ($Title -match '\.NET|Framework') { return $false }
     return ($Title -match 'KB\d+' -and $Title -match 'cumulati|kumulati')
 }
 
@@ -81,7 +87,7 @@ function Get-UpdateStatus {
     $date = ''
     $days = $null
     if ($null -ne $lastGood) {
-        $kb = ([regex]::Match($lastGood.Title, 'KB\d+')).Value
+        $kb = ([regex]::Match($lastGood.Title, 'KB\d+', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)).Value.ToUpperInvariant()
         $updateBuild = Get-TitleBuild -Title $lastGood.Title -CurrentBuild ([string]$Registry.CurrentBuild)
         $date = $lastGood.Date.ToString('yyyy-MM-dd', $Invariant)
         $days = [int][math]::Floor(($Now - $lastGood.Date).TotalDays)
@@ -179,7 +185,7 @@ try {
     $machine = Read-Machine
     $history = Get-UpdateHistory -Reader { Read-UpdateHistory }
     $service = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
-    $report = Get-UpdateStatus -Registry $machine.Registry -History $history -Reboot $machine.Reboot -Service $service -Now (Get-Date)
+    $report = Get-UpdateStatus -Registry $machine.Registry -History $history -Reboot $machine.Reboot -Service $service -Now (Get-Date).ToUniversalTime()
     Write-Output (Format-Status -Report $report)
 } catch {
     Write-Output (ConvertTo-Json -InputObject ([ordered]@{ Error = $_.Exception.Message }) -Compress)

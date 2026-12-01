@@ -113,6 +113,33 @@ Describe 'Windows Update status' {
         $report.LastUpdateBuild | Should -Be ''
     }
 
+    It 'never takes a .NET Framework update for the update of Windows' {
+        $history = @(
+            (New-Entry -Title 'Cumulative Update for .NET Framework 3.5 and 4.8.1 for Windows 11 Version 24H2 (KB5049622)' -Date ([datetime]'2026-11-25T03:00:00') -ResultCode 4),
+            (New-Entry -Title ('Mise ' + [char]0xE0 + ' jour cumulative pour .NET Framework 3.5 et 4.8.1 pour Windows 11, version 24H2 (KB5049622)') -Date ([datetime]'2026-11-26T03:00:00') -ResultCode 4),
+            (New-Entry -Title '2025-06 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5060000)' -Date ([datetime]'2026-11-20T03:00:00'))
+        )
+        $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+        $report.LastUpdateKB | Should -Be 'KB5060000'
+        $report.LastResult | Should -Be 'Succeeded'
+        $only = Get-UpdateStatus -Registry $script:Registry -History @($history[0], $history[1]) -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+        $only.LastUpdateKB | Should -Be ''
+        $only.LastResult | Should -Be ''
+    }
+
+    It 'writes the KB in upper case, whatever the case of the title' {
+        $history = @((New-Entry -Title '2026-12 Security Update (kb5070000) (26100.7462)' -Date ([datetime]'2026-11-20T03:00:00')))
+        $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+        $report.LastUpdateKB | Should -Be 'KB5070000'
+    }
+
+    It 'counts the days in UTC: an update of this morning is day 0, never negative' {
+        $history = @((New-Entry -Title '2026-12 Security Update (KB5070000) (26100.4946)' -Date ([datetime]'2026-12-01T03:00:00')))
+        $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now ([datetime]'2026-12-01T05:00:00')
+        $report.DaysSinceLastUpdate | Should -Be 0
+        $report.LastUpdateDate | Should -Be '2026-12-01'
+    }
+
     It 'says when no cumulative update is in the history' {
         $history = @((New-Entry -Title 'Security Intelligence Update (KB2267602)' -Date ([datetime]'2026-11-30T03:00:00')))
         foreach ($entries in @($history, @())) {
