@@ -258,8 +258,13 @@ class Graph:
     def create_compliance_policy(self, body: dict) -> dict:
         return self.request("POST", "/deviceManagement/deviceCompliancePolicies", json=body)
 
-    def patch_compliance_policy(self, policy_id: str, body: dict) -> None:
+    def patch_compliance_policy(self, policy_id: str, ranges: list[dict]) -> None:
+        """Change only the build ranges; a derived type needs its @odata.type in the body."""
         path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}"
+        body = {
+            "@odata.type": "#microsoft.graph.windows10CompliancePolicy",
+            "validOperatingSystemBuildRanges": list(ranges),
+        }
         self.request("PATCH", path, json=body)
 
     def compliance_policy_assignments(self, policy_id: str) -> list[dict]:

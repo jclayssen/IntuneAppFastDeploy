@@ -608,8 +608,8 @@ class FakeIntune:
             "#microsoft.graph.allDevicesAssignmentTarget",
             "#microsoft.graph.allLicensedUsersAssignmentTarget",
         ), target
-        if "Group" in target["@odata.type"]:
-            assert re.fullmatch(r"[0-9a-fA-F-]{36}", target["groupId"]), target
+        if target["@odata.type"].lower().endswith("groupassignmenttarget"):
+            assert re.fullmatch(r"[0-9a-fA-F-]{36}", target.get("groupId", "")), target
 
     def _compliance(self, request: httpx.Request, path: str) -> httpx.Response:
         method = request.method
@@ -641,7 +641,8 @@ class FakeIntune:
         if rest == "" and method == "PATCH":
             if self.refuse_compliance_patch:
                 return denied
-            assert body and "id" not in body
+            assert set(body) == {"@odata.type", "validOperatingSystemBuildRanges"}, body
+            assert body["@odata.type"] == "#microsoft.graph.windows10CompliancePolicy", body
             policy.update(body)
             return httpx.Response(200, json=policy)
         if rest == "/assignments" and method == "GET":

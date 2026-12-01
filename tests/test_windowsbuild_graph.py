@@ -72,13 +72,13 @@ def test_patch_merges_and_sends_only_what_it_is_given():
     intune, graph = make()
     policy = created(graph)
     new = [{**RANGES[0], "lowestVersion": "10.0.26100.1"}]
-    graph.patch_compliance_policy(
-        policy["id"],
-        {"@odata.type": windowsbuild.POLICY_TYPE, "validOperatingSystemBuildRanges": new},
-    )
+    graph.patch_compliance_policy(policy["id"], new)
     method, path, body = intune.compliance_requests[-1]
     assert method == "PATCH" and path.endswith(policy["id"])
-    assert set(body) == {"@odata.type", "validOperatingSystemBuildRanges"}
+    assert body == {
+        "@odata.type": "#microsoft.graph.windows10CompliancePolicy",
+        "validOperatingSystemBuildRanges": new,
+    }
     stored = intune.compliance_policies[policy["id"]]
     assert stored["validOperatingSystemBuildRanges"] == new
     assert stored["displayName"] == policy["displayName"]  # merged, not replaced
@@ -124,7 +124,7 @@ def test_ids_are_checked_before_any_url_is_built(bad):
     before = list(intune.calls)
     for call in (
         lambda: graph.compliance_policy(bad),
-        lambda: graph.patch_compliance_policy(bad, {"a": 1}),
+        lambda: graph.patch_compliance_policy(bad, []),
         lambda: graph.compliance_policy_assignments(bad),
         lambda: graph.assign_compliance_policy(bad, []),
     ):
@@ -139,7 +139,7 @@ def test_ids_are_checked_before_any_url_is_built(bad):
         ("refuse_compliance_create", lambda g, p: created(g)),
         (
             "refuse_compliance_patch",
-            lambda g, p: g.patch_compliance_policy(p, {"@odata.type": windowsbuild.POLICY_TYPE}),
+            lambda g, p: g.patch_compliance_policy(p, RANGES),
         ),
         ("refuse_compliance_assign", lambda g, p: g.assign_compliance_policy(p, [])),
     ],
@@ -151,3 +151,45 @@ def test_refusal_switches_answer_403(switch, action):
     with pytest.raises(GraphError) as error:
         action(graph, policy["id"])
     assert error.value.status == 403
+
+
+UNKNOWN = "00000000-0000-0000-0000-000000000000"
+
+
+def test_an_unknown_policy_answers_404():
+    _, graph = make()
+    for call in (
+        lambda: graph.compliance_policy(UNKNOWN),
+        lambda: graph.patch_compliance_policy(UNKNOWN, RANGES),
+        lambda: graph.assign_compliance_policy(UNKNOWN, []),
+    ):
+        with pytest.raises(GraphError) as error:
+            call()
+        assert error.value.status == 404
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"@odata.type": "#microsoft.graph.groupAssignmentTarget"},
+        {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "nope"},
+        {"@odata.type": "#microsoft.graph.exclusionGroupAssignmentTarget", "groupId": "nope"},
+    ],
+)
+def test_assign_refuses_a_group_target_without_a_guid(target):
+    _, graph = make()
+    policy = created(graph)
+    item = {"@odata.type": "#microsoft.graph.deviceCompliancePolicyAssignment", "target": target}
+    with pytest.raises(AssertionError):
+        graph.assign_compliance_policy(policy["id"], [item])
+
+
+def test_patch_with_another_body_shape_is_refused_by_the_fake():
+    intune, graph = make()
+    policy = created(graph)
+    with pytest.raises(AssertionError):
+        graph.request(
+            "PATCH",
+            f"/deviceManagement/deviceCompliancePolicies/{policy['id']}",
+            json={"validOperatingSystemBuildRanges": RANGES},
+        )
