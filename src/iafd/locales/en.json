@@ -674,6 +674,8 @@
   "updates.collection": "Collection",
   "updates.scope_machine": "Device (all users)",
   "updates.scope_user": "Signed-in user",
+  "updates.scope_machine_short": "Device",
+  "updates.scope_user_short": "User",
   "updates.not_set_up": "Not set up",
   "updates.collector_unreadable": "The collector exists but could not be read: try again later.",
   "updates.set_up": "Set up the collection",

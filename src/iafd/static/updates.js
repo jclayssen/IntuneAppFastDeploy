@@ -25,9 +25,10 @@ import {
 import { flashBox } from "./scripts.js";
 import { rulesTables, showUpdateRule } from "./updaterules.js";
 
+// Badge class, full label, short label (tables: the full one is its tooltip).
 const SCOPES = {
-  machine: ["info", "updates.scope_machine"],
-  user: ["pilot", "updates.scope_user"],
+  machine: ["info", "updates.scope_machine", "updates.scope_machine_short"],
+  user: ["pilot", "updates.scope_user", "updates.scope_user_short"],
 };
 const ERROR_KEYS = {
   no_winget: "updates.error_no_winget",
@@ -46,9 +47,12 @@ function scopeLabel(scope) {
   return SCOPES[scope] ? t(SCOPES[scope][1]) : scope;
 }
 
-export function scopeBadge(scope) {
-  const cls = SCOPES[scope] ? SCOPES[scope][0] : "idle";
-  return h("span", { class: `badge ${cls}` }, scopeLabel(scope));
+// ``short`` for the columns of a table, where the full label would widen the whole table.
+export function scopeBadge(scope, short = false) {
+  const known = SCOPES[scope];
+  const cls = known ? known[0] : "idle";
+  if (!short || !known) return h("span", { class: `badge ${cls}` }, scopeLabel(scope));
+  return h("span", { class: `badge ${cls}`, title: scopeLabel(scope) }, t(known[2]));
 }
 
 // ---------------------------------------------------------------- collection
@@ -324,23 +328,30 @@ function packageRows(pkg, columns, ctx) {
   if (state.devices) showBody(deviceTable(state.devices, pkg, ctx));
   else if (state.open) load();
   const pick = ctx.canPush ? packagePick(pkg, ctx) : null;
+  // The winget Id and the devices button sit under the name: in the first column they stay
+  // in view however narrow the window, where a last column would go off to the right.
   const row = h(
     "tr",
     {},
     pick ? h("td", { class: "up-pick" }, pick.box) : null,
-    h("td", {}, h("strong", {}, pkg.name), pick ? pick.label : null),
-    h("td", {}, h("code", { class: "mono" }, pkg.id)),
-    h("td", {}, scopeBadge(pkg.scope)),
+    h(
+      "td",
+      { class: "up-app" },
+      h("strong", {}, pkg.name),
+      h("div", { class: "up-sub" }, h("code", { class: "mono" }, pkg.id)),
+      pick ? pick.label : null,
+      h("div", { class: "up-toggle" }, toggle),
+    ),
+    h("td", {}, scopeBadge(pkg.scope, true)),
     h("td", {}, pkg.available || "—", h("div", { class: "muted up-sub" }, "← ", installedLine(pkg.installed))),
     h("td", {}, String(pkg.devices), pkg.stale ? h("div", { class: "muted up-sub" }, t("updates.stale_note", { count: pkg.stale })) : null),
     ruleCell(pkg),
-    h("td", { class: "actions" }, toggle),
   );
   return { row, detail };
 }
 
 function packageTable(packages, ctx) {
-  const headers = [t("updates.col_app"), t("updates.col_id"), t("updates.col_scope"), t("updates.col_available"), t("updates.col_devices"), t("updates.col_rule"), ""];
+  const headers = [t("updates.col_app"), t("updates.col_scope"), t("updates.col_available"), t("updates.col_devices"), t("updates.col_rule")];
   if (ctx.canPush) headers.unshift("");
   const pairs = packages.map((pkg) => packageRows(pkg, headers.length, ctx));
   const node = table(headers, pairs.map((pair) => pair.row));

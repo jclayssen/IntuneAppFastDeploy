@@ -912,6 +912,8 @@ td.sc-error { color: var(--danger); }
 td code.mono { overflow-wrap: anywhere; }
 /* Picking updates: the boxes, the bar that pushes them (an .actions-bar), the progress. */
 td.up-pick { width: 32px; padding-right: 0; }
+td.up-app .mono { overflow-wrap: anywhere; }
+.up-toggle { margin-top: 8px; }
 th > input[type="checkbox"] { vertical-align: middle; }
 .up-bar .row { flex-wrap: nowrap; }
 .up-bar [aria-live] { font-variant-numeric: tabular-nums; font-weight: 500; }
