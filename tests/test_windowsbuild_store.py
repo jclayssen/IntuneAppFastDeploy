@@ -1,0 +1,103 @@
+import json
+
+import pytest
+
+from iafd.store import StoreError, WindowsBuildStore
+
+DEFAULTS = {"mode": "manual", "lag_days": 14, "grace_days": 0, "versions": None, "policy_id": ""}
+GUID = "0a1b2c3d-0000-4000-8000-123456789abc"
+
+
+def test_defaults_without_file(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    assert store.settings() == DEFAULTS
+    assert store.history() == []
+
+
+def test_file_without_keys_reads_defaults(tmp_path):
+    (tmp_path / "windowsbuild.json").write_text("{}", encoding="utf-8")
+    store = WindowsBuildStore(tmp_path)
+    assert store.settings() == DEFAULTS
+    assert store.history() == []
+
+
+def test_partial_file_keeps_missing_defaults(tmp_path):
+    (tmp_path / "windowsbuild.json").write_text(
+        json.dumps({"settings": {"lag_days": 3}}), encoding="utf-8"
+    )
+    assert WindowsBuildStore(tmp_path).settings() == {**DEFAULTS, "lag_days": 3}
+
+
+def test_bad_json_raises(tmp_path):
+    (tmp_path / "windowsbuild.json").write_text("{nope", encoding="utf-8")
+    with pytest.raises(StoreError, match="error.config_unreadable"):
+        WindowsBuildStore(tmp_path).settings()
+
+
+def test_update_merges_and_persists(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    result = store.update_settings({"mode": "automatic", "lag_days": 0})
+    assert result == {**DEFAULTS, "mode": "automatic", "lag_days": 0}
+    again = WindowsBuildStore(tmp_path).update_settings({"grace_days": 30})
+    assert again["mode"] == "automatic" and again["grace_days"] == 30
+
+
+def test_versions_and_policy_id_accepted(tmp_path):
+    result = WindowsBuildStore(tmp_path).update_settings(
+        {"versions": ["24H2", "23H2", "24H2"], "policy_id": GUID}
+    )
+    assert result["versions"] == ["24H2", "23H2"]
+    assert result["policy_id"] == GUID
+    assert WindowsBuildStore(tmp_path).update_settings({"policy_id": ""})["policy_id"] == ""
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"mode": "other"},
+        {"lag_days": -1},
+        {"lag_days": 61},
+        {"lag_days": True},
+        {"lag_days": "7"},
+        {"grace_days": 31},
+        {"grace_days": -1},
+        {"versions": "24H2"},
+        {"versions": ["24h2"]},
+        {"versions": ["2024H2"]},
+        {"versions": [f"2{i}H1" for i in range(11)]},
+        {"versions": [5]},
+        {"policy_id": "not-a-guid"},
+        {"policy_id": 3},
+        {"unknown": 1},
+    ],
+)
+def test_invalid_changes_rejected_and_nothing_written(tmp_path, changes):
+    store = WindowsBuildStore(tmp_path)
+    with pytest.raises(StoreError, match="error.windows_build_bad_setting"):
+        store.update_settings({"lag_days": 5, **changes})
+    assert store.settings() == DEFAULTS
+
+
+def test_versions_none_resets(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    store.update_settings({"versions": ["24H2"]})
+    assert store.update_settings({"versions": None})["versions"] is None
+
+
+def test_history_newest_first_and_capped(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    for i in range(205):
+        store.add_history({"n": i})
+    history = store.history()
+    assert len(history) == 200
+    assert history[0] == {"n": 204}
+    assert history[-1] == {"n": 5}
+
+
+def test_history_and_settings_do_not_clobber_each_other(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    store.add_history({"n": 1})
+    store.update_settings({"lag_days": 2})
+    store.add_history({"n": 2})
+    assert store.settings()["lag_days"] == 2
+    assert [e["n"] for e in store.history()] == [2, 1]

@@ -314,6 +314,7 @@
   "error.no_pilot_groups": "Ajoutez au moins un groupe pilote, ou choisissez une autre affectation",
   "error.login_unreachable": "La connexion Microsoft est injoignable : vérifiez TENANT_ID, CLIENT_ID et l'accès Internet du serveur",
   "error.config_not_writable": "Le dossier config n'est pas accessible en écriture, les groupes pilote/production ne peuvent donc pas être enregistrés. Sous Linux, donnez-le à l'utilisateur indiqué dans docker-compose.yml : sudo chown -R 1000:1000 config",
+  "error.windows_build_bad_setting": "Un réglage des versions de Windows n'est pas valide (mode, délai, période de grâce, versions ou stratégie).",
   "nav.skip": "Aller au contenu",
   "nav.apps": "Applications Intune",
   "nav.inventory": "Inventaire des postes",
