@@ -271,6 +271,35 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.waitForSelector("main .badge.failed");
   await shot("27-update-rule");
 
+  // 28. The Windows sub-tab: the minimum build per Windows 11 version, the policy still to create, the settings.
+  await page.locator(`#nav button:has-text("${t("nav.updates")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await page.locator(`main .tabs button:has-text("${t("winbuild.tab_windows")}")`).click();
+  await page.waitForSelector("main .panel h2");
+  await page.waitForSelector("main tbody tr");
+  await page.mouse.move(0, 0);
+  await shot("28-windows-build");
+
+  // 29. The policy created and assigned to a pilot group, a shorter delay and one version left out: the preview of the apply.
+  await button("winbuild.create").click();
+  await page.locator(`.notice.confirm button:has-text("${t("winbuild.create")}")`).click();
+  await page.waitForSelector(`.notice.ok:has-text("${t("winbuild.created")}")`);
+  await page.locator(`main .ge-addbar button[aria-expanded]`).click();
+  await page.locator("main input.ge-id").fill("3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f");
+  await page.locator("main input.ge-name").fill(PILOT);
+  await page.locator(`main .ge-fields button:has-text("${t("action.add_group")}")`).click();
+  await button("winbuild.assign_save").click();
+  await page.waitForSelector('.notice.ok:has-text("(1)")');
+  await page.locator("main label.field input").first().fill("3");
+  await page.locator('main label.check:has-text("25H2") input').uncheck();
+  await button("winbuild.settings_save").click();
+  await page.waitForSelector(`.notice.ok:has-text("${t("winbuild.settings_saved")}")`);
+  await button("winbuild.apply").click();
+  await page.waitForSelector("main .notice.confirm");
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await shot("29-windows-build-apply");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);

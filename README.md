@@ -20,6 +20,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Replacing an older version](#replacing-an-older-version)
 - [Detection and remediation scripts](#detection-and-remediation-scripts)
 - [Pending winget updates](#pending-winget-updates)
+- [The Windows sub-tab](#the-windows-sub-tab)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
 - [Securing your installation](#securing-your-installation)
@@ -157,6 +158,7 @@ No client secret is needed: the registration is a *public client* and each perso
 | `Device.Read.All` | Optional, with `Group.ReadWrite.All` | Devices picked one by one, pushing winget updates | Finds the Microsoft Entra object of a device, which is what a group holds. Read-only. |
 | `DeviceManagementScripts.Read.All` | Optional | [Detection and remediation scripts](#detection-and-remediation-scripts), [winget updates](#pending-winget-updates) | Reads the scripts, what each device wrote and their assignments. Read-only. |
 | `DeviceManagementScripts.ReadWrite.All` | Optional | Creating, changing, assigning and deleting [scripts](#creating-a-script), [setting up the update collection](#pending-winget-updates) | Creates, changes, assigns and deletes detection and remediation scripts. It lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices. Covers the Read permission. |
+| `DeviceManagementConfiguration.ReadWrite.All` | Optional, with the inventory | The [Windows sub-tab](#the-windows-sub-tab) of Updates | Reads the Windows quality update catalog, and creates, reads, assigns and changes the build ranges of one compliance policy made by the tool. It lets the signed-in person change any device configuration or compliance policy of the tenant: grant it only if you use this sub-tab. Covers the Read permission. |
 
 To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
 
@@ -684,6 +686,48 @@ The rules and their history are kept in `config/updates.json`. They are written 
 - **An update reaches only the devices that reported it**, at their next check-in once they are in the group: allow a day for the devices to report, and a few hours for Intune to act.
 - **winget can be slow.** A requirement or detection run starts winget twice (version, then list), each stopped after 120 seconds; an installation is stopped after 30 minutes and tried again later by Intune.
 
+## The Windows sub-tab
+
+The **Updates** tab has two sub-tabs: **Applications (winget)** (above) and **Windows**. The **Windows** sub-tab keeps a Windows 11 compliance policy up to date: it holds the **minimum build** each Windows 11 version must run, and the tool raises it after each monthly security update, so that a device left behind on Windows updates shows as **non-compliant** in Intune, much as WSUS used to show it.
+
+<img src="docs/screenshots/en/28-windows-build.png" alt="Windows sub-tab of Updates: the policy still to create, the Windows 11 versions with current and proposed minimum build, release and devices below, then the settings" width="780">
+
+### How the minimum is chosen
+
+For each Windows 11 version you allow (for example 24H2 and 25H2), the tool reads the quality update catalog of Intune and keeps the newest **monthly security** release published at least **N days** ago (14 by default). The build of that release is the proposed minimum: a device on an older build of the version is *below*. Non-security releases and out-of-band releases are ignored. The table shows, per version, the current minimum of the policy, the proposed one (with the release's KB and date), the number of devices on the version and how many are below; **Show devices** lists them (name, user, OS version, last sync). Devices on a Windows 11 version that is not allowed, and devices that do not report their OS version, are counted apart; a device that reports a build without its revision is compared on the build only and counted as *without revision*.
+
+### The settings
+
+- **Mode**: *manual* (you apply the proposal) or *automatic* (see below).
+- **Delay (days)**: how long after its release an update becomes the minimum.
+- **Grace period (days)**: days before a non-compliant device is marked so; used when the policy is created.
+- **Allowed versions**: by default the Windows 11 versions released in the last 90 days that run on your devices; tick or untick them. A version with no release in the catalog keeps its current range.
+
+Settings changes and every change to the policy are kept in a history shown at the bottom of the page (`config/windowsbuild.json`, 200 entries).
+
+### The policy
+
+**Create the policy** makes the compliance policy *IntuneAppFastDeploy - Windows 11 minimum build* with one build range per allowed version. It is created **without any assignment**: no device is concerned until you assign it, from the same panel, to groups of devices or users. Assign it to a **pilot group** first and look at who becomes non-compliant before widening it. A policy that already carries the tool's marker in its description (`[iafd:windows-build]`) is found again and used, so an instance with an empty `config` folder does not create a second one.
+
+**Check Conditional Access first**: if a Conditional Access policy requires compliant devices, a device that falls out of compliance loses access to company resources. The page repeats this warning next to the policy.
+
+The tool only changes the build ranges of the policy it created. If the marker is removed from its description, the page says so (*Marker missing*) and the tool writes nothing to it until the marker is put back.
+
+### Applying the proposal by hand
+
+**Apply the proposal** first shows a **preview**: the range of each version before and after (a **decrease** is marked as such), the ranges that would be removed, and the Windows 11 devices that would be **left without a range** (on a version you unticked or one the catalog does not list) and so become non-compliant. Confirming applies exactly what was previewed: if the policy or the proposal changed in the meantime, the page says so and shows the new preview instead. An apply that would leave the policy with no range at all is refused. One range is written per allowed version; ranges added by hand in the portal are replaced (the history keeps the ranges before).
+
+### Automatic mode
+
+In **automatic** mode the tool applies the proposal **once a day, at the first sign-in of an administrator** who holds the permissions, and the history names that account. It only **raises** ranges that already exist: it never lowers one, never adds a first range for a version and never removes one, so the first range of a version is always written by a manual apply.
+
+### What you need
+
+- The permission `DeviceManagementConfiguration.ReadWrite.All` (it reads the catalog and writes the policy; the read variant alone does not allow applying) and the one of the [device inventory](#device-inventory), which gives the counts per version. Without them the sub-tab is **Locked** and says what to grant; the **Updates** tab opens as soon as one of its two sub-tabs can be used.
+- Devices that report their OS version to Intune. The fleet is assumed to run Windows 11 only; a build of 22000 or more is read as Windows 11.
+
+<img src="docs/screenshots/en/29-windows-build-apply.png" alt="Windows sub-tab after creating the policy, assigning a pilot group, a shorter delay and one version left out: the preview of the apply lists the raise of the minimum build, the range that would be removed and the three Windows 11 devices that would be left without a range" width="780">
+
 ## Running on a server with HTTPS
 
 By default the tool answers in plain HTTP, on `localhost` only, and Caddy is neither downloaded nor started. Away from `localhost`, Microsoft sign-in requires HTTPS in the browser. Two ways to get it, both optional:
@@ -963,6 +1007,7 @@ Layout:
 | `src/iafd/winget.py`, `updatesweb.py`, `static/updates.js`, `scripts/winget/Winget-Common.ps1`, `scripts/detections/Get-WingetUpdates.ps1` | Updates tab: winget Ids and versions, the collectors and what they report, the page |
 | `src/iafd/updaterule.py`, `updatepush.py`, `updatesweep.py`, `updaterulesweb.py`, `scripts/Update-WingetPackage.ps1`, `static/updaterules.js` | Pushing winget updates: the rule and its Intune application, the push, the daily end and expiry, their routes, the rule pages |
 | `src/iafd/devicegroups.py`, `dailycheck.py` | Device groups of removal and update rules; the once-a-day check at sign-in |
+| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Windows sub-tab: the thresholds from the catalog, the policy, the fleet view, the routes, the page |
 | `src/iafd/static/`, `src/iafd/locales/` | Interface and its texts |
 
 Regenerate the README screenshots after an interface change (needs Node.js and Playwright; restart the demo before each language so it starts from the same data):

@@ -27,6 +27,7 @@ from iafd.graph import Graph
 from iafd.store import UpdateStore
 from iafd.web import create_app
 
+from . import windowsbuild_data
 from .fake_intune import BASE, FakeIntune
 
 
@@ -434,6 +435,23 @@ def seed_update_rules(intune: FakeIntune, config_dir: Path, work_dir: Path) -> N
     intune.groups[group["id"]]["members"].discard(intune._object_id(devices[6]["id"]))
 
 
+def seed_windows_build(intune: FakeIntune) -> None:
+    """The Windows catalog and device versions, plus two releases the tool must ignore."""
+    now = datetime.now(UTC)
+    windowsbuild_data.seed(intune, now)
+    ignored = [
+        ("KB5071111", 18, 7250, "nonSecurity", "monthly"),
+        ("KB5072222", 25, 7300, "security", "outOfBand"),
+    ]
+    for kb, days, rev, classification, cadence in ignored:
+        released = windowsbuild_data.stamp(now, days)
+        item = windowsbuild_data.catalog_item(
+            kb, released, [windowsbuild_data.revision("24H2", 26100, rev, kb, released)], cadence
+        )
+        item["classification"] = classification
+        intune.windows_update_catalog.append(item)
+
+
 def seed_directory(intune: FakeIntune) -> None:
     """Groups of the simulated tenant, found by the search of groups by name."""
     names = [
@@ -471,6 +489,8 @@ def build(
     seed_devices(intune)
     seed_scripts(intune)
     seed_updates(intune)
+    # Windows 11 builds: the catalog and the devices' versions; the policy is left to create.
+    seed_windows_build(intune)
     seed_directory(intune)
     # WinRAR stands for an EXE whose uninstaller has no silent mode declared.
     intune.no_silent = {"WinRAR 5.91 (64-bit)"}

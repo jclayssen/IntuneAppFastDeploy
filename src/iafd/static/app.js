@@ -5,6 +5,7 @@
 import { showScript, showScripts } from "./scripts.js";
 import { showUpdateRule } from "./updaterules.js";
 import { showUpdates } from "./updates.js";
+import { showWindowsBuild } from "./windowsbuild.js";
 
 const main = document.getElementById("main");
 export let config = {};
@@ -105,7 +106,10 @@ function openRoute() {
       if (SAFE_ID.test(first)) return showScript(first);
       return showScripts("detections");
     }
-    if (area === "updates") return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
+    if (area === "updates") {
+      if (first === "windows") return showWindowsBuild();
+      return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
+    }
     return showApps();
   } finally {
     replaceRoute = false;
@@ -367,7 +371,7 @@ export function drawNav(current) {
     tab("inventory", t("nav.inventory"), () => showInventory("software"), locked),
     tab("removals", t("nav.removals"), showRemovals, locked),
     tab("scripts", t("nav.scripts"), () => showScripts("detections"), !config.scripts),
-    tab("updates", t("nav.updates"), () => showUpdates(), !config.updates),
+    tab("updates", t("nav.updates"), () => showUpdates(), !config.updates && !config.windows_build),
   );
 }
 
@@ -381,6 +385,7 @@ const LOCKED_ABOUT = {
   scripts: "locked.about_scripts",
   scripts_write: "locked.about_scripts_write",
   updates: "locked.about_updates",
+  windows_build: "locked.about_windows_build",
 };
 const LOCKED_TITLES = {
   group_picker: "groups.setup_show",
@@ -419,14 +424,16 @@ const LOCKED_TABS = {
   removals: ["#/removals", "nav.removals"],
   scripts: ["#/scripts/detections", "nav.scripts"],
   updates: ["#/updates", "nav.updates"],
+  windows: ["#/updates/windows", "nav.updates"],
 };
 
-export function showLocked(feature, tab) {
+// `extra` is drawn next to the title (the sub-tabs of Updates).
+export function showLocked(feature, tab, extra = null) {
   const [route, title] = LOCKED_TABS[tab] || LOCKED_TABS.inventory;
   setRoute(route);
-  drawNav(tab);
+  drawNav(tab === "windows" ? "updates" : tab);
   show(
-    h("div", { class: "head" }, h("h1", {}, t(title), " ", h("span", { class: "badge" }, t("nav.locked")))),
+    h("div", { class: "head" }, h("h1", {}, t(title), " ", h("span", { class: "badge" }, t("nav.locked"))), extra),
     h("div", { class: "panel" }, lockedGuide(feature)),
   );
 }

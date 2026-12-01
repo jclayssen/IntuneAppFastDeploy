@@ -20,6 +20,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Remplacer une version antérieure](#remplacer-une-version-antérieure)
 - [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation)
 - [Mises à jour winget en attente](#mises-à-jour-winget-en-attente)
+- [Le sous-onglet Windows](#le-sous-onglet-windows)
 - [Sur un serveur, en HTTPS](#sur-un-serveur-en-https)
 - [Qui peut se connecter](#qui-peut-se-connecter)
 - [Sécuriser l'installation](#sécuriser-linstallation)
@@ -157,6 +158,7 @@ Aucun secret client n'est nécessaire : l'inscription est un *client public* et 
 | `Device.Read.All` | Facultative, avec `Group.ReadWrite.All` | Postes choisis un par un, déploiement des mises à jour winget | Trouve l'objet Microsoft Entra d'un poste, qui est ce qu'un groupe contient. Lecture seule. |
 | `DeviceManagementScripts.Read.All` | Facultative | [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation), [mises à jour winget](#mises-à-jour-winget-en-attente) | Lit les scripts, ce que chaque poste a écrit et leurs affectations. Lecture seule. |
 | `DeviceManagementScripts.ReadWrite.All` | Facultative | Créer, modifier, affecter et supprimer des [scripts](#créer-un-script), [mettre la collecte des mises à jour en place](#mises-à-jour-winget-en-attente) | Crée, modifie, affecte et supprime des scripts de détection et de remédiation. Elle permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés. Couvre l'autorisation de lecture. |
+| `DeviceManagementConfiguration.ReadWrite.All` | Facultative, avec l'inventaire | Le [sous-onglet Windows](#le-sous-onglet-windows) des Mises à jour | Lit le catalogue des mises à jour de qualité Windows, et crée, lit, affecte et modifie les plages de builds d'une stratégie de conformité faite par l'outil. Elle permet à la personne connectée de modifier n'importe quelle stratégie de configuration ou de conformité des appareils du tenant : ne l'accordez que si vous utilisez ce sous-onglet. Couvre la permission de lecture. |
 
 Pour ouvrir une section : ajoutez ses autorisations comme au point 7, cliquez de nouveau sur **Accorder un consentement d'administrateur** comme au point 8, puis déconnectez-vous de l'outil et reconnectez-vous. Pour la verrouiller de nouveau, retirez l'autorisation de l'inscription d'application et reconnectez-vous. Une autorisation du même nom finissant par `ReadWrite.All` est acceptée à la place d'une autorisation finissant par `Read.All`.
 
@@ -686,6 +688,48 @@ Les règles et leur historique sont conservés dans `config/updates.json`. Ils s
 - **Une mise à jour n'atteint que les postes qui l'ont signalée**, à leur prochaine synchronisation une fois dans le groupe : comptez un jour pour que les postes la signalent, et quelques heures pour qu'Intune agisse.
 - **winget peut être lent.** Une condition ou une détection lance winget deux fois (version, puis liste), chaque fois arrêté au bout de 120 secondes ; une installation est arrêtée au bout de 30 minutes et retentée plus tard par Intune.
 
+## Le sous-onglet Windows
+
+L'onglet **Mises à jour** a deux sous-onglets : **Applications (winget)** (ci-dessus) et **Windows**. Le sous-onglet **Windows** tient à jour une stratégie de conformité Windows 11 : elle contient la **build minimale** que doit avoir chaque version de Windows 11, et l'outil la relève après chaque mise à jour de sécurité mensuelle, de sorte qu'un poste resté en retard sur les mises à jour Windows apparaisse **non conforme** dans Intune, à peu près comme WSUS le montrait.
+
+<img src="docs/screenshots/fr/28-windows-build.png" alt="Sous-onglet Windows des Mises à jour : la stratégie encore à créer, les versions de Windows 11 avec la build minimale actuelle et proposée, la publication et les appareils en dessous, puis les réglages" width="780">
+
+### Comment le minimum est choisi
+
+Pour chaque version de Windows 11 autorisée (par exemple 24H2 et 25H2), l'outil lit le catalogue des mises à jour de qualité d'Intune et retient la **mise à jour de sécurité mensuelle** la plus récente publiée depuis au moins **N jours** (14 par défaut). La build de cette publication est le minimum proposé : un poste sur une build plus ancienne de la version est *en dessous*. Les publications hors sécurité et hors cycle sont ignorées. Le tableau montre, par version, le minimum actuel de la stratégie, le minimum proposé (avec le KB et la date de la publication), le nombre de postes sur la version et combien sont en dessous ; **Voir les appareils** les liste (nom, utilisateur, version de l'OS, dernière synchro). Les postes sous une version de Windows 11 non autorisée, et ceux qui ne remontent pas leur version d'OS, sont comptés à part ; un poste qui remonte une build sans révision est comparé sur la build seule et compté *sans révision*.
+
+### Les réglages
+
+- **Mode** : *manuel* (vous appliquez la proposition) ou *automatique* (voir plus bas).
+- **Délai (jours)** : le temps qui sépare la publication d'une mise à jour du moment où elle devient le minimum.
+- **Délai de grâce (jours)** : jours avant qu'un poste non conforme soit marqué comme tel ; utilisé à la création de la stratégie.
+- **Versions autorisées** : par défaut, les versions de Windows 11 publiées dans les 90 derniers jours et présentes sur vos postes ; cochez ou décochez. Une version sans publication dans le catalogue garde sa plage actuelle.
+
+Les changements de réglages et chaque modification de la stratégie sont conservés dans un historique, en bas de la page (`config/windowsbuild.json`, 200 entrées).
+
+### La stratégie
+
+**Créer la stratégie** crée la stratégie de conformité *IntuneAppFastDeploy - Windows 11 minimum build* avec une plage de builds par version autorisée. Elle est créée **sans aucune affectation** : aucun poste n'est concerné tant que vous ne l'affectez pas, depuis le même panneau, à des groupes d'appareils ou d'utilisateurs. Affectez-la d'abord à un **groupe pilote** et regardez qui devient non conforme avant d'élargir. Une stratégie qui porte déjà le marqueur de l'outil dans sa description (`[iafd:windows-build]`) est retrouvée et réutilisée : une instance au dossier `config` vide n'en crée donc pas une seconde.
+
+**Vérifiez d'abord l'accès conditionnel** : si une stratégie d'accès conditionnel exige des appareils conformes, un poste qui sort de la conformité perd l'accès aux ressources de l'entreprise. La page répète cet avertissement à côté de la stratégie.
+
+L'outil ne modifie que les plages de builds de la stratégie qu'il a créée. Si le marqueur est retiré de sa description, la page le dit (*Marqueur absent*) et l'outil n'y écrit plus rien tant que le marqueur n'est pas remis.
+
+### Appliquer la proposition à la main
+
+**Appliquer la proposition** montre d'abord un **aperçu** : la plage de chaque version avant et après (une **baisse** est signalée comme telle), les plages qui seraient supprimées, et les postes Windows 11 qui resteraient **sans plage** (sur une version que vous avez décochée ou que le catalogue ne liste pas) et deviendraient donc non conformes. La confirmation applique exactement ce qui a été montré : si la stratégie ou la proposition a changé entre-temps, la page le dit et montre le nouvel aperçu à la place. Une application qui laisserait la stratégie sans aucune plage est refusée. Une plage est écrite par version autorisée ; les plages ajoutées à la main dans le portail sont remplacées (l'historique garde les plages d'avant).
+
+### Mode automatique
+
+En mode **automatique**, l'outil applique la proposition **une fois par jour, à la première connexion d'un administrateur** qui a les autorisations, et l'historique nomme ce compte. Il ne fait que **relever** des plages qui existent déjà : il n'en baisse jamais, n'ajoute pas de première plage pour une version et n'en supprime aucune ; la première plage d'une version s'écrit donc toujours par une application manuelle.
+
+### Ce qu'il faut
+
+- L'autorisation `DeviceManagementConfiguration.ReadWrite.All` (elle lit le catalogue et écrit la stratégie ; la variante en lecture seule ne permet pas d'appliquer) et celle de l'[inventaire des postes](#inventaire-des-postes), qui donne les comptes par version. Sans elles, le sous-onglet est **Verrouillé** et dit quoi accorder ; l'onglet **Mises à jour** s'ouvre dès qu'un de ses deux sous-onglets est utilisable.
+- Des postes qui remontent leur version d'OS à Intune. Le parc est supposé tourner sous Windows 11 uniquement ; une build de 22000 ou plus est lue comme Windows 11.
+
+<img src="docs/screenshots/fr/29-windows-build-apply.png" alt="Sous-onglet Windows après création de la stratégie, affectation d'un groupe pilote, un délai plus court et une version laissée de côté : l'aperçu de l'application liste le relèvement de la build minimale, la plage qui serait supprimée et les trois postes Windows 11 qui resteraient sans plage" width="780">
+
 ## Sur un serveur, en HTTPS
 
 Par défaut, l'outil répond en HTTP, sur `localhost` seulement, et Caddy n'est ni téléchargé ni démarré. En dehors de `localhost`, la connexion Microsoft exige HTTPS dans le navigateur. Deux façons de l'obtenir, toutes deux facultatives :
@@ -965,6 +1009,7 @@ Organisation :
 | `src/iafd/winget.py`, `updatesweb.py`, `static/updates.js`, `scripts/winget/Winget-Common.ps1`, `scripts/detections/Get-WingetUpdates.ps1` | Onglet Mises à jour : Id et versions winget, les scripts de collecte et ce qu'ils rapportent, la page |
 | `src/iafd/updaterule.py`, `updatepush.py`, `updatesweep.py`, `updaterulesweb.py`, `scripts/Update-WingetPackage.ps1`, `static/updaterules.js` | Déploiement des mises à jour winget : la règle et son application Intune, le déploiement, la fin quotidienne et l'expiration, leurs routes, les pages des règles |
 | `src/iafd/devicegroups.py`, `dailycheck.py` | Groupes d'appareils des règles de désinstallation et de mise à jour ; la vérification quotidienne à la connexion |
+| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Sous-onglet Windows : les seuils d'après le catalogue, la stratégie, la vue du parc, les routes, la page |
 | `src/iafd/static/`, `src/iafd/locales/` | Interface et ses textes |
 
 Régénérer les captures d'écran du README après un changement d'interface (demande Node.js et Playwright ; relancez la démonstration avant chaque langue pour repartir des mêmes données) :

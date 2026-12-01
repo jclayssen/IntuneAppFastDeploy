@@ -24,6 +24,7 @@ import {
 } from "./app.js";
 import { flashBox } from "./scripts.js";
 import { rulesTables, showUpdateRule } from "./updaterules.js";
+import { showWindowsBuild, subTabs } from "./windowsbuild.js";
 
 const SCOPES = {
   machine: ["info", "updates.scope_machine"],
@@ -542,8 +543,12 @@ function pushBar(ctx, getPackages, onPushed) {
 
 // ---------------------------------------------------------------- page
 
-export async function showUpdates(flash = null, refresh = false) {
-  if (!config.updates) return showLocked("updates", "updates");
+// `stay`: the person chose this sub-tab, so a locked one says so instead of moving on.
+export async function showUpdates(flash = null, refresh = false, stay = false) {
+  if (!config.updates) {
+    if (config.windows_build && !stay) return showWindowsBuild();
+    return showLocked("updates", "updates", subTabs("winget"));
+  }
   setRoute("#/updates");
   drawNav("updates");
   const search = h("input", { type: "search", class: "grow", placeholder: t("updates.filter"), "aria-label": t("updates.filter") });
@@ -632,7 +637,7 @@ export async function showUpdates(flash = null, refresh = false) {
 
   search.addEventListener("input", draw);
   show(
-    h("div", { class: "head" }, h("h1", {}, t("updates.title"))),
+    h("div", { class: "head" }, h("h1", {}, t("updates.title")), subTabs("winget")),
     flashBox(flash),
     h("p", { class: "hint sc-intro" }, t("updates.intro")),
     collection,
