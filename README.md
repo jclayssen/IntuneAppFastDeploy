@@ -19,6 +19,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Removing software from the devices](#removing-software-from-the-devices)
 - [Replacing an older version](#replacing-an-older-version)
 - [Detection and remediation scripts](#detection-and-remediation-scripts)
+- [Following Windows updates](#following-windows-updates)
 - [Pending winget updates](#pending-winget-updates)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
@@ -581,6 +582,20 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 - The names of the devices come with the results when Graph lets the tool read them (it may ask for `DeviceManagementManagedDevices.Read.All`, the permission of the [device inventory](#device-inventory)); otherwise the identifier of each device is shown.
 - Remediations need a Windows Enterprise E3/E5 (or equivalent) licence on the Intune side, as in the portal.
 - `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices, like `DeviceManagementApps.ReadWrite.All` already does with an application. Grant it only if you create scripts from the tool.
+
+## Following Windows updates
+
+With WSUS you opened one console and saw which devices were missing which update. With Intune the same picture comes from a few reports, once Microsoft is allowed to collect the data behind them. This is the procedure, from the portal. The menu names move from time to time: if one is not where this page says, search the portal for its title.
+
+1. **Switch on Windows data.** In the Intune admin center, *Tenant administration → Connectors and tokens → Windows data*, turn on **Enable features that require Windows diagnostic data in processor configuration**. Without it, the Windows update reports stay empty.
+2. **Send the diagnostic data from the devices.** Create a *Settings catalog* policy (*Devices → Configuration → Create → New policy → Windows 10 and later → Settings catalog*), add the category *System*, and set:
+   - **Allow Telemetry** to *Required* at least (*Required diagnostic data*; a higher level also works);
+   - **Allow device name to be sent in Windows diagnostic data** to *Allowed*, otherwise the reports show devices without a name.
+   Assign it to the devices (a pilot group first, as for anything else), then wait: a device shows up in the reports after it has sent its data, which can take a day or more.
+3. **Read the reports.** In *Reports → Windows updates*, Intune shows the **feature updates** policies, the **expedited quality updates** and the **driver updates**, each with the devices by state and by error. If you use Windows Autopatch, its own reports (*Reports → Windows Autopatch*) add the quality and feature update status per ring.
+4. **Optional: Windows Update for Business reports in Azure Monitor.** For history over time and the detail of the errors, send the data of the devices to a Log Analytics workspace (the Windows updates reports of Intune point to it, or set it up from the Azure portal). It needs an Azure subscription and a Log Analytics workspace, which can cost a little depending on the volume.
+5. **Safety net: a compliance policy on the minimum OS build.** A Windows compliance policy with a **minimum OS version** marks as non-compliant the devices that are behind, and Conditional Access can act on that. It says that a device is late, not why. A later version of the tool will manage this policy for you.
+6. **The per-device view, from the tool.** For the list of devices with their Windows build, the last cumulative update (KB and date), the days since, a pending restart and the result of the last attempt, in one table you can sort, search and export, use the **Windows Update status** model of the Scripts tab: see [Creating a script](#creating-a-script). It reads the device itself, so it works even before the reports above have data, and its columns are those of any other script (see [Reading the results](#reading-the-results)).
 
 ## Pending winget updates
 
