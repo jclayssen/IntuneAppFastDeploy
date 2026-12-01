@@ -282,7 +282,7 @@ def seed_scripts(intune: FakeIntune) -> None:
         output = json.dumps(report, separators=(",", ":"))
         states.append({"device": device, "preRemediationDetectionScriptOutput": output})
     intune.add_health_script(
-        "Etat de Windows Update",
+        "État de Windows Update",
         scripttemplates.render("windows_update"),
         states=states,
     )
