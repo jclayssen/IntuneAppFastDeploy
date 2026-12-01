@@ -20,12 +20,14 @@ FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "scripts": ("DeviceManagementScripts.Read.All",),
     "scripts_write": ("DeviceManagementScripts.ReadWrite.All",),
     "updates": (),  # nothing of its own: it reads what the scripts and the inventory hold
+    "windows_build": ("DeviceManagementConfiguration.ReadWrite.All",),
 }
 # Sections that only make sense with others: they need those sections' permissions too.
 FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "device_groups": ("device_inventory",),
     "scripts_write": ("scripts",),
     "updates": ("scripts", "device_inventory"),
+    "windows_build": ("device_inventory",),
 }
 
 

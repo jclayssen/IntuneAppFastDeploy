@@ -344,3 +344,144 @@ class RolloutStore:
             data = self._read()
             if data["apps"].pop(app_id, None) is not None:
                 self._write(data)
+
+
+WINDOWS_BUILD_MODES = ("manual", "automatic")
+WINDOWS_BUILD_LAG_DAYS = (0, 60)
+WINDOWS_BUILD_GRACE_DAYS = (0, 30)
+WINDOWS_BUILD_MAX_VERSIONS = 10
+WINDOWS_BUILD_HISTORY_LIMIT = 200
+_BUILD_VERSION = re.compile(r"\d{2}H\d", re.ASCII)
+_BAD_SETTING = "error.windows_build_bad_setting"
+
+
+def _clean_days(value: object, bounds: tuple[int, int]) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise StoreError(_BAD_SETTING)
+    if not bounds[0] <= value <= bounds[1]:
+        raise StoreError(_BAD_SETTING)
+    return value
+
+
+def _clean_versions(value: object) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise StoreError(_BAD_SETTING)
+    versions: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not _BUILD_VERSION.fullmatch(item):
+            raise StoreError(_BAD_SETTING)
+        if item not in versions:
+            versions.append(item)
+    if len(versions) > WINDOWS_BUILD_MAX_VERSIONS:
+        raise StoreError(_BAD_SETTING)
+    return versions
+
+
+def _clean_policy_id(value: object) -> str:
+    if value == "":
+        return ""
+    if not isinstance(value, str) or not _GUID.fullmatch(value):
+        raise StoreError(_BAD_SETTING)
+    return value.lower()
+
+
+def _clean_mode(value: object) -> str:
+    if value not in WINDOWS_BUILD_MODES:
+        raise StoreError(_BAD_SETTING)
+    return str(value)
+
+
+_BUILD_CLEANERS = {
+    "mode": _clean_mode,
+    "lag_days": lambda value: _clean_days(value, WINDOWS_BUILD_LAG_DAYS),
+    "grace_days": lambda value: _clean_days(value, WINDOWS_BUILD_GRACE_DAYS),
+    "versions": _clean_versions,
+    "policy_id": _clean_policy_id,
+}
+_BUILD_DEFAULTS = {
+    "mode": "manual",
+    "lag_days": 14,
+    "grace_days": 0,
+    "versions": None,
+    "policy_id": "",
+}
+
+
+def _stored_setting(key: str, value: object) -> object:
+    """A stored value, or the default when a hand-edited file holds something invalid."""
+    try:
+        return _BUILD_CLEANERS[key](value)
+    except StoreError:
+        return _BUILD_DEFAULTS[key]
+
+
+class WindowsBuildStore:
+    """Settings and history of the Windows build policy, in ``config/windowsbuild.json``.
+
+    Shape: ``{"settings": {...}, "history": [entry, ...]}``, history newest first.
+    ``versions`` None means "not chosen yet". Read-modify-write under one lock, because
+    the routes and the daily check can write at the same time.
+    """
+
+    def __init__(self, config_dir: Path) -> None:
+        self.path = config_dir / "windowsbuild.json"
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            data = {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StoreError("error.config_unreadable") from exc
+        if not isinstance(data, dict):
+            raise StoreError("error.config_unreadable")
+        stored = data.get("settings")
+        stored = stored if isinstance(stored, dict) else {}
+        data["settings"] = {
+            key: _stored_setting(key, stored.get(key, default))
+            for key, default in _BUILD_DEFAULTS.items()
+        }
+        history = data.get("history")
+        data["history"] = (
+            [entry for entry in history if isinstance(entry, dict)]
+            if isinstance(history, list)
+            else []
+        )
+        return data
+
+    def _write(self, data: dict) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            raise StoreError("error.config_not_writable") from exc
+
+    def settings(self) -> dict:
+        with self._lock:
+            return self._read()["settings"]
+
+    def update_settings(self, changes: dict) -> dict:
+        """Validate every given key, merge them into the settings and return all of them."""
+        if not isinstance(changes, dict) or any(key not in _BUILD_CLEANERS for key in changes):
+            raise StoreError(_BAD_SETTING)
+        cleaned = {key: _BUILD_CLEANERS[key](value) for key, value in changes.items()}
+        with self._lock:
+            data = self._read()
+            data["settings"] = {**data["settings"], **cleaned}
+            self._write(data)
+            return data["settings"]
+
+    def history(self) -> list[dict]:
+        with self._lock:
+            return list(self._read()["history"])
+
+    def add_history(self, entry: dict) -> None:
+        with self._lock:
+            data = self._read()
+            data["history"] = [entry, *data["history"]][:WINDOWS_BUILD_HISTORY_LIMIT]
+            self._write(data)

@@ -28,6 +28,7 @@ from . import (
     scriptsweb,
     updaterulesweb,
     updatesweb,
+    windowsbuildweb,
 )
 from .accesslog import log_config
 from .analyze import analyze
@@ -40,9 +41,17 @@ from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
-from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError, UpdateStore
+from .store import (
+    PreferencesStore,
+    RemovalStore,
+    RolloutStore,
+    StoreError,
+    UpdateStore,
+    WindowsBuildStore,
+)
 from .updaterule import UpdateError
 from .updatesweep import UpdateSweeper
+from .windowsbuildcheck import WindowsBuildCheck
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -58,6 +67,7 @@ DEVICE_SCAN_LIMIT = 200
 
 removal_log = logging.getLogger("iafd.removals")
 update_log = logging.getLogger("iafd.updates")
+windows_build_log = logging.getLogger("iafd.windowsbuild")
 app_log = logging.getLogger("iafd.apps")
 
 
@@ -85,6 +95,7 @@ def create_app(
     removals = RemovalStore(settings.config_dir)
     updates = UpdateStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
+    windows_build = WindowsBuildStore(settings.config_dir)
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
@@ -257,6 +268,10 @@ def create_app(
             update_sweeper.on_sign_in(session)
         except Exception:
             update_log.exception("The check of the update rules could not start")
+        try:
+            windows_build_check.on_sign_in(session)
+        except Exception:
+            windows_build_log.exception("The check of the Windows build could not start")
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -541,6 +556,8 @@ def create_app(
     app.state.removal_sweeper = removal_sweeper
     update_sweeper = UpdateSweeper(updates, make_graph)
     app.state.update_sweeper = update_sweeper
+    windows_build_check = WindowsBuildCheck(windows_build, make_graph)
+    app.state.windows_build_check = windows_build_check
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
@@ -610,6 +627,7 @@ def create_app(
     scriptsweb.register(app, current, allowed, identifier, make_graph)
     updatesweb.register(app, current, allowed, identifier, make_graph, updates)
     updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
+    windowsbuildweb.register(app, current, allowed, identifier, make_graph, windows_build)
 
     # ------------------------------------------------------------------ removals
 

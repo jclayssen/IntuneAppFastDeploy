@@ -925,3 +925,15 @@ th > input[type="checkbox"] { vertical-align: middle; }
   .up-bar .row { flex-wrap: wrap; }
 }
 .up-bar .notice ul { margin-bottom: 12px; }
+
+/* ================================================================ windows sub-tab
+   Minimum Windows 11 build: the versions, the policy, the settings. */
+.wb-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 32px; }
+.wb-versions { border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 16px; padding: 12px 16px 4px; }
+.wb-versions legend { padding: 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.wb-notes { margin: 12px 0 16px; padding-left: 18px; font-size: 13px; }
+td.wb-details { overflow-wrap: anywhere; }
+.panel > h3 { margin: 16px 0 8px; font-size: 15px; }
+.panel .notice p.notice { margin: 0 0 12px; }
+.panel .notice.confirm { margin-top: 12px; }
+.notice.confirm ul { margin: 4px 0 12px; }
