@@ -51,6 +51,7 @@ from .store import (
 )
 from .updaterule import UpdateError
 from .updatesweep import UpdateSweeper
+from .windowsbuildcheck import WindowsBuildCheck
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -66,6 +67,7 @@ DEVICE_SCAN_LIMIT = 200
 
 removal_log = logging.getLogger("iafd.removals")
 update_log = logging.getLogger("iafd.updates")
+windows_build_log = logging.getLogger("iafd.windowsbuild")
 app_log = logging.getLogger("iafd.apps")
 
 
@@ -266,6 +268,10 @@ def create_app(
             update_sweeper.on_sign_in(session)
         except Exception:
             update_log.exception("The check of the update rules could not start")
+        try:
+            windows_build_check.on_sign_in(session)
+        except Exception:
+            windows_build_log.exception("The check of the Windows build could not start")
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -550,6 +556,8 @@ def create_app(
     app.state.removal_sweeper = removal_sweeper
     update_sweeper = UpdateSweeper(updates, make_graph)
     app.state.update_sweeper = update_sweeper
+    windows_build_check = WindowsBuildCheck(windows_build, make_graph)
+    app.state.windows_build_check = windows_build_check
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
