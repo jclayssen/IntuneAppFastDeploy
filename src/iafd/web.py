@@ -28,6 +28,7 @@ from . import (
     scriptsweb,
     updaterulesweb,
     updatesweb,
+    windowsbuildweb,
 )
 from .accesslog import log_config
 from .analyze import analyze
@@ -40,7 +41,14 @@ from .jobs import Job, JobLimitError, JobManager, describe_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
-from .store import PreferencesStore, RemovalStore, RolloutStore, StoreError, UpdateStore
+from .store import (
+    PreferencesStore,
+    RemovalStore,
+    RolloutStore,
+    StoreError,
+    UpdateStore,
+    WindowsBuildStore,
+)
 from .updaterule import UpdateError
 from .updatesweep import UpdateSweeper
 
@@ -85,6 +93,7 @@ def create_app(
     removals = RemovalStore(settings.config_dir)
     updates = UpdateStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
+    windows_build = WindowsBuildStore(settings.config_dir)
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
@@ -610,6 +619,7 @@ def create_app(
     scriptsweb.register(app, current, allowed, identifier, make_graph)
     updatesweb.register(app, current, allowed, identifier, make_graph, updates)
     updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
+    windowsbuildweb.register(app, current, allowed, identifier, make_graph, windows_build)
 
     # ------------------------------------------------------------------ removals
 

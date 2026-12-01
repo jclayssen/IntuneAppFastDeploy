@@ -75,6 +75,7 @@ class FakeIntune:
         self.refuse_compliance_create = False  # POST of a policy answers 403
         self.refuse_compliance_patch = False  # PATCH of a policy answers 403
         self.refuse_compliance_assign = False  # assign of a policy answers 403
+        self.refuse_compliance_assignments = False  # reading its assignments answers 403
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -646,6 +647,8 @@ class FakeIntune:
             policy.update(body)
             return httpx.Response(200, json=policy)
         if rest == "/assignments" and method == "GET":
+            if self.refuse_compliance_assignments:
+                return denied
             return httpx.Response(200, json={"value": self.compliance_assignments[policy_id]})
         if rest == "/assign" and method == "POST":
             if self.refuse_compliance_assign:
