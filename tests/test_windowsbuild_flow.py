@@ -276,3 +276,13 @@ def test_compliance_assignments_take_the_targets_of_the_editor():
 def test_bad_compliance_targets_are_refused(targets, key):
     with pytest.raises(FormError, match=key):
         flow.assignments_body(targets)
+
+
+def test_the_automatic_apply_leaves_hand_made_duplicates_alone(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 7462})
+    policy = intune.compliance_policies[policy_id]
+    policy["validOperatingSystemBuildRanges"] *= 2
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+    assert flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False) is None
+    assert writes(intune) == []

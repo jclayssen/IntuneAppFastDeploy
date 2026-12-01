@@ -311,8 +311,9 @@ def _automatic(st: dict, before: list[dict]) -> tuple[list[dict], dict]:
         if offer is not None and offer[1].revision > found[1]:
             entry = windowsbuild.range_of(offer[1])
             releases[offer[0]] = offer[1].kb
-        if entry not in after:
-            after.append(entry)
+            if entry in after:
+                continue  # two ranges of the build raised to the same one
+        after.append(entry)  # any other range stays as it is, duplicates included
     return after, releases
 
 
