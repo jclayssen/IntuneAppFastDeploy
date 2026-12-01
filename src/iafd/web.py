@@ -29,6 +29,7 @@ from . import (
     updaterulesweb,
     updatesweb,
     windowsbuildweb,
+    windowsversionsweb,
 )
 from .accesslog import log_config
 from .analyze import analyze
@@ -628,6 +629,9 @@ def create_app(
     updatesweb.register(app, current, allowed, identifier, make_graph, updates)
     updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
     windowsbuildweb.register(app, current, allowed, identifier, make_graph, windows_build)
+    windowsversionsweb.register(
+        app, current, allowed, identifier, make_graph, windows_build, settings.default_language
+    )
 
     # ------------------------------------------------------------------ removals
 

@@ -1,14 +1,19 @@
 """Loading the Windows Update status reports and the device contacts, against the fake Intune."""
 
+import csv
+import io
 import json
 from datetime import UTC, datetime
 
 import pytest
+from fastapi.testclient import TestClient
 
 from iafd import scripttemplates, windowsversionsweb
 from iafd.graph import Graph, GraphError
 
+from .demo import build
 from .fake_intune import BASE, FakeIntune
+from .windowsbuild_data import seed
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -137,3 +142,157 @@ def test_a_script_listed_with_null_content_is_read_on_its_own(intune, graph):
     marked(intune, "wu", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
     intune.list_null_content = True
     assert list(windowsversionsweb.status_reports(graph, NOW)) == ["dev-1"]
+
+
+# ------------------------------------------------------------------------------ routes
+
+APPS = "DeviceManagementApps.ReadWrite.All"
+INVENTORY = "DeviceManagementManagedDevices.Read.All"
+CONFIGURATION = "DeviceManagementConfiguration.Read.All"
+PAGE = "/api/windows-versions"
+EXPORT = "/api/windows-versions/export"
+COLUMNS = 23
+
+
+def make_client(**kwargs):
+    test_client = TestClient(build(**kwargs))
+    test_client.headers["X-IAFD"] = "1"
+    seed(test_client.app.state.intune, datetime.now(UTC))
+    return test_client
+
+
+@pytest.fixture
+def client():
+    with make_client() as test_client:
+        yield test_client
+
+
+def export(client, ids, language=None):
+    body = {"device_ids": ids}
+    if language:
+        body["language"] = language
+    return client.post(EXPORT, json=body)
+
+
+def rows_of(answer) -> list[list[str]]:
+    assert answer.status_code == 200, answer.text
+    return list(csv.reader(io.StringIO(answer.content.decode("utf-8-sig"))))
+
+
+@pytest.mark.parametrize("method, path", [("GET", PAGE), ("POST", EXPORT)])
+def test_the_section_is_locked_without_the_permission(method, path):
+    with make_client(permissions=[APPS, INVENTORY]) as locked:
+        answer = locked.request(method, path, json={"device_ids": []})
+        assert answer.status_code == 403
+        assert answer.json()["error"]["code"] == "error.permission_missing"
+        assert CONFIGURATION in answer.json()["error"]["detail"]
+        assert locked.app.state.intune.catalog_queries == []
+
+
+def test_read_permission_alone_opens_it():
+    with make_client(permissions=[APPS, INVENTORY, CONFIGURATION]) as opened:
+        assert opened.get(PAGE).status_code == 200
+
+
+def test_the_page_lists_every_device_with_its_state(client):
+    body = client.get(PAGE).json()
+    ids = [d["id"] for d in body["devices"]]
+    assert sorted(ids) == sorted(client.app.state.intune.devices)
+    assert body["catalog_available"] is True and body["lag_days"] >= 0
+    behind = [d for d in body["devices"] if d["os_version"] == "10.0.26100.6899"]
+    assert len(behind) == 1 and behind[0]["state"] == "behind"
+    assert body["groups"] and body["fetched_at"]
+    assert body["scripts"]["allowed"] is True and body["scripts"]["error"] is False
+
+
+def test_without_the_scripts_permission_the_page_still_answers():
+    with make_client(permissions=[APPS, INVENTORY, CONFIGURATION]) as opened:
+        body = opened.get(PAGE).json()
+        assert body["scripts"] == {"allowed": False, "found": 0, "error": False}
+        assert not any("deviceHealthScripts" in path for _, path in opened.app.state.intune.calls)
+
+
+def test_the_reports_reach_the_rows(client):
+    intune = client.app.state.intune
+    device_id = next(iter(intune.devices))
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    marked(intune, "wu", [state(device_id, "26100.7300", now)])
+    body = client.get(PAGE).json()
+    assert body["scripts"]["found"] >= 1
+    row = next(d for d in body["devices"] if d["id"] == device_id)
+    assert row["report"]["build"] == "26100.7300"
+
+
+def test_a_scripts_read_that_fails_is_reported(client, monkeypatch):
+    def refuse(self):
+        raise GraphError(403, "no", "")
+
+    monkeypatch.setattr(Graph, "health_scripts", refuse)
+    body = client.get(PAGE).json()
+    assert body["scripts"] == {"allowed": True, "found": 0, "error": True}
+
+
+def test_a_catalog_that_cannot_be_read_leaves_every_device_unknown(client, monkeypatch):
+    def refuse(self):
+        raise GraphError(403, "no", "")
+
+    monkeypatch.setattr(Graph, "windows_update_catalog", refuse)
+    answer = client.get(PAGE)
+    assert answer.status_code == 200
+    body = answer.json()
+    assert body["catalog_available"] is False
+    assert body["devices"] and not any(d["state"] == "up_to_date" for d in body["devices"])
+
+
+def test_both_sub_tabs_share_the_cached_catalog(client):
+    assert client.get("/api/windows-build").status_code == 200
+    assert client.get(PAGE).status_code == 200
+    assert len(client.app.state.intune.catalog_queries) == 1
+
+
+def test_the_export_neutralises_formulas_and_quotes(client):
+    intune = client.app.state.intune
+    first = intune.devices[next(iter(intune.devices))]
+    first["deviceName"] = '=HYPERLINK("x")'
+    first["userDisplayName"] = "-a,b"
+    answer = export(client, [first["id"]])
+    assert answer.content.startswith(b"\xef\xbb\xbf")
+    assert "windows-versions.csv" in answer.headers["content-disposition"]
+    assert answer.headers["content-type"].startswith("text/csv")
+    rows = rows_of(answer)
+    assert len(rows) == 2 and len(rows[0]) == len(rows[1]) == COLUMNS
+    assert rows[1][0] == '\'=HYPERLINK("x")' and rows[1][1] == "'-a,b"
+    for line in answer.content.decode("utf-8-sig").splitlines():
+        assert line[:1] not in "=+-@"
+
+
+def test_the_export_keeps_the_order_and_skips_unknown_ids(client):
+    devices = client.app.state.intune.devices
+    ids = list(devices)[:3]
+    rows = rows_of(export(client, [ids[2], "nobody", ids[0]]))
+    assert [r[0] for r in rows[1:]] == [
+        devices[ids[2]]["deviceName"],
+        devices[ids[0]]["deviceName"],
+    ]
+
+
+def test_the_export_headers_follow_the_language_asked(client):
+    english = rows_of(export(client, [], "en"))[0]
+    french = rows_of(export(client, [], "fr"))[0]
+    assert english != french and len(english) == len(french) == COLUMNS
+    # Not a language of the tool: the default one (fr in the demo).
+    assert rows_of(export(client, [], "../x"))[0] == french
+
+
+@pytest.mark.parametrize("ids", ["x", [1], ["a"] * 5001, None])
+def test_a_bad_export_body_is_refused(client, ids):
+    answer = client.post(EXPORT, json={"device_ids": ids})
+    assert answer.status_code == 400
+    assert answer.json()["error"]["code"] == "error.windows_versions_bad_export"
+
+
+def test_csv_cell_only_prefixes_what_a_spreadsheet_would_run():
+    cell = windowsversionsweb.csv_cell
+    risky = ["=1", "+1", "-1", "@a", "\tx", "\rx"]
+    assert [cell(v) for v in risky] == [f"'{v}" for v in risky]
+    assert cell("plain") == "plain" and cell(None) == "" and cell(12) == "12"
