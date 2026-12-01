@@ -564,6 +564,8 @@ The results are read from Intune and kept a few minutes; **Refresh** reads them 
    - **Installed programs**: name and version of the 64-bit and 32-bit programs of the machine, optionally only those whose name contains one of the parts you type;
    - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`;
    - **Windows Update status**: Windows version and build, the last successful cumulative update (KB and date), days since then, whether a restart is pending, the state of the Windows Update service and the result of the last attempt (read-only).
+     - `HotpatchEnrolled`: whether the device takes hotpatch updates (the `AllowRebootlessUpdates` policy is 1); `null` when Windows does not say.
+     - `VbsRunning`: whether virtualization-based security is running; `null` when Windows does not say.
    What you type in a model is embedded as data (base64-encoded JSON), never as code. The script is shown before it is sent and can be changed.
 2. Name, description, the detection script and, if wanted, a remediation script; run as *System* or as the signed-in user, 32-bit or 64-bit, signature check.
 3. Who runs it (groups, all devices, all users) and when: once, every N hours or every N days at a time. Without a target the script is created but runs nowhere.

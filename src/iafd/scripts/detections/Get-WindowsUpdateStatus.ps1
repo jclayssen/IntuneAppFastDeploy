@@ -6,7 +6,7 @@
 
     {"DisplayVersion":"24H2","Build":"26100.4946","LastUpdateKB":"KB5046617","LastUpdateDate":"2026-11-20",
      "DaysSinceLastUpdate":11,"RebootPending":false,"WuauservStartType":"Manual","WuauservStatus":"Running",
-     "LastResult":"Succeeded"}
+     "LastResult":"Succeeded","HotpatchEnrolled":true,"VbsRunning":true}
 
   An update is found by its title, whatever the language: a KB number plus the build of the
   device in parentheses, "(KB5070000) (26100.7462)" (LastUpdateBuild is that 26100.7462), or,
@@ -17,6 +17,14 @@
   if it cannot be read, LastUpdateKB, LastUpdateDate and LastResult are empty and the rest is
   still reported. RebootPending is true when Component Based Servicing, Windows Update or a
   pending file rename asks for a restart.
+
+  HotpatchEnrolled is true when the hotpatch policy (Update/AllowRebootlessUpdates) is 1 on the
+  device. Microsoft documents that setting (Hotpatch updates) but not where Windows stores it:
+  the script reads the DWORD AllowRebootlessUpdates under
+  HKLM\SOFTWARE\Microsoft\PolicyManager\current\device\Update, so it is null when that value is
+  absent, which means "Windows did not say", never "not enrolled". VbsRunning is true when
+  Virtualization-based security is running (Win32_DeviceGuard, VirtualizationBasedSecurityStatus
+  is 2), false when it is not, null when it cannot be read.
 
   Dates are UTC, as the update agent gives them: LastUpdateDate is the UTC date and
   DaysSinceLastUpdate counts whole days from it to now in UTC. Titles that name .NET or
@@ -29,7 +37,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Settings chosen in the tool, as base64-encoded JSON: data, never code (none for this model).
+# Settings chosen in the tool, as base64-encoded JSON: data, never code. This model has none,
+# only the marker the tool finds its deployed copies by.
 $ConfigBase64 = '@@CONFIG@@'
 $Config = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ConfigBase64)) | ConvertFrom-Json
 
@@ -71,7 +80,7 @@ function Test-OsUpdate {
 }
 
 function Get-UpdateStatus {
-    param($Registry, [object[]]$History, $Reboot, $Service, [datetime]$Now)
+    param($Registry, [object[]]$History, $Reboot, $Service, [datetime]$Now, $Hotpatch = $null, $Vbs = $null)
     $version = ''
     $build = ''
     if ($null -ne $Registry) {
@@ -111,6 +120,8 @@ function Get-UpdateStatus {
         WuauservStartType   = $startType
         WuauservStatus      = $status
         LastResult          = $result
+        HotpatchEnrolled    = $Hotpatch
+        VbsRunning          = $Vbs
     }
 }
 
@@ -140,6 +151,46 @@ function Read-UpdateHistory {
         $entries += [pscustomobject]@{ Title = [string]$entry.Title; Date = [datetime]$entry.Date; ResultCode = [int]$entry.ResultCode }
     }
     return $entries
+}
+
+# The reader returns the Win32_DeviceGuard instance. null: Windows did not say.
+function Get-VbsRunning {
+    param([scriptblock]$Reader)
+    try {
+        $guard = & $Reader
+        if ($null -eq $guard) { return $null }
+        return ([int]$guard.VirtualizationBasedSecurityStatus -eq 2)
+    } catch {
+        return $null
+    }
+}
+
+# The reader returns the value of AllowRebootlessUpdates, or null when it is absent.
+function Get-HotpatchEnrolled {
+    param([scriptblock]$Reader)
+    try {
+        $value = & $Reader
+        if ($null -eq $value) { return $null }
+        return ([int]$value -eq 1)
+    } catch {
+        return $null
+    }
+}
+
+function Read-DeviceGuard {
+    return Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard' -ErrorAction Stop
+}
+
+# 64-bit view, as Read-Machine. Where Windows keeps this policy is not documented.
+function Read-HotpatchPolicy {
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $key = $base.OpenSubKey('SOFTWARE\Microsoft\PolicyManager\current\device\Update')
+        if ($null -eq $key) { return $null }
+        try { return $key.GetValue('AllowRebootlessUpdates') } finally { $key.Close() }
+    } finally {
+        $base.Close()
+    }
 }
 
 function Test-RegistryKey {
@@ -185,7 +236,9 @@ try {
     $machine = Read-Machine
     $history = Get-UpdateHistory -Reader { Read-UpdateHistory }
     $service = Get-Service -Name 'wuauserv' -ErrorAction SilentlyContinue
-    $report = Get-UpdateStatus -Registry $machine.Registry -History $history -Reboot $machine.Reboot -Service $service -Now (Get-Date).ToUniversalTime()
+    $hotpatch = Get-HotpatchEnrolled -Reader { Read-HotpatchPolicy }
+    $vbs = Get-VbsRunning -Reader { Read-DeviceGuard }
+    $report = Get-UpdateStatus -Registry $machine.Registry -History $history -Reboot $machine.Reboot -Service $service -Now (Get-Date).ToUniversalTime() -Hotpatch $hotpatch -Vbs $vbs
     Write-Output (Format-Status -Report $report)
 } catch {
     Write-Output (ConvertTo-Json -InputObject ([ordered]@{ Error = $_.Exception.Message }) -Compress)

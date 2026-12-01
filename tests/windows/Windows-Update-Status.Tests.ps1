@@ -206,7 +206,7 @@ Describe 'Windows Update status' {
 
     It 'has exactly the documented keys, in order' {
         $report = Get-UpdateStatus -Registry $script:Registry -History @() -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
-        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'LastUpdateBuild', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult')
+        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'LastUpdateBuild', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult', 'HotpatchEnrolled', 'VbsRunning')
     }
 
     It 'reads the history through a reader, and a COM failure gives an empty history' {
@@ -221,6 +221,53 @@ Describe 'Windows Update status' {
         $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
         $report.LastUpdateKB | Should -Be ''
         $report.Build | Should -Be '26100.4946'
+    }
+
+    It 'reads VBS as running only when the status is 2' {
+        Get-VbsRunning -Reader { [pscustomobject]@{ VirtualizationBasedSecurityStatus = 2 } } | Should -BeTrue
+        Get-VbsRunning -Reader { [pscustomobject]@{ VirtualizationBasedSecurityStatus = 1 } } | Should -BeFalse
+        Get-VbsRunning -Reader { [pscustomobject]@{ VirtualizationBasedSecurityStatus = 0 } } | Should -BeFalse
+    }
+
+    It 'leaves VBS unknown when Windows does not say' {
+        $null -eq (Get-VbsRunning -Reader { throw 'no WMI' }) | Should -BeTrue
+        $null -eq (Get-VbsRunning -Reader { $null }) | Should -BeTrue
+    }
+
+    It 'reads hotpatch enrolment from AllowRebootlessUpdates' {
+        Get-HotpatchEnrolled -Reader { 1 } | Should -BeTrue
+        Get-HotpatchEnrolled -Reader { 0 } | Should -BeFalse
+    }
+
+    It 'leaves hotpatch unknown when the value is absent or unreadable' {
+        $null -eq (Get-HotpatchEnrolled -Reader { $null }) | Should -BeTrue
+        $null -eq (Get-HotpatchEnrolled -Reader { throw 'denied' }) | Should -BeTrue
+    }
+
+    It 'reports hotpatch and VBS after LastResult' {
+        $report = Get-UpdateStatus -Registry $script:Registry -History @() -Reboot $script:NoReboot -Service $script:Service -Now $script:Now -Hotpatch $true -Vbs $false
+        $report.HotpatchEnrolled | Should -BeTrue
+        $report.VbsRunning | Should -BeFalse
+        $keys = @($report.Keys)
+        $keys.IndexOf('HotpatchEnrolled') | Should -Be ($keys.IndexOf('LastResult') + 1)
+        $keys.IndexOf('VbsRunning') | Should -Be ($keys.IndexOf('LastResult') + 2)
+    }
+
+    It 'writes an unknown hotpatch or VBS as null in the JSON' {
+        $report = Get-UpdateStatus -Registry $script:Registry -History @() -Reboot $script:NoReboot -Service $script:Service -Now $script:Now -Hotpatch $null -Vbs $null
+        $json = Format-Status -Report $report
+        $json | Should -Match '"HotpatchEnrolled":null'
+        $json | Should -Match '"VbsRunning":null'
+    }
+
+    It 'does not call the real readers when loaded as a library' {
+        $text = Get-Content -LiteralPath (New-Rendered) -Raw
+        foreach ($reader in 'Read-Machine', 'Read-HotpatchPolicy', 'Read-DeviceGuard') {
+            $text = $text.Replace("function $reader {", "function $reader {`n    throw 'called'")
+        }
+        $path = Join-Path $script:Work 'guarded.ps1'
+        Set-Content -LiteralPath $path -Value $text -Encoding UTF8
+        { . $path -Mode Library } | Should -Not -Throw
     }
 
     It 'writes one line of JSON from the report' {

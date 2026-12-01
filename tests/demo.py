@@ -278,6 +278,8 @@ def seed_scripts(intune: FakeIntune) -> None:
             "WuauservStartType": "Disabled" if wu_status == "Stopped" else "Manual",
             "WuauservStatus": wu_status,
             "LastResult": last,
+            "HotpatchEnrolled": number % 3 == 0,
+            "VbsRunning": None if number % 4 == 3 else number % 2 == 0,
         }
         output = json.dumps(report, separators=(",", ":"))
         states.append({"device": device, "preRemediationDetectionScriptOutput": output})

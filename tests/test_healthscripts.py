@@ -318,13 +318,18 @@ def test_templates_settings_are_checked():
 
 def test_the_windows_update_model_renders():
     script = scripttemplates.render("windows_update")
-    assert embedded(script) == {}
     assert len(re.findall(r"^\s*\$ConfigBase64\s*=", script, re.MULTILINE)) == 1
     assert "@@CONFIG@@" not in script
     assert script.isascii()
     assert len(script.encode("utf-8")) <= healthscripts.MAX_SCRIPT_BYTES
     offered = {template["id"]: template for template in scripttemplates.catalogue()}
     assert offered["windows_update"]["params"] == []
+
+
+def test_the_windows_update_model_embeds_its_marker():
+    script = scripttemplates.render("windows_update", {})
+    assert winget.embedded_config(script) == {"collector": "windows_update", "v": 1}
+    assert scripttemplates.WINDOWS_UPDATE_COLLECTOR == "windows_update"
 
 
 def test_every_template_targets_windows_powershell_5_1():

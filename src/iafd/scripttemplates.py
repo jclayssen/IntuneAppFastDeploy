@@ -25,6 +25,7 @@ COMMON = Path(__file__).parent / "scripts" / "winget" / "Winget-Common.ps1"
 MAX_ITEMS = 20
 MAX_ITEM = 260
 OUTPUT_LIMIT = 2000
+WINDOWS_UPDATE_COLLECTOR = "windows_update"
 
 TEMPLATES: dict[str, dict] = {
     "uptime": {"file": "Get-Uptime.ps1", "params": []},
@@ -63,8 +64,10 @@ def settings(template_id: str, raw: dict | None) -> dict:
         }
     if template_id == "folder_size":
         return {"paths": _list(raw.get("paths"), "error.template_paths", True)}
-    if template_id in ("uptime", "windows_update"):
+    if template_id == "uptime":
         return {}
+    if template_id == "windows_update":
+        return {"collector": WINDOWS_UPDATE_COLLECTOR, "v": 1}
     if template_id == winget.COLLECTOR:
         scope = raw.get("scope")
         if not isinstance(scope, str) or scope not in winget.SCOPES:
