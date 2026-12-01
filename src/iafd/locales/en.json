@@ -794,7 +794,7 @@
   "winbuild.no_policy": "The policy does not exist yet. It is created without any assignment: no device is concerned until you assign it.",
   "winbuild.deleted": "The policy was deleted in Intune. It can be created again.",
   "winbuild.create": "Create the policy",
-  "winbuild.create_confirm": "Create the compliance policy \"IntuneAppFastDeploy - Windows 11 minimum build\" with the proposed build ranges? It is not assigned to anything; devices are marked non-compliant after the grace period set below.",
+  "winbuild.create_confirm": "Create the compliance policy \"IntuneAppFastDeploy - Windows 11 minimum build\" with the proposed build ranges? It is not assigned to anything; devices are marked non-compliant after a grace period of {days} day(s) (from the settings).",
   "winbuild.created": "The policy is created. Assign it to a pilot group before anything else.",
   "winbuild.marked": "Managed by this tool",
   "winbuild.not_marked": "Marker missing",
@@ -857,9 +857,9 @@
   "winbuild.mode_automatic": "Automatic: the tool applies it",
   "winbuild.mode_hint": "Automatic mode applies once a day, when an administrator signs in. It only raises existing ranges: it never lowers one and never adds a first range.",
   "winbuild.lag_days": "Delay (days)",
-  "winbuild.lag_hint": "Wait this long after a release before it becomes the minimum.",
+  "winbuild.lag_hint": "From 0 to 60 days. Wait this long after a release before it becomes the minimum.",
   "winbuild.grace_days": "Grace period (days)",
-  "winbuild.grace_hint": "Days before a non-compliant device is marked so. Used when the policy is created.",
+  "winbuild.grace_hint": "From 0 to 30 days before a non-compliant device is marked so. Used when the policy is created: changing it later does not alter an existing policy.",
   "winbuild.versions": "Allowed versions",
   "winbuild.versions_defaulted": "No choice was saved yet: the versions ticked are the default (released in the last 90 days and running on the fleet).",
   "winbuild.settings_save": "Save the settings",
@@ -874,5 +874,10 @@
   "winbuild.action_apply": "Applied",
   "winbuild.action_create": "Policy created",
   "winbuild.action_assign": "Assigned",
-  "winbuild.action_settings": "Settings"
+  "winbuild.action_settings": "Settings",
+  "winbuild.preview_line": "{version}: {from} → {to}",
+  "winbuild.pair": "{label}: {value}",
+  "winbuild.manual": "manual",
+  "winbuild.error_lag": "The delay must be a whole number of days, from 0 to 60.",
+  "winbuild.error_grace": "The grace period must be a whole number of days, from 0 to 30."
 }

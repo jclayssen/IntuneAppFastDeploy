@@ -4,6 +4,9 @@
 
 import { api, busy, button, confirmInline, errorBox, field, h, input, notes, select, stageEditor, t, table, when } from "./app.js";
 
+// The same bounds as the server (store.WINDOWS_BUILD_*_DAYS); the server stays the authority.
+const LAG_RANGE = [0, 60];
+const GRACE_RANGE = [0, 30];
 const SETTLED = ["group", "allDevices", "allUsers", "exclusion"];
 const ACTIONS = {
   apply: "winbuild.action_apply",
@@ -30,15 +33,29 @@ function versionBoxes(data) {
   return boxes;
 }
 
+function wholeDays(text, [min, max]) {
+  const value = String(text).trim();
+  return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
+}
+
 export function settingsPanel(data, reload) {
   const { settings } = data;
   const mode = select([["manual", t("winbuild.mode_manual")], ["automatic", t("winbuild.mode_automatic")]], settings.mode);
-  const lag = input(String(settings.lag_days), { inputmode: "numeric", class: "sc-small" });
-  const grace = input(String(settings.grace_days), { inputmode: "numeric", class: "sc-small" });
+  const days = (value, [min, max]) => input(String(value), { type: "number", min, max, step: 1, inputmode: "numeric", class: "sc-small" });
+  const lag = days(settings.lag_days, LAG_RANGE);
+  const grace = days(settings.grace_days, GRACE_RANGE);
   const boxes = versionBoxes(data);
   const message = h("div", { role: "alert" });
   const save = button(t("winbuild.settings_save"), async (event) => {
     message.replaceChildren();
+    const refusal = [[lag, LAG_RANGE, "winbuild.error_lag"], [grace, GRACE_RANGE, "winbuild.error_grace"]].find(([control, range]) => !wholeDays(control.value, range));
+    if (refusal) {
+      refusal[0].setAttribute("aria-invalid", "true");
+      message.replaceChildren(h("div", { class: "notice error", role: "alert" }, t(refusal[2])));
+      refusal[0].focus();
+      return;
+    }
+    for (const control of [lag, grace]) control.removeAttribute("aria-invalid");
     const body = {
       mode: mode.value,
       lag_days: Number(lag.value.trim()),
@@ -104,11 +121,11 @@ function assignEditor(assignments, reload) {
   return [editor.node, kept.length ? h("p", { class: "hint" }, t("winbuild.kept_targets", { count: kept.length })) : null, message, h("div", { class: "row end" }, save)];
 }
 
-function createBlock(policy, reload) {
+function createBlock(policy, graceDays, reload) {
   const message = h("div", { role: "alert" });
   const host = h("div");
   const ask = () =>
-    confirmInline(host, h("p", {}, t("winbuild.create_confirm")), t("winbuild.create"), async (control) => {
+    confirmInline(host, h("p", {}, t("winbuild.create_confirm", { days: graceDays })), t("winbuild.create"), async (control) => {
       message.replaceChildren();
       try {
         await busy(control, () => api("POST", "/api/windows-build/policy", {}));
@@ -129,7 +146,7 @@ export function policyPanel(data, reload) {
   const { policy } = data;
   const absent = !policy.exists;
   const body = [];
-  if (absent) body.push(...createBlock(policy, reload));
+  if (absent) body.push(...createBlock(policy, data.settings.grace_days, reload));
   else {
     body.push(
       h("p", {}, h("strong", {}, policy.name), " ", h("span", { class: `badge ${policy.marked ? "ok" : "failed"}` }, t(policy.marked ? "winbuild.marked" : "winbuild.not_marked"))),
@@ -155,9 +172,22 @@ export function policyPanel(data, reload) {
 
 const joined = (ranges) => (ranges || []).map((range) => shortVersion(range.lowestVersion)).join(", ") || "—";
 
+const SETTING_LABELS = {
+  mode: "winbuild.mode",
+  lag_days: "winbuild.lag_days",
+  grace_days: "winbuild.grace_days",
+  versions: "winbuild.versions",
+};
+const MODE_NAMES = { manual: "winbuild.manual", automatic: "winbuild.automatic" };
+
+function settingLine(key, value) {
+  const shown = key === "mode" ? t(MODE_NAMES[value] || MODE_NAMES.manual) : Array.isArray(value) ? value.join(", ") : value;
+  return t("winbuild.pair", { label: SETTING_LABELS[key] ? t(SETTING_LABELS[key]) : key, value: shown });
+}
+
 function detailsOf(entry) {
   if (entry.action === "assign") return (entry.targets || []).map((target) => targetName(target)).join(", ") || t("winbuild.not_assigned");
-  if (entry.action === "settings") return Object.entries(entry.settings || {}).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : value}`).join(" · ");
+  if (entry.action === "settings") return Object.entries(entry.settings || {}).map(([key, value]) => settingLine(key, value)).join(" · ");
   const kbs = Object.entries(entry.releases || {}).map(([version, kb]) => `${version} ${kb}`).join(", ");
   return `${joined(entry.ranges_before)} → ${joined(entry.ranges_after)}${kbs ? ` (${kbs})` : ""}`;
 }

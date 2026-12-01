@@ -125,7 +125,7 @@ function nameList(devices) {
 
 function previewContent(preview, lead) {
   const lines = preview.changes.map((item) =>
-    h("li", {}, `${item.version}: ${shortVersion(item.current)} → ${shortVersion(item.proposed)} `, changeBadge(item.change)),
+    h("li", {}, `${t("winbuild.preview_line", { version: item.version, from: shortVersion(item.current), to: shortVersion(item.proposed) })} `, changeBadge(item.change)),
   );
   return h(
     "div",
@@ -201,7 +201,8 @@ export async function showWindowsBuild(flash = null, refresh = false) {
     return;
   }
   if (mine !== currentScreen()) return;
-  const reload = (message, fresh = false) => showWindowsBuild(message, fresh);
+  // An answer that comes back after the person went elsewhere does not pull them back.
+  const reload = (message, fresh = false) => (mine === currentScreen() ? showWindowsBuild(message, fresh) : null);
   body.replaceChildren(
     h("div", { class: "row" }, button(t("inventory.refresh"), (event) => busy(event.target, () => showWindowsBuild(null, true)), "ghost")),
     h("p", { class: "hint" }, t("winbuild.note", { time: when(data.fetched_at) })),

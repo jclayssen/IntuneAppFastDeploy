@@ -794,7 +794,7 @@
   "winbuild.no_policy": "La stratégie n'existe pas encore. Elle est créée sans affectation : aucun appareil n'est concerné tant que vous ne l'affectez pas.",
   "winbuild.deleted": "La stratégie a été supprimée dans Intune. Elle peut être recréée.",
   "winbuild.create": "Créer la stratégie",
-  "winbuild.create_confirm": "Créer la stratégie de conformité « IntuneAppFastDeploy - Windows 11 minimum build » avec les plages de builds proposées ? Elle n'est affectée à rien ; les appareils sont marqués non conformes après le délai de grâce réglé plus bas.",
+  "winbuild.create_confirm": "Créer la stratégie de conformité « IntuneAppFastDeploy - Windows 11 minimum build » avec les plages de builds proposées ? Elle n'est affectée à rien ; les appareils sont marqués non conformes après un délai de grâce de {days} jour(s) (d'après les réglages).",
   "winbuild.created": "La stratégie est créée. Affectez-la d'abord à un groupe pilote.",
   "winbuild.marked": "Gérée par cet outil",
   "winbuild.not_marked": "Marqueur absent",
@@ -857,9 +857,9 @@
   "winbuild.mode_automatic": "Automatique : l'outil l'applique",
   "winbuild.mode_hint": "Le mode automatique s'applique une fois par jour, à la connexion d'un administrateur. Il ne fait que relever des plages existantes : il n'en baisse jamais et n'en crée pas de première.",
   "winbuild.lag_days": "Délai (jours)",
-  "winbuild.lag_hint": "Attendre ce temps après une publication avant qu'elle devienne le minimum.",
+  "winbuild.lag_hint": "De 0 à 60 jours. Attendre ce temps après une publication avant qu'elle devienne le minimum.",
   "winbuild.grace_days": "Délai de grâce (jours)",
-  "winbuild.grace_hint": "Jours avant qu'un appareil non conforme soit marqué comme tel. Utilisé à la création de la stratégie.",
+  "winbuild.grace_hint": "De 0 à 30 jours avant qu'un poste non conforme soit marqué comme tel. Utilisé à la création de la stratégie : le modifier ensuite ne change pas une stratégie existante.",
   "winbuild.versions": "Versions autorisées",
   "winbuild.versions_defaulted": "Aucun choix n'est encore enregistré : les versions cochées sont celles par défaut (publiées dans les 90 derniers jours et présentes sur le parc).",
   "winbuild.settings_save": "Enregistrer les réglages",
@@ -874,5 +874,10 @@
   "winbuild.action_apply": "Appliqué",
   "winbuild.action_create": "Stratégie créée",
   "winbuild.action_assign": "Affectation",
-  "winbuild.action_settings": "Réglages"
+  "winbuild.action_settings": "Réglages",
+  "winbuild.preview_line": "{version} : {from} → {to}",
+  "winbuild.pair": "{label} : {value}",
+  "winbuild.manual": "manuel",
+  "winbuild.error_lag": "Le délai doit être un nombre entier de jours, de 0 à 60.",
+  "winbuild.error_grace": "Le délai de grâce doit être un nombre entier de jours, de 0 à 30."
 }
