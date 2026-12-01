@@ -36,7 +36,7 @@ class Release:
     released: datetime
 
 
-def _parse_date(value: object) -> datetime | None:
+def parse_date(value: object) -> datetime | None:
     """ISO date with up to 7 fractional digits and an optional Z."""
     if not isinstance(value, str):
         return None
@@ -60,7 +60,7 @@ def _release_of(rev: object) -> Release | None:
         return None
     version = rev.get("versionName")
     build = rev.get("osBuild")
-    released = _parse_date(rev.get("releaseDateTime"))
+    released = parse_date(rev.get("releaseDateTime"))
     if not isinstance(version, str) or not version or not isinstance(build, dict):
         return None
     number, revision = _int(build.get("buildNumber")), _int(build.get("updateBuildRevision"))
