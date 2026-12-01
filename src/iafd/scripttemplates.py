@@ -1,4 +1,4 @@
-"""Ready-made detection scripts: uptime, installed programs, space used by folders.
+"""Ready-made detection scripts: uptime, installed programs, space used by folders, Windows Update.
 
 Each template is a PowerShell 5.1 script in ``scripts/detections``. What a person
 types (names, folders) is embedded as base64-encoded JSON, never as code, and each
@@ -30,6 +30,7 @@ TEMPLATES: dict[str, dict] = {
     "uptime": {"file": "Get-Uptime.ps1", "params": []},
     "installed_apps": {"file": "Get-InstalledApps.ps1", "params": ["names"]},
     "folder_size": {"file": "Get-FolderSize.ps1", "params": ["paths"]},
+    "windows_update": {"file": "Get-WindowsUpdateStatus.ps1", "params": []},
     "winget_updates": {"file": "Get-WingetUpdates.ps1", "params": ["scope"], "hidden": True},
 }
 
@@ -62,7 +63,7 @@ def settings(template_id: str, raw: dict | None) -> dict:
         }
     if template_id == "folder_size":
         return {"paths": _list(raw.get("paths"), "error.template_paths", True)}
-    if template_id == "uptime":
+    if template_id in ("uptime", "windows_update"):
         return {}
     if template_id == winget.COLLECTOR:
         scope = raw.get("scope")

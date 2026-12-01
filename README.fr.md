@@ -563,7 +563,8 @@ Les résultats sont lus dans Intune et gardés quelques minutes ; **Rafraîchir*
 1. Partez d'un modèle, ou d'un script vide (collez-le, ou importez un fichier `.ps1`). Les modèles écrivent du JSON compact, tournent sous Windows PowerShell 5.1 et sortent toujours avec 0 (ils rapportent, ils ne trouvent pas de problème) :
    - **Uptime des postes** : jours depuis le dernier vrai démarrage, la date de ce démarrage, et si le démarrage rapide est actif (avec lui, un arrêt ne remet pas le compteur à zéro) ;
    - **Programmes installés** : nom et version des programmes 64 et 32 bits de la machine, éventuellement seulement ceux dont le nom contient une des parties saisies ;
-   - **Espace utilisé par des dossiers** : la taille de chaque dossier listé (variables d'environnement acceptées, comme `%SystemRoot%\Temp`), ou `absent`.
+   - **Espace utilisé par des dossiers** : la taille de chaque dossier listé (variables d'environnement acceptées, comme `%SystemRoot%\Temp`), ou `absent` ;
+   - **État de Windows Update** : version et build de Windows, dernière mise à jour cumulative réussie (KB et date), jours écoulés depuis, redémarrage en attente, état du service Windows Update et résultat de la dernière tentative (lecture seule).
    Ce que vous saisissez dans un modèle est intégré comme donnée (JSON encodé en base64), jamais comme du code. Le script est affiché avant l'envoi et reste modifiable.
 2. Nom, description, le script de détection et, si besoin, un script de remédiation ; exécution en *Système* ou en tant qu'utilisateur connecté, 32 ou 64 bits, vérification de signature.
 3. Qui l'exécute (groupes, tous les appareils, tous les utilisateurs) et quand : une fois, toutes les N heures ou tous les N jours à une heure donnée. Sans cible, le script est créé mais ne tourne nulle part.

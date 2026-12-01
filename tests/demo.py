@@ -254,6 +254,38 @@ def seed_scripts(intune: FakeIntune) -> None:
         states=states,
     )
 
+    builds = [
+        ("24H2", "26100.4946", "KB5046617", "2026-11-20", 11, False, "Running", "Succeeded"),
+        ("24H2", "26100.4946", "KB5046617", "2026-11-21", 10, True, "Running", "Succeeded"),
+        ("23H2", "22631.4460", "KB5044285", "2026-10-09", 53, False, "Running", "Failed"),
+        ("24H2", "26100.4770", "KB5043080", "2026-09-17", 75, False, "Stopped", "Succeeded"),
+        ("24H2", "26100.4946", "KB5046617", "2026-11-19", 12, False, "Running", "Succeeded"),
+        ("22H2", "19045.5131", "", "", None, True, "Stopped", ""),
+        ("24H2", "26100.4946", "KB5046617", "2026-11-22", 9, False, "Running", "Succeeded"),
+        ("24H2", "26100.4946", "KB5046617", "2026-11-20", 11, False, "Running", "Succeeded"),
+    ]
+    states = []
+    for number, device in enumerate(devices):
+        version, build, kb, day, since, reboot, wu_status, last = builds[number % len(builds)]
+        report = {
+            "DisplayVersion": version,
+            "Build": build,
+            "LastUpdateKB": kb,
+            "LastUpdateDate": day,
+            "DaysSinceLastUpdate": since,
+            "RebootPending": reboot,
+            "WuauservStartType": "Disabled" if wu_status == "Stopped" else "Manual",
+            "WuauservStatus": wu_status,
+            "LastResult": last,
+        }
+        output = json.dumps(report, separators=(",", ":"))
+        states.append({"device": device, "preRemediationDetectionScriptOutput": output})
+    intune.add_health_script(
+        "Etat de Windows Update",
+        scripttemplates.render("windows_update"),
+        states=states,
+    )
+
     bios = (
         "Fabricant : Contoso, version du BIOS 1.24.0 du 12/09/2026, démarrage sécurisé activé, "
         "TPM 2.0 prêt, BitLocker actif sur C: (XTS-AES 128), mise à jour du microprogramme "

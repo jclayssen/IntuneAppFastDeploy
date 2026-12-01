@@ -53,12 +53,14 @@ const TEMPLATE_TITLES = {
   uptime: "template.uptime",
   installed_apps: "template.installed_apps",
   folder_size: "template.folder_size",
+  windows_update: "template.windows_update",
 };
 const TEMPLATE_HINTS = {
   blank: "template.blank_hint",
   uptime: "template.uptime_hint",
   installed_apps: "template.installed_apps_hint",
   folder_size: "template.folder_size_hint",
+  windows_update: "template.windows_update_hint",
 };
 
 function stateBadge(map, value) {
