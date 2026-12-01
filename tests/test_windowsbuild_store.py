@@ -101,3 +101,75 @@ def test_history_and_settings_do_not_clobber_each_other(tmp_path):
     store.add_history({"n": 2})
     assert store.settings()["lag_days"] == 2
     assert [e["n"] for e in store.history()] == [2, 1]
+
+
+def _write_raw(tmp_path, payload):
+    (tmp_path / "windowsbuild.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_stored_wrong_types_fall_back_to_defaults(tmp_path):
+    _write_raw(
+        tmp_path,
+        {
+            "settings": {
+                "lag_days": "abc",
+                "mode": 5,
+                "versions": "24H2",
+                "grace_days": 3,
+                "policy_id": "nope",
+                "foo": 1,
+            }
+        },
+    )
+    assert WindowsBuildStore(tmp_path).settings() == {**DEFAULTS, "grace_days": 3}
+
+
+def test_stored_settings_not_a_dict(tmp_path):
+    _write_raw(tmp_path, {"settings": [1], "history": "x"})
+    store = WindowsBuildStore(tmp_path)
+    assert store.settings() == DEFAULTS
+    assert store.history() == []
+
+
+def test_stored_history_entries_must_be_dicts(tmp_path):
+    _write_raw(tmp_path, {"history": [{"n": 1}, "x", 3, None, {"n": 2}]})
+    assert WindowsBuildStore(tmp_path).history() == [{"n": 1}, {"n": 2}]
+
+
+def test_float_days_rejected(tmp_path):
+    with pytest.raises(StoreError, match="error.windows_build_bad_setting"):
+        WindowsBuildStore(tmp_path).update_settings({"lag_days": 7.0})
+
+
+def test_empty_versions_kept_distinct_from_none(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    assert store.update_settings({"versions": []})["versions"] == []
+    assert store.settings()["versions"] == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"versions": ["24H2\n"]},
+        {"versions": ["٢٤H2"]},
+        {"policy_id": GUID + "\n"},
+    ],
+)
+def test_trailing_newline_and_non_ascii_refused(tmp_path, changes):
+    with pytest.raises(StoreError, match="error.windows_build_bad_setting"):
+        WindowsBuildStore(tmp_path).update_settings(changes)
+
+
+def test_rejected_first_update_writes_no_file(tmp_path):
+    with pytest.raises(StoreError):
+        WindowsBuildStore(tmp_path).update_settings({"mode": "x"})
+    assert not (tmp_path / "windowsbuild.json").exists()
+
+
+def test_threaded_add_history_keeps_all(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = WindowsBuildStore(tmp_path)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: store.add_history({"n": n}), range(8)))
+    assert sorted(e["n"] for e in store.history()) == list(range(8))

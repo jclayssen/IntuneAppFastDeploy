@@ -351,7 +351,7 @@ WINDOWS_BUILD_LAG_DAYS = (0, 60)
 WINDOWS_BUILD_GRACE_DAYS = (0, 30)
 WINDOWS_BUILD_MAX_VERSIONS = 10
 WINDOWS_BUILD_HISTORY_LIMIT = 200
-_BUILD_VERSION = re.compile(r"^\d{2}H\d$")
+_BUILD_VERSION = re.compile(r"\d{2}H\d", re.ASCII)
 _BAD_SETTING = "error.windows_build_bad_setting"
 
 
@@ -370,7 +370,7 @@ def _clean_versions(value: object) -> list[str] | None:
         raise StoreError(_BAD_SETTING)
     versions: list[str] = []
     for item in value:
-        if not isinstance(item, str) or not _BUILD_VERSION.match(item):
+        if not isinstance(item, str) or not _BUILD_VERSION.fullmatch(item):
             raise StoreError(_BAD_SETTING)
         if item not in versions:
             versions.append(item)
@@ -382,7 +382,7 @@ def _clean_versions(value: object) -> list[str] | None:
 def _clean_policy_id(value: object) -> str:
     if value == "":
         return ""
-    if not isinstance(value, str) or not _GUID.match(value):
+    if not isinstance(value, str) or not _GUID.fullmatch(value):
         raise StoreError(_BAD_SETTING)
     return value.lower()
 
@@ -409,6 +409,14 @@ _BUILD_DEFAULTS = {
 }
 
 
+def _stored_setting(key: str, value: object) -> object:
+    """A stored value, or the default when a hand-edited file holds something invalid."""
+    try:
+        return _BUILD_CLEANERS[key](value)
+    except StoreError:
+        return _BUILD_DEFAULTS[key]
+
+
 class WindowsBuildStore:
     """Settings and history of the Windows build policy, in ``config/windowsbuild.json``.
 
@@ -431,9 +439,17 @@ class WindowsBuildStore:
         if not isinstance(data, dict):
             raise StoreError("error.config_unreadable")
         stored = data.get("settings")
-        data["settings"] = {**_BUILD_DEFAULTS, **(stored if isinstance(stored, dict) else {})}
+        stored = stored if isinstance(stored, dict) else {}
+        data["settings"] = {
+            key: _stored_setting(key, stored.get(key, default))
+            for key, default in _BUILD_DEFAULTS.items()
+        }
         history = data.get("history")
-        data["history"] = history if isinstance(history, list) else []
+        data["history"] = (
+            [entry for entry in history if isinstance(entry, dict)]
+            if isinstance(history, list)
+            else []
+        )
         return data
 
     def _write(self, data: dict) -> None:
