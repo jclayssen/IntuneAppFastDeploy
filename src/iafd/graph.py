@@ -18,6 +18,7 @@ import httpx
 
 from . import appmodel
 from .intunewin import Package
+from .inventory import safe_id
 
 BLOCK_SIZE = 6 * 1024 * 1024
 SAS_RENEW_SECONDS = 7 * 60
@@ -240,6 +241,35 @@ class Graph:
             f"/deviceManagement/deviceHealthScripts/{script_id}/assign",
             json={"deviceHealthScriptAssignments": assignments},
         )
+
+    # ----------------------------------------------------------------- Windows builds
+
+    def windows_update_catalog(self) -> list[dict]:
+        """Quality updates of the catalog; productRevisions come inline, so the list is plain."""
+        return self.get_all("/deviceManagement/windowsUpdateCatalogItems")
+
+    def compliance_policies(self) -> list[dict]:
+        return self.get_all("/deviceManagement/deviceCompliancePolicies")
+
+    def compliance_policy(self, policy_id: str) -> dict:
+        path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}"
+        return self.request("GET", path)
+
+    def create_compliance_policy(self, body: dict) -> dict:
+        return self.request("POST", "/deviceManagement/deviceCompliancePolicies", json=body)
+
+    def patch_compliance_policy(self, policy_id: str, body: dict) -> None:
+        path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}"
+        self.request("PATCH", path, json=body)
+
+    def compliance_policy_assignments(self, policy_id: str) -> list[dict]:
+        path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}/assignments"
+        return self.get_all(path)
+
+    def assign_compliance_policy(self, policy_id: str, assignments: list[dict]) -> None:
+        """Replace all the assignments of a compliance policy."""
+        path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}/assign"
+        self.request("POST", path, json={"assignments": assignments})
 
     # ----------------------------------------------------------------- Entra groups of devices
 

@@ -10,6 +10,7 @@ import base64
 import itertools
 import json
 import re
+import uuid
 
 import httpx
 
@@ -63,6 +64,17 @@ class FakeIntune:
         self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
         # Devices deviceStatuses leaves out: they have not checked in since the assignment.
         self.unlisted_devices: set[str] = set()
+        # Update catalog the demo and the tests fill; nothing is seeded.
+        self.windows_update_catalog: list[dict] = []
+        self.catalog_page_size = 100
+        self.catalog_queries: list[dict] = []  # query string of each catalog request
+        # Compliance policies: nothing is seeded.
+        self.compliance_policies: dict[str, dict] = {}
+        self.compliance_assignments: dict[str, list[dict]] = {}
+        self.compliance_requests: list[tuple[str, str, dict]] = []  # method, path, body
+        self.refuse_compliance_create = False  # POST of a policy answers 403
+        self.refuse_compliance_patch = False  # PATCH of a policy answers 403
+        self.refuse_compliance_assign = False  # assign of a policy answers 403
         self._ids = itertools.count(1)
 
     def add_app(self, **fields) -> dict:
@@ -573,10 +585,87 @@ class FakeIntune:
             return httpx.Response(204)
         return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
 
+    def _catalog(self, request: httpx.Request) -> httpx.Response:
+        """The update catalog, paged with @odata.nextLink like Graph does."""
+        assert request.method == "GET"
+        self.catalog_queries.append(dict(request.url.params))
+        start = int(request.url.params.get("skip", 0))
+        end = start + self.catalog_page_size
+        answer: dict = {"value": self.windows_update_catalog[start:end]}
+        if end < len(self.windows_update_catalog):
+            answer["@odata.nextLink"] = (
+                f"{BASE}/deviceManagement/windowsUpdateCatalogItems?skip={end}"
+            )
+        return httpx.Response(200, json=answer)
+
+    @staticmethod
+    def _check_compliance_assignment(item: dict) -> None:
+        assert item["@odata.type"] == "#microsoft.graph.deviceCompliancePolicyAssignment", item
+        target = item["target"]
+        assert target["@odata.type"] in (
+            "#microsoft.graph.groupAssignmentTarget",
+            "#microsoft.graph.exclusionGroupAssignmentTarget",
+            "#microsoft.graph.allDevicesAssignmentTarget",
+            "#microsoft.graph.allLicensedUsersAssignmentTarget",
+        ), target
+        if "Group" in target["@odata.type"]:
+            assert re.fullmatch(r"[0-9a-fA-F-]{36}", target["groupId"]), target
+
+    def _compliance(self, request: httpx.Request, path: str) -> httpx.Response:
+        method = request.method
+        body = json.loads(request.content) if request.content else {}
+        self.compliance_requests.append((method, request.url.path.removeprefix("/beta"), body))
+        denied = httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
+        if path == "":
+            if method == "GET":
+                return httpx.Response(200, json={"value": list(self.compliance_policies.values())})
+            assert method == "POST"
+            if self.refuse_compliance_create:
+                return denied
+            for forbidden in ("id", "createdDateTime"):
+                assert forbidden not in body, forbidden
+            for required in ("@odata.type", "displayName", "scheduledActionsForRule"):
+                assert body.get(required), required
+            policy_id = str(uuid.uuid4())
+            policy = {**body, "id": policy_id, "createdDateTime": "2026-12-01T00:00:00Z"}
+            self.compliance_policies[policy_id] = policy
+            self.compliance_assignments[policy_id] = []
+            return httpx.Response(201, json=policy)
+        match = re.fullmatch(r"/([^/]+)(/.*)?", path)
+        policy_id, rest = match.group(1), match.group(2) or ""
+        policy = self.compliance_policies.get(policy_id)
+        if policy is None:
+            return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
+        if rest == "" and method == "GET":
+            return httpx.Response(200, json=policy)
+        if rest == "" and method == "PATCH":
+            if self.refuse_compliance_patch:
+                return denied
+            assert body and "id" not in body
+            policy.update(body)
+            return httpx.Response(200, json=policy)
+        if rest == "/assignments" and method == "GET":
+            return httpx.Response(200, json={"value": self.compliance_assignments[policy_id]})
+        if rest == "/assign" and method == "POST":
+            if self.refuse_compliance_assign:
+                return denied
+            items = body["assignments"]
+            for item in items:
+                self._check_compliance_assignment(item)
+            self.compliance_assignments[policy_id] = [
+                {**item, "id": f"{policy_id}_{number}"} for number, item in enumerate(items)
+            ]
+            return httpx.Response(200, json={"value": self.compliance_assignments[policy_id]})
+        return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
+
     def _inventory(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/beta/deviceManagement")
         if path.startswith("/deviceHealthScripts"):
             return self._health(request, path.removeprefix("/deviceHealthScripts"))
+        if path == "/windowsUpdateCatalogItems":
+            return self._catalog(request)
+        if path.startswith("/deviceCompliancePolicies"):
+            return self._compliance(request, path.removeprefix("/deviceCompliancePolicies"))
         assert request.method == "GET", "the inventory is read-only"
         public = lambda row: {k: v for k, v in row.items() if not k.startswith("_")}  # noqa: E731
         if path == "/detectedApps":
