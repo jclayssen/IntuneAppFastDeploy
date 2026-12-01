@@ -1,5 +1,7 @@
 """The workflow of the Windows build policy, shared by the routes and the daily check."""
 
+import threading
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -286,3 +288,135 @@ def test_the_automatic_apply_leaves_hand_made_duplicates_alone(tenant):
     store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
     assert flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False) is None
     assert writes(intune) == []
+
+
+# ----------------------------------------------------------------------------- fix round 1
+
+
+def ranges_of(intune: FakeIntune, policy_id: str) -> list[dict]:
+    return intune.compliance_policies[policy_id]["validOperatingSystemBuildRanges"]
+
+
+def test_an_order_only_difference_writes_nothing(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899, 26200: 6899})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2", "25H2"]})
+    flow.apply(graph, store, "admin@example.test", False, NOW, True)
+    ranges_of(intune, policy_id).reverse()  # Intune may answer them in another order
+    assert flow.apply(graph, store, "admin@example.test", False, NOW, True) is None
+    assert len(writes(intune)) == 1
+
+
+def test_a_confirmed_apply_must_be_the_one_previewed(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899, 26200: 6899})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2", "25H2"]})
+    shown = flow.preview(flow.state(graph, store, NOW))["digest"]
+    store.update_settings({"versions": ["24H2"]})
+    with pytest.raises(FormError, match="error.windows_build_changed"):
+        flow.apply(graph, store, "admin@example.test", False, NOW, True, expected=shown)
+    assert writes(intune) == []
+    again = flow.preview(flow.state(graph, store, NOW))["digest"]
+    assert again != shown
+    assert flow.apply(graph, store, "admin@example.test", False, NOW, True, expected=again)
+    assert lows(intune, policy_id) == {26100: 7171}
+
+
+def test_the_digest_ignores_the_order_of_the_ranges(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899, 26200: 6899})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2", "25H2"]})
+    shown = flow.preview(flow.state(graph, store, NOW))["digest"]
+    ranges_of(intune, policy_id).reverse()
+    assert flow.preview(flow.state(graph, store, NOW))["digest"] == shown
+
+
+def test_a_stored_policy_that_lost_its_marker_is_kept_but_never_written(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899}, marked=False)
+    policy_with(intune, {26100: 6899})  # a marked one elsewhere is not adopted instead
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+    assert flow.find_policy(graph, store)["id"] == policy_id
+    st = flow.state(graph, store, NOW)
+    assert st["deleted"] is False
+    for write in (
+        lambda: flow.preview(st),
+        lambda: flow.apply(graph, store, "admin@example.test", False, NOW, True),
+        lambda: flow.create(graph, store, "admin@example.test", NOW),
+        lambda: flow.assign(graph, store, "admin@example.test", NOW, []),
+    ):
+        with pytest.raises(FormError, match="error.windows_build_not_marked"):
+            write()
+    assert flow.apply(graph, store, "admin@example.test", True, NOW, False) is None
+    assert writes(intune) == []
+    assert store.settings()["policy_id"] == policy_id
+    assert store.history() == []
+
+
+def test_the_automatic_apply_merges_two_ranges_of_one_build(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    first = ranges_of(intune, policy_id)[0]
+    ranges_of(intune, policy_id).append({**first, "lowestVersion": "10.0.26100.7000"})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+    entry = flow.apply(graph, store, "admin@example.test", True, NOW, False)
+    assert [r["lowestVersion"] for r in ranges_of(intune, policy_id)] == ["10.0.26100.7171"]
+    assert len(entry["ranges_before"]) == 2 and len(entry["ranges_after"]) == 1
+
+
+def test_the_automatic_apply_logs_each_version_it_leaves(tenant, caplog):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 7462})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2", "25H2", "22H2"]})
+    with caplog.at_level("INFO", logger="iafd.windowsbuild"):
+        flow.apply(graph, store, "admin@example.test", True, NOW, False)
+    said = caplog.text
+    assert "24H2 left as it is (proposal lower)" in said
+    assert "25H2 left as it is (no range yet)" in said
+    assert "22H2 left as it is (no release old enough)" in said
+
+
+def test_two_applies_at_once_write_once(tenant, monkeypatch):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899, 26200: 6899})
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2", "25H2"]})
+    shown = flow.preview(flow.state(graph, store, NOW))["digest"]
+    second_graph = Graph(
+        lambda: "test-token", BASE, transport=intune.transport(), sleep=lambda _: None
+    )
+    patching, release = threading.Event(), threading.Event()
+    patch = graph.patch_compliance_policy
+
+    def slow_patch(policy, ranges):
+        patching.set()
+        assert release.wait(5)
+        patch(policy, ranges)
+
+    monkeypatch.setattr(graph, "patch_compliance_policy", slow_patch)
+    results: dict[str, object] = {}
+
+    def run(name, client):
+        try:
+            results[name] = flow.apply(client, store, name, False, NOW, True, expected=shown)
+        except FormError as exc:
+            results[name] = str(exc)
+
+    first = threading.Thread(target=run, args=("first", graph))
+    first.start()
+    assert patching.wait(5)
+    reads = len(intune.catalog_queries)
+    second = threading.Thread(target=run, args=("second", second_graph))
+    second.start()
+    # The second reads the catalog while the first holds the lock, then waits for it.
+    deadline = time.monotonic() + 5
+    while len(intune.catalog_queries) == reads and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(intune.catalog_queries) == reads + 1
+    assert second.is_alive() and flow.WRITE_LOCK.locked()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert isinstance(results["first"], dict)
+    assert results["second"] == "error.windows_build_changed"
+    assert len(writes(intune)) == 1
+    assert [entry["by"] for entry in store.history()] == ["first"]

@@ -319,6 +319,8 @@
   "error.windows_build_no_policy": "The Windows build policy does not exist in Intune: create it first.",
   "error.windows_build_policy_exists": "The Windows build policy already exists in Intune: it is not created twice.",
   "error.windows_build_unknown_version": "This Windows 11 version is not among the allowed versions.",
+  "error.windows_build_changed": "The policy or the proposal changed since the preview: look at the new preview before applying.",
+  "error.windows_build_not_marked": "The Windows build policy no longer carries the marker [iafd:windows-build] in its description, so the tool does not change it. Put the marker back in the Intune portal, or delete the policy and create it again from here.",
   "nav.skip": "Skip to the content",
   "nav.apps": "Intune applications",
   "nav.inventory": "Device inventory",

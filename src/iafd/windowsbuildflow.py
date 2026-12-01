@@ -5,12 +5,16 @@ Graph calls go through ``graph``; settings and history through ``WindowsBuildSto
 Thresholds only ever come from Microsoft's catalog (``windowsbuild.propose``).
 
 A manual apply writes exactly one range per allowed version (it may lower one; the preview
-says so). An automatic apply only raises the ranges the policy already has: it never
-lowers one, never adds a first one and never removes one.
+says so) and only what its preview showed (a digest of the ranges before and after). An
+automatic apply only raises the ranges the policy already has: it never lowers one, never
+adds a first one and never removes a build from the policy. The tool writes only to a
+policy that carries its marker.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 from datetime import datetime, timedelta
@@ -26,14 +30,19 @@ ASSIGNMENT = "#microsoft.graph.deviceCompliancePolicyAssignment"
 NO_RANGE = "error.windows_build_no_range"
 NO_POLICY = "error.windows_build_no_policy"
 POLICY_EXISTS = "error.windows_build_policy_exists"
+NOT_MARKED = "error.windows_build_not_marked"
+CHANGED = "error.windows_build_changed"
 BAD_SETTING = "error.windows_build_bad_setting"
 # A version is offered by default when the catalog has a release of it this recent.
 RECENT_DAYS = 90
 # Builds of the Windows 11 versions released so far, for a version the catalog no longer
 # lists: its range is then kept, and its devices still counted.
 KNOWN_BUILDS = {"21H2": 22000, "22H2": 22621, "23H2": 22631, "24H2": 26100, "25H2": 26200}
-# One write at a time, whoever asks (two clicks, or a click and the daily check).
+# One write at a time, whoever asks (two clicks, or a click and the daily check). Held
+# while the policy is read and written, not while the catalog and inventory are read.
 WRITE_LOCK = threading.Lock()
+# Why the automatic apply leaves a version as it is.
+SKIPPED = {"first": "no range yet", "lower": "proposal lower", "missing": "no release old enough"}
 
 
 def _iso(moment: datetime) -> str:
@@ -46,19 +55,21 @@ def _iso(moment: datetime) -> str:
 def _stored(graph: Graph, policy_id: str) -> dict | None:
     """The policy whose id the settings keep, or None when Intune no longer has it."""
     try:
-        policy = graph.compliance_policy(policy_id)
+        return graph.compliance_policy(policy_id)
     except GraphError as exc:
         if exc.status == 404:
             return None
         raise
-    return policy if policy.get("@odata.type") == windowsbuild.POLICY_TYPE else None
 
 
 def find_policy(graph: Graph, store: WindowsBuildStore) -> dict | None:
     """The tool's policy: by the id kept in the settings, else by the marker of its
     description (an instance with an empty ``config`` folder adopts it and keeps its id).
-    None when there is neither. A Graph error other than 404 is raised, never taken for
-    a deleted policy."""
+
+    None when there is neither. The policy of the stored id is returned even when it lost
+    its marker (``windowsbuild.is_ours`` is then false): it exists, so no second policy is
+    created, and writes to it are refused. A Graph error other than 404 is raised, never
+    taken for a deleted policy."""
     policy_id = store.settings()["policy_id"]
     if policy_id:
         policy = _stored(graph, policy_id)
@@ -296,8 +307,22 @@ def _manual(st: dict, before: list[dict], allow_lower: bool) -> tuple[list[dict]
     return list(after.values()), releases
 
 
+def _log_skipped(st: dict) -> None:
+    """Say why the automatic apply leaves an allowed version as it is."""
+    for version in st["versions"]:
+        current = st["current"].get(st["builds"][version])
+        change = windowsbuild.compare(current, st["proposed"][version])
+        if change in SKIPPED:
+            log.info("automatic apply: Windows 11 %s left as it is (%s)", version, SKIPPED[change])
+
+
 def _automatic(st: dict, before: list[dict]) -> tuple[list[dict], dict]:
-    """The ranges the policy has, each raised when an allowed version proposes higher."""
+    """The ranges the policy has, each raised when an allowed version proposes higher.
+
+    A range of another build, or one at or above the proposal, stays as it is. Two ranges
+    of one build both raised to the same release become one range (same coverage).
+    """
+    _log_skipped(st)
     offers = {
         release.build: (version, release)
         for version, release in st["proposed"].items()
@@ -312,7 +337,7 @@ def _automatic(st: dict, before: list[dict]) -> tuple[list[dict], dict]:
             entry = windowsbuild.range_of(offer[1])
             releases[offer[0]] = offer[1].kb
             if entry in after:
-                continue  # two ranges of the build raised to the same one
+                continue  # merged with the range of the build raised just before
         after.append(entry)  # any other range stays as it is, duplicates included
     return after, releases
 
@@ -327,14 +352,40 @@ def plan(st: dict, automatic: bool, allow_lower: bool) -> dict:
     return {"before": before, "after": after, "releases": releases}
 
 
+def _normal(ranges: list[dict]) -> list[tuple[str, str, str]]:
+    """Ranges compared whatever their order (a policy's ranges are not ranked)."""
+    return sorted((r["lowestVersion"], r["highestVersion"], r["description"]) for r in ranges)
+
+
+def digest(st: dict, planned: dict) -> str:
+    """What a confirmation must match: the policy, its ranges before and after."""
+    policy_id = st["policy"]["id"] if st["policy"] else ""
+    text = json.dumps([policy_id, _normal(planned["before"]), _normal(planned["after"])])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _writable(policy: dict | None, automatic: bool) -> bool:
+    """Whether the tool may write to the policy: it exists and carries the marker. A
+    manual write is refused otherwise; an automatic one writes nothing (logged)."""
+    if policy is not None and windowsbuild.is_ours(policy):
+        return True
+    why = NO_POLICY if policy is None else NOT_MARKED
+    if not automatic:
+        raise FormError(why)
+    log.log(logging.INFO if policy is None else logging.WARNING, "automatic apply: %s", why)
+    return False
+
+
 def _covers(entry: dict, builds: set[int]) -> bool:
     found = _parsed(entry)
     return found is not None and found[0] in builds
 
 
 def preview(st: dict) -> dict:
-    """What a manual apply would do: the change per version, the ranges it removes and
-    the Windows 11 devices it leaves without any range (they become non-compliant)."""
+    """What a manual apply would do: the change per version, the ranges it removes, the
+    Windows 11 devices it leaves without any range (they become non-compliant), and the
+    digest the confirmation sends back. Refused as the apply would be."""
+    _writable(st["policy"], automatic=False)
     planned = plan(st, automatic=False, allow_lower=True)
     covered = {found[0] for found in map(_parsed, planned["after"]) if found}
     left = [
@@ -350,6 +401,7 @@ def preview(st: dict) -> dict:
         "left_without_range": left,
         "ranges": len(planned["after"]),
         "versions_defaulted": st["versions_defaulted"],
+        "digest": digest(st, planned),
     }
 
 
@@ -366,6 +418,16 @@ def _entry(now: datetime, user: str, automatic: bool, action: str, policy_id: st
     }
 
 
+def _sources(
+    graph: Graph, catalog: list[dict] | None, devices: list[dict] | None
+) -> tuple[list[dict], list[dict]]:
+    """The catalog and the inventory, read (outside the write lock) unless given."""
+    return (
+        graph.windows_update_catalog() if catalog is None else catalog,
+        graph.managed_devices() if devices is None else devices,
+    )
+
+
 def apply(
     graph: Graph,
     store: WindowsBuildStore,
@@ -376,36 +438,39 @@ def apply(
     *,
     catalog: list[dict] | None = None,
     devices: list[dict] | None = None,
+    expected: str | None = None,
 ) -> dict | None:
     """Write the proposal in the policy (one PATCH of its ranges) and record it.
 
     Returns the history entry, or None when nothing changes. An automatic apply never
-    lowers a range, never adds one and does nothing without a policy; a manual one is
-    refused without a policy, and so is one that would leave the policy without a range.
+    lowers a range, never adds one, and writes nothing without the marked policy; a manual
+    one is refused then, and when it would leave the policy without a range. With
+    ``expected`` (the digest of a preview), a manual apply is refused when the plan is no
+    longer the one previewed (``error.windows_build_changed``).
     """
+    catalog, devices = _sources(graph, catalog, devices)
     with WRITE_LOCK:
         st = state(graph, store, now, catalog=catalog, devices=devices)
-        policy = st["policy"]
-        if policy is None:
-            if automatic:
-                log.info("no Windows build policy: nothing raised")
-                return None
-            raise FormError(NO_POLICY)
+        if not _writable(st["policy"], automatic):
+            return None
         planned = plan(st, automatic, allow_lower and not automatic)
+        if expected is not None and digest(st, planned) != expected:
+            raise FormError(CHANGED)
         if not planned["after"] and not automatic:
             raise FormError(NO_RANGE)
-        if planned["after"] == planned["before"]:
+        if _normal(planned["after"]) == _normal(planned["before"]):
             return None
-        graph.patch_compliance_policy(policy["id"], planned["after"])
+        policy_id = st["policy"]["id"]
+        graph.patch_compliance_policy(policy_id, planned["after"])
         entry = {
-            **_entry(now, user, automatic, "apply", policy["id"]),
+            **_entry(now, user, automatic, "apply", policy_id),
             "ranges_before": _plain(planned["before"]),
             "ranges_after": _plain(planned["after"]),
             "releases": planned["releases"],
         }
         store.add_history(entry)
-        log.info("Windows build ranges of policy %s changed by %s", policy["id"], user)
-        return entry
+    log.info("Windows build ranges of policy %s changed by %s", policy_id, user)
+    return entry
 
 
 def create(
@@ -419,12 +484,14 @@ def create(
 ) -> dict:
     """Create the policy with the proposed ranges and no assignment; keep its id.
 
-    Refused while the tool's policy exists (by id or by marker), or without any range.
+    Refused while the tool's policy exists (by id, even unmarked, or by marker), or
+    without any range.
     """
+    catalog, devices = _sources(graph, catalog, devices)
     with WRITE_LOCK:
         st = state(graph, store, now, catalog=catalog, devices=devices)
         if st["policy"] is not None:
-            raise FormError(POLICY_EXISTS)
+            raise FormError(POLICY_EXISTS if windowsbuild.is_ours(st["policy"]) else NOT_MARKED)
         planned = plan(st, automatic=False, allow_lower=True)
         if not planned["after"]:
             raise FormError(NO_RANGE)
@@ -439,8 +506,8 @@ def create(
             "releases": planned["releases"],
         }
         store.add_history(entry)
-        log.info("Windows build policy %s created by %s", policy_id, user)
-        return entry
+    log.info("Windows build policy %s created by %s", policy_id, user)
+    return entry
 
 
 def assignments_body(targets: list) -> list[dict]:
@@ -454,20 +521,19 @@ def _target_of(assignment: dict) -> dict:
 
 
 def assign(graph: Graph, store: WindowsBuildStore, user: str, now: datetime, targets) -> dict:
-    """Replace the assignments of the policy, and record it."""
+    """Replace the assignments of the marked policy, and record it."""
     assignments = assignments_body(targets)
     with WRITE_LOCK:
         policy = find_policy(graph, store)
-        if policy is None:
-            raise FormError(NO_POLICY)
+        _writable(policy, automatic=False)
         graph.assign_compliance_policy(policy["id"], assignments)
         entry = {
             **_entry(now, user, False, "assign", policy["id"]),
             "targets": [_target_of(assignment) for assignment in assignments],
         }
         store.add_history(entry)
-        log.info("Windows build policy %s assigned by %s", policy["id"], user)
-        return entry
+    log.info("Windows build policy %s assigned by %s", policy["id"], user)
+    return entry
 
 
 def change_settings(store: WindowsBuildStore, user: str, now: datetime, changes: dict) -> dict:

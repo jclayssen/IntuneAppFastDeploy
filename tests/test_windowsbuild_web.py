@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iafd import windowsbuild
+from iafd.store import WindowsBuildStore
 
 from .demo import build
 from .windowsbuild_data import policy_with, seed
@@ -48,6 +49,19 @@ def error_of(answer) -> str:
     return answer.json()["error"]["code"]
 
 
+def preview_of(client) -> dict:
+    answer = client.post("/api/windows-build/apply", json={})
+    assert answer.status_code == 200, answer.text
+    return answer.json()["preview"]
+
+
+def confirm(client, digest: str | None = None):
+    """The confirmation of the preview just shown (or of the digest given)."""
+    if digest is None:
+        digest = preview_of(client)["digest"]
+    return client.post("/api/windows-build/apply", json={"confirm": True, "digest": digest})
+
+
 ROUTES = [
     ("GET", "/api/windows-build", None),
     ("PUT", "/api/windows-build/settings", {"mode": "manual"}),
@@ -74,6 +88,7 @@ def test_the_page_shows_each_version_against_the_fleet(client):
     assert body["policy"] == {
         "id": "",
         "exists": False,
+        "marked": False,
         "deleted": False,
         "name": "",
         "assignments": [],
@@ -161,7 +176,7 @@ def test_the_preview_lists_devices_left_without_a_range(client):
 def test_an_apply_without_any_range_is_refused(client):
     policy_with(intune_of(client), {26100: 6899})
     client.put("/api/windows-build/settings", json={"versions": ["21H2"]})
-    answer = client.post("/api/windows-build/apply", json={"confirm": True})
+    answer = confirm(client)
     assert answer.status_code == 400
     assert error_of(answer) == "error.windows_build_no_range"
     assert writes(client) == []
@@ -178,7 +193,7 @@ def test_creating_without_any_range_is_refused(client):
 
 def test_apply_patches_only_the_ranges_and_writes_history(client):
     policy_id = policy_with(intune_of(client), {26100: 6899, 26200: 6899})
-    answer = client.post("/api/windows-build/apply", json={"confirm": True})
+    answer = confirm(client)
     assert answer.status_code == 200, answer.text
     sent = writes(client)
     assert [(method, path) for method, path, _ in sent] == [("PATCH", f"{COMPLIANCE}/{policy_id}")]
@@ -306,7 +321,7 @@ def test_unreadable_assignments_leave_the_rest_of_the_page(client):
 def test_an_apply_that_changes_nothing_writes_nothing(client):
     client.post("/api/windows-build/policy", json={})
     before = len(writes(client))
-    answer = client.post("/api/windows-build/apply", json={"confirm": True})
+    answer = confirm(client)
     assert answer.status_code == 200, answer.text
     assert answer.json() == {"entry": None}
     assert len(writes(client)) == before
@@ -316,7 +331,80 @@ def test_an_apply_that_changes_nothing_writes_nothing(client):
 def test_a_refused_patch_writes_no_history(client):
     policy_with(intune_of(client), {26100: 6899})
     intune_of(client).refuse_compliance_patch = True
-    answer = client.post("/api/windows-build/apply", json={"confirm": True})
+    answer = confirm(client)
     assert answer.status_code == 502
     assert error_of(answer) == "error.graph_forbidden"
     assert page(client)["history"] == []
+
+
+def test_a_confirm_applies_only_what_was_previewed(client):
+    policy_with(intune_of(client), {26100: 6899, 26200: 6899})
+    shown = preview_of(client)
+    # Another tab narrows the versions: the confirmed apply would drop the 25H2 range.
+    client.put("/api/windows-build/settings", json={"versions": ["24H2"]})
+    for digest in (shown["digest"], "", "0" * 64):
+        answer = confirm(client, digest)
+        assert answer.status_code == 400
+        assert error_of(answer) == "error.windows_build_changed"
+    no_digest = client.post("/api/windows-build/apply", json={"confirm": True})
+    assert error_of(no_digest) == "error.windows_build_changed"
+    assert writes(client) == []
+    assert confirm(client).status_code == 200  # a new preview, then its confirmation
+    assert len(writes(client)) == 1
+
+
+def test_the_caches_are_cleared_after_a_create_and_a_confirmed_apply(client):
+    data = client.app.state.demo_auth.session(None).data
+    page(client)
+    assert {"windows_build:catalog", "windows_build:devices"} <= set(data)
+    client.post("/api/windows-build/policy", json={})
+    assert not {"windows_build:catalog", "windows_build:devices"} & set(data)
+    page(client)
+    assert confirm(client).status_code == 200
+    assert not {"windows_build:catalog", "windows_build:devices"} & set(data)
+
+
+def test_a_refused_create_stores_nothing(client):
+    intune_of(client).refuse_compliance_create = True
+    answer = client.post("/api/windows-build/policy", json={})
+    assert answer.status_code == 502
+    assert error_of(answer) == "error.graph_forbidden"
+    shown = page(client)
+    assert shown["settings"]["policy_id"] == "" and shown["history"] == []
+
+
+def test_a_refused_assign_records_nothing(client):
+    client.post("/api/windows-build/policy", json={})
+    intune_of(client).refuse_compliance_assign = True
+    answer = client.put(
+        "/api/windows-build/policy/assignments", json={"targets": [{"type": "allDevices"}]}
+    )
+    assert answer.status_code == 502
+    assert error_of(answer) == "error.graph_forbidden"
+    assert [entry["action"] for entry in page(client)["history"]] == ["create"]
+
+
+def test_a_policy_that_lost_its_marker_is_shown_and_never_written(client):
+    intune = intune_of(client)
+    policy_id = policy_with(intune, {26100: 6899}, marked=False)
+    WindowsBuildStore(client.app.state.settings.config_dir).update_settings(
+        {"policy_id": policy_id}
+    )
+    shown = page(client)["policy"]
+    assert (shown["id"], shown["exists"], shown["marked"], shown["deleted"]) == (
+        policy_id,
+        True,
+        False,
+        False,
+    )
+    targets = {"targets": [{"type": "allDevices"}]}
+    for answer in (
+        client.post("/api/windows-build/apply", json={}),
+        confirm(client, "0" * 64),
+        client.post("/api/windows-build/policy", json={}),
+        client.put("/api/windows-build/policy/assignments", json=targets),
+    ):
+        assert answer.status_code == 400
+        assert error_of(answer) == "error.windows_build_not_marked"
+    assert writes(client) == []
+    assert len(intune.compliance_policies) == 1

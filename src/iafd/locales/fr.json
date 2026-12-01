@@ -319,6 +319,8 @@
   "error.windows_build_no_policy": "La stratégie de version de Windows n'existe pas dans Intune : créez-la d'abord.",
   "error.windows_build_policy_exists": "La stratégie de version de Windows existe déjà dans Intune : elle n'est pas créée une seconde fois.",
   "error.windows_build_unknown_version": "Cette version de Windows 11 ne fait pas partie des versions autorisées.",
+  "error.windows_build_changed": "La stratégie ou la proposition a changé depuis l'aperçu : consultez le nouvel aperçu avant d'appliquer.",
+  "error.windows_build_not_marked": "La stratégie de version de Windows ne porte plus le repère [iafd:windows-build] dans sa description : l'outil ne la modifie donc pas. Remettez le repère dans le portail Intune, ou supprimez la stratégie et recréez-la d'ici.",
   "nav.skip": "Aller au contenu",
   "nav.apps": "Applications Intune",
   "nav.inventory": "Inventaire des postes",

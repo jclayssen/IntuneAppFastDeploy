@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from fastapi import Body, FastAPI, HTTPException, Request
 
-from . import healthscripts, sessioncache
+from . import healthscripts, sessioncache, windowsbuild
 from . import windowsbuildflow as flow
 from .auth import Session
 from .config import missing_permissions
@@ -78,6 +78,7 @@ def _page(session: Session, graph: Graph, st: dict, store: WindowsBuildStore) ->
         "policy": {
             "id": policy["id"] if policy else st["settings"]["policy_id"],
             "exists": policy is not None,
+            "marked": policy is not None and windowsbuild.is_ours(policy),
             "deleted": st["deleted"],
             "name": str(policy.get("displayName") or "") if policy else "",
             "assignments": _assignments(session, graph, policy["id"]) if policy else [],
@@ -177,24 +178,22 @@ def register(
 
     @app.post("/api/windows-build/apply")
     def windows_build_apply(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Without ``confirm``: the preview. With ``"confirm": true``: the apply."""
+        """Without ``confirm``: the preview. With ``"confirm": true`` and the ``digest`` of
+        that preview: the apply, refused when it would no longer write what was shown."""
         session = session_of(request)
         if not (isinstance(body, dict) and body.get("confirm") is True):
-            return with_state(session, False, lambda _graph, st: _preview(st))
+            return with_state(session, False, lambda _graph, st: {"preview": flow.preview(st)})
+        expected = str(body.get("digest") or "")
 
         def work(graph: Graph) -> dict:
             sources = cached_sources(session, graph)
             now = datetime.now(UTC)
-            entry = flow.apply(graph, store, session.login, False, now, True, **sources)
+            entry = flow.apply(
+                graph, store, session.login, False, now, True, expected=expected, **sources
+            )
             return {"entry": entry}
 
         try:
             return with_graph(make_graph, session, work)
         finally:
             _forget(session)
-
-
-def _preview(st: dict) -> dict:
-    if st["policy"] is None:
-        raise HTTPException(400, {"code": flow.NO_POLICY, "detail": ""})
-    return {"preview": flow.preview(st)}
