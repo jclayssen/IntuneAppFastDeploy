@@ -9,10 +9,14 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from typing import TYPE_CHECKING
 
-from . import scriptoutput
+from . import inventory, scriptoutput
 from .appmodel import FormError
 from .removal import encode_script
+
+if TYPE_CHECKING:
+    from .graph import Graph
 
 MAX_NAME = 200
 MAX_DESCRIPTION = 1500
@@ -37,6 +41,22 @@ SCHEDULES = {
 
 
 # --------------------------------------------------------------------------- reading
+
+
+def full_script(graph: Graph, script: dict) -> tuple[str, dict] | None:
+    """A listed script with its (valid) id and its content, or None when its id is invalid.
+
+    The list may leave the script content out, or give it as null or empty: the script is
+    then read on its own, otherwise every collector would be missed (and set up again).
+    Raises GraphError when that read fails.
+    """
+    try:
+        script_id = inventory.safe_id(script.get("id", ""))
+    except ValueError:
+        return None
+    if not script.get("detectionScriptContent"):
+        script = graph.health_script(script_id)
+    return script_id, script
 
 
 def decode(content: str | None) -> str:

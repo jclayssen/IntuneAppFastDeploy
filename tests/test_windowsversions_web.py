@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from iafd import scripttemplates, windowsversionsweb
-from iafd.graph import Graph
+from iafd.graph import Graph, GraphError
 
 from .fake_intune import BASE, FakeIntune
 
@@ -88,3 +88,52 @@ def test_the_inventory_asks_for_the_contact_fields(intune, graph):
     assert devices[0]["userDisplayName"] == "ana.martin"
     assert devices[0]["emailAddress"] == "ana.martin@contoso.com"
     assert devices[0]["skuFamily"] == "Enterprise"
+
+
+def test_two_reports_with_the_same_time_keep_the_first_found(intune, graph):
+    stamp = "2026-11-28T07:30:00Z"
+    marked(intune, "first", [state("dev-1", "26100.1111", stamp)])
+    marked(intune, "second", [state("dev-1", "26100.2222", stamp)])
+    found = windowsversionsweb.status_reports(graph, NOW)
+    assert found["dev-1"]["build"] == "26100.1111"
+
+
+def test_a_failing_script_list_propagates(intune, graph):
+    def broken():
+        raise GraphError(500, "boom", "")
+
+    graph.health_scripts = broken
+    with pytest.raises(GraphError):
+        windowsversionsweb.status_reports(graph, NOW)
+
+
+def test_failing_states_of_one_script_propagate(intune, graph):
+    marked(intune, "ok", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
+    bad = marked(intune, "bad", [])
+    original = graph.health_script_states
+
+    def states(script_id):
+        if script_id == bad["id"]:
+            raise GraphError(500, "boom", "")
+        return original(script_id)
+
+    graph.health_script_states = states
+    with pytest.raises(GraphError):
+        windowsversionsweb.status_reports(graph, NOW)
+
+
+def test_a_script_with_an_invalid_id_is_skipped_without_a_request(intune, graph):
+    marked(intune, "wu", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
+    odd = {"id": "../x", "detectionScriptContent": None}
+    original = graph.health_scripts
+    graph.health_scripts = lambda: [odd, *original()]
+    intune.calls.clear()
+    found = windowsversionsweb.status_reports(graph, NOW)
+    assert list(found) == ["dev-1"]
+    assert not any("x" == path.rsplit("/", 1)[-1] for _, path in intune.calls)
+
+
+def test_a_script_listed_with_null_content_is_read_on_its_own(intune, graph):
+    marked(intune, "wu", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
+    intune.list_null_content = True
+    assert list(windowsversionsweb.status_reports(graph, NOW)) == ["dev-1"]

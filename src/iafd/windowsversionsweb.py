@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from . import healthscripts, inventory, windowsversions
+from . import healthscripts, windowsversions
 from .graph import Graph
 from .scripttemplates import WINDOWS_UPDATE_COLLECTOR
 from .winget import embedded_config
@@ -20,18 +20,12 @@ def is_status_script(script: dict) -> bool:
 
 
 def _status_script_ids(graph: Graph) -> list[str]:
-    """Ids of the status scripts. The list may leave the content out (or give it empty):
-    the script is then read on its own. Scripts with an invalid id are skipped."""
+    """Ids of the status scripts (the list may leave the content out: see ``full_script``)."""
     ids = []
-    for script in graph.health_scripts():
-        try:
-            script_id = inventory.safe_id(script.get("id", ""))
-        except ValueError:
-            continue
-        if not script.get("detectionScriptContent"):
-            script = graph.health_script(script_id)
-        if is_status_script(script):
-            ids.append(script_id)
+    for listed in graph.health_scripts():
+        full = healthscripts.full_script(graph, listed)
+        if full and is_status_script(full[1]):
+            ids.append(full[0])
     return ids
 
 
