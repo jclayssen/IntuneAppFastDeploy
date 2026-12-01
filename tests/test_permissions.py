@@ -14,6 +14,7 @@ BASE = "DeviceManagementApps.ReadWrite.All"
 INVENTORY = "DeviceManagementManagedDevices.Read.All"
 SCRIPTS = "DeviceManagementScripts.Read.All"
 SCRIPTS_WRITE = "DeviceManagementScripts.ReadWrite.All"
+CONFIGURATION = "DeviceManagementConfiguration.ReadWrite.All"
 
 
 def test_nothing_optional_is_asked_for_by_name():
@@ -44,6 +45,17 @@ def test_each_section_names_the_permissions_it_needs():
         "scripts_write": {"available": False, "missing": [SCRIPTS, SCRIPTS_WRITE]},
         # Pending updates read the scripts' results and the device inventory.
         "updates": {"available": False, "missing": [SCRIPTS, INVENTORY]},
+        # The Windows build section reads the inventory and writes configuration policies.
+        "windows_build": {"available": False, "missing": [INVENTORY, CONFIGURATION]},
+    }
+
+
+def test_the_windows_build_section_needs_the_inventory_and_configuration_access():
+    assert config.features([BASE, INVENTORY])["windows_build"]["missing"] == [CONFIGURATION]
+    assert config.features([BASE, CONFIGURATION])["windows_build"]["missing"] == [INVENTORY]
+    assert config.features([BASE, INVENTORY, CONFIGURATION])["windows_build"] == {
+        "available": True,
+        "missing": [],
     }
 
 
