@@ -78,6 +78,7 @@ Done on a real tenant:
 - Removals.
 - The Scripts tab.
 - Deleting applications (end of November 2026): Intune deletes an app that has assignments; it refuses to delete an app linked by supersedence or dependency, on either side, and deletes it once those links are removed. The tool removes them first (deletion from the page, cleanup of the oldest version); `tests/fake_intune.py` refuses the same way.
+- Updating by supersedence (December 2026): Intune puts `supersededAppCount` (the apps it replaces) on the newer app and `supersedingAppCount` (the apps that replace it) on the older one. The **Superseded** badge of the application list reads `supersedingAppCount`; `tests/fake_intune.py` computes both counts from the relationships the same way.
 
 Suggested order for the next trials, each on something unimportant:
 
