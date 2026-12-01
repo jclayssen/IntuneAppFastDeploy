@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 $ConfigBase64 = '@@CONFIG@@'
 $Config = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ConfigBase64)) | ConvertFrom-Json
 
-$HistoryCount = 200
+$HistoryCount = 1000
 $ResultNames = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
 $Invariant = [System.Globalization.CultureInfo]::InvariantCulture
 
