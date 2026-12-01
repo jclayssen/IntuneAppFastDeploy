@@ -77,10 +77,40 @@ Describe 'Windows Update status' {
         $report.LastResult | Should -Be 'Failed'
     }
 
-    It 'recognises a cumulative update whose title is not in English' {
-        $history = @((New-Entry -Title '2026-11 Mise a jour cumulative pour Windows 11 Version 24H2 pour systemes x64 (KB5046617)' -Date ([datetime]'2026-11-20T03:00:00')))
+    It 'finds an update by its KB and the build of the device, whatever the language' {
+        $cases = @(
+            @(('2026-11 Mise a jour de la pr' + [char]0xE9 + 'version (KB5132057) (26300.10075)'), '26300', 'KB5132057', '26300.10075'),
+            @('2026-12 Security Update (KB5070000) (26100.7462)', '26100', 'KB5070000', '26100.7462'),
+            @('2026-12 Preview Update (KB5070001) (26100.7463)', '26100', 'KB5070001', '26100.7463')
+        )
+        foreach ($case in $cases) {
+            $registry = @{ DisplayVersion = '24H2'; CurrentBuild = $case[1]; UBR = 1 }
+            $history = @((New-Entry -Title $case[0] -Date ([datetime]'2026-11-20T03:00:00')))
+            $report = Get-UpdateStatus -Registry $registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+            $report.LastUpdateKB | Should -Be $case[2]
+            $report.LastUpdateBuild | Should -Be $case[3]
+        }
+    }
+
+    It 'does not take an update of another build, nor a Defender intelligence update' {
+        $history = @(
+            (New-Entry -Title '2026-12 Security Update (KB5070000) (22631.7462)' -Date ([datetime]'2026-11-20T03:00:00')),
+            (New-Entry -Title 'Mise a jour de la selection disjointe pour Microsoft Defender Antivirus - 2267602 Ko (version 1.463.556.0) - Canal actuel (large)' -Date ([datetime]'2026-11-30T03:00:00')),
+            (New-Entry -Title 'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.463.556.0)' -Date ([datetime]'2026-11-30T03:00:00'))
+        )
         $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
-        $report.LastUpdateKB | Should -Be 'KB5046617'
+        $report.LastUpdateKB | Should -Be ''
+        $report.LastUpdateBuild | Should -Be ''
+    }
+
+    It 'still finds an older cumulative update title that has no build' {
+        $history = @(
+            (New-Entry -Title '2025-06 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5060000)' -Date ([datetime]'2026-11-20T03:00:00')),
+            (New-Entry -Title '2026-11 Mise a jour cumulative pour Windows 11 Version 24H2 pour systemes x64 (KB5046617)' -Date ([datetime]'2026-11-10T03:00:00'))
+        )
+        $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+        $report.LastUpdateKB | Should -Be 'KB5060000'
+        $report.LastUpdateBuild | Should -Be ''
     }
 
     It 'says when no cumulative update is in the history' {
@@ -149,7 +179,7 @@ Describe 'Windows Update status' {
 
     It 'has exactly the documented keys, in order' {
         $report = Get-UpdateStatus -Registry $script:Registry -History @() -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
-        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult')
+        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'LastUpdateBuild', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult')
     }
 
     It 'reads the history through a reader, and a COM failure gives an empty history' {

@@ -272,6 +272,7 @@ def seed_scripts(intune: FakeIntune) -> None:
             "Build": build,
             "LastUpdateKB": kb,
             "LastUpdateDate": day,
+            "LastUpdateBuild": build if kb else "",
             "DaysSinceLastUpdate": since,
             "RebootPending": reboot,
             "WuauservStartType": "Disabled" if wu_status == "Stopped" else "Manual",

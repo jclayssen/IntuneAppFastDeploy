@@ -8,7 +8,9 @@
      "DaysSinceLastUpdate":11,"RebootPending":false,"WuauservStartType":"Manual","WuauservStatus":"Running",
      "LastResult":"Succeeded"}
 
-  Titles are matched on "cumulati" or "kumulati" (English, French, Spanish, German...).
+  An update is found by its title, whatever the language: a KB number plus the build of the
+  device in parentheses, "(KB5070000) (26100.7462)" (LastUpdateBuild is that 26100.7462), or,
+  for older titles, "cumulative"/"kumulativ" plus a KB number (LastUpdateBuild is then empty).
   Build is CurrentBuild.UBR. LastUpdateKB is the newest cumulative update of the Windows Update
   history that succeeded; LastResult is the outcome of the newest cumulative update attempt
   (Succeeded, Failed, ...). The history is read, never changed, through the update agent (COM):
@@ -44,6 +46,24 @@ function Test-RebootPending {
     return ($names.Count -gt 0)
 }
 
+# The build the title names for this device, "26100.7462" in "... (KB5070000) (26100.7462)".
+function Get-TitleBuild {
+    param([string]$Title, [string]$CurrentBuild)
+    if (-not $CurrentBuild) { return '' }
+    $found = [regex]::Match($Title, '\(' + [regex]::Escape($CurrentBuild) + '\.(\d+)\)')
+    if (-not $found.Success) { return '' }
+    return "$CurrentBuild.$($found.Groups[1].Value)"
+}
+
+# An update of the operating system of this device: a KB number and this device's build in
+# parentheses, whatever the language of the title (Defender "2267602 Ko" has no KB number).
+# Older titles ("Cumulative Update ... (KB5060000)") have no build: the word is the fallback.
+function Test-OsUpdate {
+    param([string]$Title, [string]$CurrentBuild)
+    if ($Title -match 'KB\d{6,7}' -and (Get-TitleBuild -Title $Title -CurrentBuild $CurrentBuild)) { return $true }
+    return ($Title -match 'KB\d+' -and $Title -match 'cumulati|kumulati')
+}
+
 function Get-UpdateStatus {
     param($Registry, [object[]]$History, $Reboot, $Service, [datetime]$Now)
     $version = ''
@@ -53,15 +73,16 @@ function Get-UpdateStatus {
         $build = [string]$Registry.CurrentBuild
         if ($null -ne $Registry.UBR) { $build = "$build.$($Registry.UBR)" }
     }
-    $cumulative = @($History | Where-Object { $_.Title -match 'cumulati|kumulati' -and $_.Title -match 'KB\d+' } |
+    $cumulative = @($History | Where-Object { Test-OsUpdate -Title $_.Title -CurrentBuild ([string]$Registry.CurrentBuild) } |
             Sort-Object -Property Date -Descending)
     $lastGood = $cumulative | Where-Object { $_.ResultCode -eq 2 } | Select-Object -First 1
     $kb = ''
+    $updateBuild = ''
     $date = ''
     $days = $null
     if ($null -ne $lastGood) {
-        $null = $lastGood.Title -match '(KB\d+)'
-        $kb = $Matches[1]
+        $kb = ([regex]::Match($lastGood.Title, 'KB\d+')).Value
+        $updateBuild = Get-TitleBuild -Title $lastGood.Title -CurrentBuild ([string]$Registry.CurrentBuild)
         $date = $lastGood.Date.ToString('yyyy-MM-dd', $Invariant)
         $days = [int][math]::Floor(($Now - $lastGood.Date).TotalDays)
     }
@@ -78,6 +99,7 @@ function Get-UpdateStatus {
         Build               = $build
         LastUpdateKB        = $kb
         LastUpdateDate      = $date
+        LastUpdateBuild     = $updateBuild
         DaysSinceLastUpdate = $days
         RebootPending       = (Test-RebootPending -ComponentServicing $Reboot.ComponentServicing -WindowsUpdate $Reboot.WindowsUpdate -FileRename $Reboot.FileRename)
         WuauservStartType   = $startType
