@@ -316,6 +316,22 @@ def test_templates_settings_are_checked():
             scripttemplates.render(template, raw)
 
 
+def test_the_windows_update_model_renders():
+    script = scripttemplates.render("windows_update")
+    assert len(re.findall(r"^\s*\$ConfigBase64\s*=", script, re.MULTILINE)) == 1
+    assert "@@CONFIG@@" not in script
+    assert script.isascii()
+    assert len(script.encode("utf-8")) <= healthscripts.MAX_SCRIPT_BYTES
+    offered = {template["id"]: template for template in scripttemplates.catalogue()}
+    assert offered["windows_update"]["params"] == []
+
+
+def test_the_windows_update_model_embeds_its_marker():
+    script = scripttemplates.render("windows_update", {})
+    assert winget.embedded_config(script) == {"collector": "windows_update", "v": 1}
+    assert scripttemplates.WINDOWS_UPDATE_COLLECTOR == "windows_update"
+
+
 def test_every_template_targets_windows_powershell_5_1():
     texts = {
         template["file"]: (scripttemplates.FOLDER / template["file"]).read_text(encoding="utf-8")
@@ -356,7 +372,7 @@ def test_the_winget_template_refuses_another_scope(raw):
 def test_the_winget_template_is_not_offered_in_the_scripts_tab():
     offered = [template["id"] for template in scripttemplates.catalogue()]
     assert "winget_updates" not in offered
-    assert offered == ["uptime", "installed_apps", "folder_size"]
+    assert offered == ["uptime", "installed_apps", "folder_size", "windows_update"]
 
 
 def test_the_winget_template_carries_the_shared_functions_once():

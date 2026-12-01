@@ -19,6 +19,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Désinstaller des logiciels des postes](#désinstaller-des-logiciels-des-postes)
 - [Remplacer une version antérieure](#remplacer-une-version-antérieure)
 - [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation)
+- [Suivre les mises à jour Windows](#suivre-les-mises-à-jour-windows)
 - [Mises à jour winget en attente](#mises-à-jour-winget-en-attente)
 - [Sur un serveur, en HTTPS](#sur-un-serveur-en-https)
 - [Qui peut se connecter](#qui-peut-se-connecter)
@@ -563,7 +564,10 @@ Les résultats sont lus dans Intune et gardés quelques minutes ; **Rafraîchir*
 1. Partez d'un modèle, ou d'un script vide (collez-le, ou importez un fichier `.ps1`). Les modèles écrivent du JSON compact, tournent sous Windows PowerShell 5.1 et sortent toujours avec 0 (ils rapportent, ils ne trouvent pas de problème) :
    - **Uptime des postes** : jours depuis le dernier vrai démarrage, la date de ce démarrage, et si le démarrage rapide est actif (avec lui, un arrêt ne remet pas le compteur à zéro) ;
    - **Programmes installés** : nom et version des programmes 64 et 32 bits de la machine, éventuellement seulement ceux dont le nom contient une des parties saisies ;
-   - **Espace utilisé par des dossiers** : la taille de chaque dossier listé (variables d'environnement acceptées, comme `%SystemRoot%\Temp`), ou `absent`.
+   - **Espace utilisé par des dossiers** : la taille de chaque dossier listé (variables d'environnement acceptées, comme `%SystemRoot%\Temp`), ou `absent` ;
+   - **État de Windows Update** : version et build de Windows, dernière mise à jour cumulative réussie (KB et date), jours écoulés depuis, redémarrage en attente, état du service Windows Update et résultat de la dernière tentative (lecture seule).
+     - `HotpatchEnrolled` : l'appareil reçoit-il les mises à jour à chaud (la stratégie `AllowRebootlessUpdates` vaut 1) ; `null` quand Windows ne le dit pas.
+     - `VbsRunning` : la sécurité basée sur la virtualisation est-elle active ; `null` quand Windows ne le dit pas.
    Ce que vous saisissez dans un modèle est intégré comme donnée (JSON encodé en base64), jamais comme du code. Le script est affiché avant l'envoi et reste modifiable.
 2. Nom, description, le script de détection et, si besoin, un script de remédiation ; exécution en *Système* ou en tant qu'utilisateur connecté, 32 ou 64 bits, vérification de signature.
 3. Qui l'exécute (groupes, tous les appareils, tous les utilisateurs) et quand : une fois, toutes les N heures ou tous les N jours à une heure donnée. Sans cible, le script est créé mais ne tourne nulle part.
@@ -582,6 +586,20 @@ Sur la page d'un script : **Modifier** (sous **Script**) n'envoie que ce qui a c
 - Le nom des postes arrive avec les résultats quand Graph laisse l'outil les lire (cela peut demander `DeviceManagementManagedDevices.Read.All`, l'autorisation de l'[inventaire des postes](#inventaire-des-postes)) ; sinon l'identifiant de chaque poste est affiché.
 - Les remédiations demandent une licence Windows Entreprise E3/E5 (ou équivalente) côté Intune, comme dans le portail.
 - `DeviceManagementScripts.ReadWrite.All` permet à la personne connectée d'exécuter n'importe quel script PowerShell en SYSTEM sur les postes visés, comme `DeviceManagementApps.ReadWrite.All` le permet déjà avec une application. Ne l'accordez que si vous créez des scripts depuis l'outil.
+
+## Suivre les mises à jour Windows
+
+Avec WSUS, on ouvrait une console et on voyait quel appareil manquait de quelle mise à jour. Avec Intune, la même image vient de quelques rapports, une fois que Microsoft est autorisé à collecter les données qui les alimentent. Voici la marche à suivre, depuis le portail. Les noms de menus changent de temps en temps : si l'un n'est pas là où cette page le dit, cherchez son titre dans le portail.
+
+1. **Activer les données Windows.** Dans le centre d'administration Intune, *Administration du locataire → Connecteurs et jetons → Données Windows*, activez **Activer les fonctionnalités qui nécessitent des données de diagnostic Windows dans la configuration du processeur**. Sans cela, les rapports n'ont pas les données envoyées par les appareils, et les rapports de compatibilité et les alertes d'échec ne fonctionnent pas.
+2. **Envoyer les données de diagnostic depuis les appareils.** Créez une stratégie (*Appareils → Windows → Profils de configuration → Créer un profil*), plateforme *Windows 10 et ultérieur*, type de profil *Catalogue de paramètres*, ajoutez la catégorie *Système*, et réglez :
+   - **Autoriser la télémétrie** (*Allow Telemetry*) sur *De base* (*Basic*, données de diagnostic requises) ou plus ;
+   - **Autoriser l'envoi du nom de l'appareil dans les données de diagnostic Windows** sur *Autorisé*, sinon les rapports montrent des appareils sans nom.
+   Affectez-la aux appareils (d'abord un groupe pilote, comme pour le reste), puis patientez : un appareil apparaît dans les rapports après avoir envoyé ses données, ce qui peut prendre un jour ou plus.
+3. **Lire les rapports.** Dans *Rapports → Mises à jour Windows*, Intune montre les stratégies de **mises à jour des fonctionnalités**, les **mises à jour qualité accélérées** et les **mises à jour de pilotes**, chacune avec les appareils par état et par erreur. Si vous utilisez Windows Autopatch, ses propres rapports (*Rapports → Windows Autopatch*) ajoutent l'état des mises à jour qualité et fonctionnalités par anneau.
+4. **Facultatif : les rapports Windows Update for Business dans Azure Monitor.** Pour l'historique dans le temps et le détail des erreurs, envoyez les données des appareils vers un espace de travail Log Analytics : dans le portail Azure, *Surveiller → Classeurs → Windows Update for Business reports → Prise en main* (*Get started*). Il faut un abonnement Azure et un espace de travail Log Analytics ; Microsoft indique que l'ingestion de ces données n'est pas facturée. Les appareils doivent être joints à Microsoft Entra ou en jointure hybride (les appareils inscrits à Entra ne sont pas pris en charge).
+5. **Filet de sécurité : une stratégie de conformité sur la build minimale.** Les appareils sous la build indiquée sont non conformes, et avec une stratégie d'accès conditionnel qui exige la conformité ils peuvent être bloqués. Une prochaine version de l'outil gérera cette stratégie pour vous.
+6. **La vue appareil par appareil, depuis l'outil.** Pour la liste des appareils avec leur build Windows, la dernière mise à jour cumulative (KB et date), les jours écoulés, un redémarrage en attente et le résultat de la dernière tentative, dans un seul tableau que l'on trie, recherche et exporte, utilisez le modèle **État de Windows Update** de l'onglet Scripts : voir [Créer un script](#créer-un-script). Il interroge l'appareil lui-même, donc il fonctionne avant même que les rapports ci-dessus aient des données, et ses colonnes sont celles de n'importe quel autre script (voir [Lire les résultats](#lire-les-résultats)).
 
 ## Mises à jour winget en attente
 

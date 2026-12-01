@@ -19,6 +19,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Removing software from the devices](#removing-software-from-the-devices)
 - [Replacing an older version](#replacing-an-older-version)
 - [Detection and remediation scripts](#detection-and-remediation-scripts)
+- [Following Windows updates](#following-windows-updates)
 - [Pending winget updates](#pending-winget-updates)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
@@ -561,7 +562,10 @@ The results are read from Intune and kept a few minutes; **Refresh** reads them 
 1. Start from a model, or from an empty script (paste it, or import a `.ps1` file). The models write compact JSON, run on Windows PowerShell 5.1 and always exit 0 (they report, they find no issue):
    - **Uptime of the devices**: days since the last real start, the date of that start, and whether fast startup is on (with it, a shutdown does not reset the count);
    - **Installed programs**: name and version of the 64-bit and 32-bit programs of the machine, optionally only those whose name contains one of the parts you type;
-   - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`.
+   - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`;
+   - **Windows Update status**: Windows version and build, the last successful cumulative update (KB and date), days since then, whether a restart is pending, the state of the Windows Update service and the result of the last attempt (read-only).
+     - `HotpatchEnrolled`: whether the device takes hotpatch updates (the `AllowRebootlessUpdates` policy is 1); `null` when Windows does not say.
+     - `VbsRunning`: whether virtualization-based security is running; `null` when Windows does not say.
    What you type in a model is embedded as data (base64-encoded JSON), never as code. The script is shown before it is sent and can be changed.
 2. Name, description, the detection script and, if wanted, a remediation script; run as *System* or as the signed-in user, 32-bit or 64-bit, signature check.
 3. Who runs it (groups, all devices, all users) and when: once, every N hours or every N days at a time. Without a target the script is created but runs nowhere.
@@ -580,6 +584,20 @@ On the page of a script: **Edit** (under **Script**) sends only what changed. **
 - The names of the devices come with the results when Graph lets the tool read them (it may ask for `DeviceManagementManagedDevices.Read.All`, the permission of the [device inventory](#device-inventory)); otherwise the identifier of each device is shown.
 - Remediations need a Windows Enterprise E3/E5 (or equivalent) licence on the Intune side, as in the portal.
 - `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices, like `DeviceManagementApps.ReadWrite.All` already does with an application. Grant it only if you create scripts from the tool.
+
+## Following Windows updates
+
+With WSUS you opened one console and saw which devices were missing which update. With Intune the same picture comes from a few reports, once Microsoft is allowed to collect the data behind them. This is the procedure, from the portal. The menu names move from time to time: if one is not where this page says, search the portal for its title.
+
+1. **Switch on Windows data.** In the Intune admin center, *Tenant administration → Connectors and tokens → Windows data*, turn on **Enable features that require Windows diagnostic data in processor configuration**. Without it, the reports lack the data sent by the devices, and the compatibility reports and the failure alerts do not work.
+2. **Send the diagnostic data from the devices.** Create a policy (*Devices → Windows → Configuration profiles → Create profile*), platform *Windows 10 and later*, profile type *Settings catalog*, add the category *System*, and set:
+   - **Allow Telemetry** to *Basic* (required diagnostic data) or higher;
+   - **Allow device name to be sent in Windows diagnostic data** to *Allowed*, otherwise the reports show devices without a name.
+   Assign it to the devices (a pilot group first, as for anything else), then wait: a device shows up in the reports after it has sent its data, which can take a day or more.
+3. **Read the reports.** In *Reports → Windows Updates*, Intune shows the **feature updates** policies, the **expedited quality updates** and the **driver updates**, each with the devices by state and by error. If you use Windows Autopatch, its own reports (*Reports → Windows Autopatch*) add the quality and feature update status per ring.
+4. **Optional: Windows Update for Business reports in Azure Monitor.** For history over time and the detail of the errors, send the data of the devices to a Log Analytics workspace: in the Azure portal, *Monitor → Workbooks → Windows Update for Business reports → Get started*. It needs an Azure subscription and a Log Analytics workspace; Microsoft states that ingesting these data is not charged. The devices must be Microsoft Entra joined or hybrid joined (Entra registered devices are not supported).
+5. **Safety net: a compliance policy on the minimum OS build.** Devices below the build you set are non-compliant, and with a Conditional Access policy that requires compliance they can be blocked. A later version of the tool will manage this policy for you.
+6. **The per-device view, from the tool.** For the list of devices with their Windows build, the last cumulative update (KB and date), the days since, a pending restart and the result of the last attempt, in one table you can sort, search and export, use the **Windows Update status** model of the Scripts tab: see [Creating a script](#creating-a-script). It reads the device itself, so it works even before the reports above have data, and its columns are those of any other script (see [Reading the results](#reading-the-results)).
 
 ## Pending winget updates
 
