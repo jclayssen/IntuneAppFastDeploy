@@ -1,21 +1,69 @@
-"""Intune's update catalog, read for every Windows version (10 and 11).
+"""Intune's update catalog, read for every Windows version (10 and 11), and each device
+classified against it.
 
 Pure functions, no Graph and no I/O. Unlike ``windowsbuild``, which keeps the
 monthly security releases of Windows 11 only, this module keeps every quality
 revision with its classification, cadence, exploited vulnerabilities and
-severity, and reads the end of support of each feature version.
+severity, and reads the end of support of each feature version. A device is then
+given its patch level, what it misses and a state; it is never called up to date
+when the catalog, its build or a status report cannot say so.
 """
 
+import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
-from .windowsbuild import parse_date, revision_fields
+from .healthscripts import GUID
+from .windowsbuild import WINDOWS_11_FIRST_BUILD, parse_date, revision_fields
 
 SEVERITIES = ("low", "moderate", "important", "critical")  # increasing
 PRODUCTS = ("Windows 10", "Windows 11")
+STATES = ("out_of_support", "behind", "unknown", "up_to_date")  # sort order, worst first
+# Why a device cannot be told, in the order they are checked: the first that applies wins.
+REASONS = (
+    "not_reported",
+    "no_revision",
+    "catalog_unavailable",
+    "build_not_in_catalog",
+    "older_than_catalog",
+    "revision_not_in_catalog",
+)
+STALE_SYNC_DAYS = 7
+REPORT_FRESH_DAYS = 3
+PORTAL_DEVICE = (
+    "https://intune.microsoft.com/#view/Microsoft_Intune_Devices/DeviceSettingsMenuBlade"
+    "/~/overview/mdmDeviceId/"
+)
+SERVER = "Windows Server"
+NOT_REPORTED = "not_reported"
 _FEATURE_TYPE = "#microsoft.graph.windowsFeatureUpdateCatalogItem"
 _VERSION = re.compile(r"\d{2}H\d")
+# osVersion "10.0.<build>[.<revision>]"; at most 9 digits each, so int() never refuses one.
+_OS_VERSION = re.compile(r"^\s*10\.0\.(\d{1,9})(?:\.(\d{1,9}))?\s*$")
+# Order of the groups: PCs (Windows 11, Windows 10, not reported), then servers.
+_GROUP_RANK = {"Windows 11": 0, "Windows 10": 1, "": 2, SERVER: 3}
+# Row key -> managedDevice field of whom to contact.
+_CONTACT = (
+    ("user", "userPrincipalName"),
+    ("user_name", "userDisplayName"),
+    ("email", "emailAddress"),
+)
+# What the Windows Update status script writes -> (report key, type it must have).
+_REPORT_FIELDS = (
+    ("DisplayVersion", "version", str),
+    ("Build", "build", str),
+    ("LastUpdateKB", "last_kb", str),
+    ("LastUpdateDate", "last_update", str),
+    ("LastUpdateBuild", "last_update_build", str),
+    ("DaysSinceLastUpdate", "days_since", int),
+    ("RebootPending", "reboot_pending", bool),
+    ("WuauservStartType", "service_start", str),
+    ("WuauservStatus", "service_status", str),
+    ("LastResult", "last_result", str),
+    ("HotpatchEnrolled", "hotpatch", bool),
+    ("VbsRunning", "vbs", bool),
+)
 
 
 @dataclass(frozen=True)
@@ -105,3 +153,310 @@ def end_of_support(items: list[dict]) -> dict[tuple[str, str], datetime]:
         if key is not None and end is not None and (key not in found or end > found[key]):
             found[key] = end
     return found
+
+
+# --------------------------------------------------------------------------- catalog and reports
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """Revisions per build, end of support per (product, version), and whether it was read."""
+
+    revisions: dict[int, list[CatalogRevision]]
+    ends: dict[tuple[str, str], datetime]
+    available: bool
+
+
+def read_catalog(items: list[dict] | None) -> Catalog:
+    """The catalog as devices are read against it; unavailable when it could not be
+    read (None) or holds no Windows 10 / 11 revision at all."""
+    if not isinstance(items, list):
+        return Catalog({}, {}, False)
+    revisions = catalog_revisions(items)
+    return Catalog(revisions, end_of_support(items), bool(revisions))
+
+
+def _iso(moment: datetime | None) -> str:
+    """UTC "2026-11-20T10:00:00Z", or "" (no date, or one UTC cannot hold)."""
+    if moment is None:
+        return ""
+    try:
+        utc = moment.astimezone(UTC)
+    except (OverflowError, ValueError):
+        return ""
+    return utc.replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+
+
+def _month(moment: datetime) -> str:
+    return f"{moment.year:04d}-{moment.month:02d}"
+
+
+def _typed(value: object, kind: type) -> object:
+    """``value`` when it has the type the script writes, else None (a bool is no number)."""
+    if kind is int and isinstance(value, bool):
+        return None
+    return value if isinstance(value, kind) else None
+
+
+def parse_report(output: str, updated: str, now: datetime) -> dict | None:
+    """What the Windows Update status script wrote, typed; None when it is no report."""
+    try:
+        data = json.loads(output) if isinstance(output, str) and output.strip() else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or "Error" in data:
+        return None
+    report = {key: _typed(data.get(name), kind) for name, key, kind in _REPORT_FIELDS}
+    reported = parse_date(updated)
+    fresh = reported is not None and now - reported <= timedelta(days=REPORT_FRESH_DAYS)
+    return {**report, "reported_at": _iso(reported), "fresh": fresh}
+
+
+# --------------------------------------------------------------------------- one device
+
+
+def _text(value: object) -> str:
+    """A device field as text: "" when missing, str() when it is not a string."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    try:
+        return str(value)
+    except ValueError:  # an integer too long to write out
+        return ""
+
+
+def _os_version(value: object) -> tuple[int, int | None] | None:
+    """(build, revision or None) of "10.0.<build>[.<revision>]", or None."""
+    match = _OS_VERSION.match(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    revision = match.group(2)
+    return int(match.group(1)), None if revision is None else int(revision)
+
+
+def _product(build: int, rows: list[CatalogRevision], report: dict | None) -> tuple[str, str]:
+    """Product and version: the catalog's for the build, else by build number and the
+    report's DisplayVersion when the report is about this build."""
+    if rows:
+        return rows[-1].product, rows[-1].version
+    product = "Windows 11" if build >= WINDOWS_11_FIRST_BUILD else "Windows 10"
+    reported = report.get("build") if report else None
+    version = report.get("version") if report else None
+    if isinstance(reported, str) and reported.split(".")[0] == str(build):
+        return product, version.strip() if isinstance(version, str) else ""
+    return product, ""
+
+
+def _first_reason(
+    parsed: tuple[int, int | None] | None, rows: list[CatalogRevision], available: bool
+) -> str:
+    """Why the patch level cannot be read at all, in the order of REASONS, or ""."""
+    if parsed is None:
+        return "not_reported"
+    if parsed[1] is None:
+        return "no_revision"
+    if not available:
+        return "catalog_unavailable"
+    if not rows:
+        return "build_not_in_catalog"
+    if parsed[1] < rows[0].revision:
+        return "older_than_catalog"
+    return ""
+
+
+def _settles(exact: str, report: dict | None) -> bool:
+    """Whether the report is about this exact build.revision, last updated to it on a
+    known date, on a device not known to be off hotpatch."""
+    if report is None:
+        return False
+    return (
+        report.get("build") == exact
+        and report.get("last_update_build") == exact
+        and parse_date(report.get("last_update")) is not None
+        and report.get("hotpatch") is not False
+    )
+
+
+def _patch_level(
+    build: int, revision: int, rows: list[CatalogRevision], report: dict | None
+) -> tuple[CatalogRevision | None, bool, str]:
+    """The newest monthly security release the device has, whether a report settled it
+    (an unlisted revision), and the reason when there is none."""
+    monthly = [r for r in rows if r.security and r.monthly]
+    if any(r.revision == revision for r in rows):
+        found, settled = [r for r in monthly if r.revision <= revision], False
+    elif _settles(f"{build}.{revision}", report):
+        day = parse_date(report["last_update"]).date()
+        found, settled = [r for r in monthly if r.released.date() <= day], True
+    else:
+        return None, False, "revision_not_in_catalog"
+    if not found:
+        return None, settled, "older_than_catalog"
+    return max(found, key=lambda r: (r.released, r.revision)), settled, ""
+
+
+def _missing_summary(missing: list[CatalogRevision], lag_days: int, now: datetime) -> dict:
+    """Monthly releases late by the delay, the oldest one's month, exploited CVEs (by
+    release date, then number) and the highest severity, of what the device misses."""
+    limit = now - timedelta(days=lag_days)
+    late = sorted(r.released for r in missing if r.monthly and r.released <= limit)
+    cves = sorted((r.released, cve) for r in missing for cve in r.exploited)
+    ranks = [SEVERITIES.index(r.severity) for r in missing if r.severity in SEVERITIES]
+    return {
+        "behind": len(late),
+        "oldest_missing": _month(late[0]) if late else "",
+        "exploited": list(dict.fromkeys(cve for _, cve in cves)),
+        "severity": SEVERITIES[max(ranks)] if ranks else "",
+    }
+
+
+def _level(
+    parsed: tuple[int, int | None] | None,
+    rows: list[CatalogRevision],
+    catalog: Catalog,
+    report: dict | None,
+    lag_days: int,
+    now: datetime,
+) -> dict:
+    """Reason, patch level and what is missing: nothing is read past a reason."""
+    nothing = {"patch": None, "behind": 0, "oldest_missing": "", "exploited": [], "severity": ""}
+    reason = _first_reason(parsed, rows, catalog.available)
+    if reason:
+        return {"reason": reason, **nothing}
+    build, revision = parsed
+    patch, settled, reason = _patch_level(build, revision, rows, report)
+    if patch is None:
+        return {"reason": reason, **nothing}
+    missing = [
+        r
+        for r in rows
+        if r.security and r.released > patch.released and (settled or r.revision > revision)
+    ]
+    return {
+        "reason": "",
+        "patch": {
+            "kb": patch.kb,
+            "released": _iso(patch.released),
+            "month": _month(patch.released),
+        },
+        **_missing_summary(missing, lag_days, now),
+    }
+
+
+def _state(end: datetime | None, level: dict, now: datetime) -> str:
+    if end is not None and end < now:
+        return "out_of_support"
+    if level["behind"] > 0:
+        return "behind"
+    if level["reason"] or level["patch"] is None:
+        return "unknown"
+    return "up_to_date"
+
+
+def _identity(device: dict, is_server: bool) -> dict:
+    """Who the device is, its portal link, and whom to contact (nobody for a server)."""
+    device_id = _text(device.get("id"))
+    contact = {key: "" if is_server else _text(device.get(field)) for key, field in _CONTACT}
+    return {
+        "id": device_id,
+        "name": _text(device.get("deviceName")),
+        **contact,
+        "portal_url": PORTAL_DEVICE + device_id if GUID.fullmatch(device_id) else "",
+    }
+
+
+def _group(parsed: tuple | None, product: str, version: str, is_server: bool) -> str:
+    if is_server:
+        return SERVER
+    if parsed is None:
+        return NOT_REPORTED
+    return f"{product} {version}" if version else product
+
+
+def _sync(value: object, now: datetime) -> dict:
+    """Last Intune sync, its age in whole days, and whether the device stopped syncing."""
+    synced = parse_date(value)
+    days = max(0, (now - synced).days) if synced is not None else None
+    not_syncing = days is None or days > STALE_SYNC_DAYS
+    return {"last_sync": _iso(synced), "sync_days": days, "not_syncing": not_syncing}
+
+
+def classify(
+    device: dict, catalog: Catalog, report: dict | None, lag_days: int, now: datetime
+) -> dict:
+    """One row of the list: the device, its version, patch level, state and flags."""
+    report = report if isinstance(report, dict) else None
+    is_server = "server" in _text(device.get("skuFamily")).lower()
+    parsed = _os_version(device.get("osVersion"))
+    rows = catalog.revisions.get(parsed[0], []) if parsed else []
+    product, version = _product(parsed[0], rows, report) if parsed else ("", "")
+    # A server shares its build with Windows 11: the catalog's dates are not its own.
+    product = SERVER if is_server else product
+    level = _level(parsed, rows, catalog, report, lag_days, now)
+    end = catalog.ends.get((product, version))
+    hotpatch = report.get("hotpatch") if report else None
+    build = "" if parsed is None else ".".join(str(n) for n in parsed if n is not None)
+    return {
+        **_identity(device, is_server),
+        "product": product,
+        "version": version,
+        "group": _group(parsed, product, version, is_server),
+        "build": build,
+        "os_version": _text(device.get("osVersion")),
+        "edition": _text(device.get("skuFamily")),
+        "is_server": is_server,
+        "state": _state(end, level, now),
+        **level,
+        "end_of_support": _iso(end),
+        **_sync(device.get("lastSyncDateTime"), now),
+        "hotpatch": hotpatch if isinstance(hotpatch, bool) else None,
+        "report": report,
+    }
+
+
+# --------------------------------------------------------------------------- the fleet
+
+
+def _new_group(row: dict) -> dict:
+    return {
+        "key": row["group"],
+        "product": row["product"],
+        "version": "" if row["is_server"] else row["version"],
+        "is_server": row["is_server"],
+        "end_of_support": row["end_of_support"],
+        "devices": 0,
+        **dict.fromkeys(STATES, 0),
+    }
+
+
+def _groups(rows: list[dict]) -> list[dict]:
+    """One summary per group: Windows 11 newest version first, Windows 10, not reported,
+    then servers."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        if row["group"] not in groups:
+            groups[row["group"]] = _new_group(row)
+        groups[row["group"]]["devices"] += 1
+        groups[row["group"]][row["state"]] += 1
+    by_version = sorted(groups.values(), key=lambda g: g["version"], reverse=True)
+    return sorted(by_version, key=lambda g: _GROUP_RANK.get(g["product"], len(_GROUP_RANK)))
+
+
+def fleet(
+    devices: list[dict],
+    catalog: Catalog,
+    reports: dict[str, dict],
+    lag_days: int,
+    now: datetime,
+) -> dict:
+    """Every device classified, worst first (most releases behind first), and its groups."""
+    known = reports if isinstance(reports, dict) else {}
+    rows = [
+        classify(device, catalog, known.get(_text(device.get("id"))), lag_days, now)
+        for device in (devices if isinstance(devices, list) else [])
+        if isinstance(device, dict)
+    ]
+    rows.sort(key=lambda r: (STATES.index(r["state"]), -r["behind"], r["name"].casefold(), r["id"]))
+    return {"groups": _groups(rows), "devices": rows}
