@@ -119,6 +119,7 @@ def test_devices_outside_the_allowed_versions_are_counted_apart(tenant):
     state = flow.state(graph, store, NOW)
     assert state["other_windows_11"] == [{"build": 22631, "version": "23H2", "devices": 1}]
     assert state["not_reported"] == 1
+    assert state["not_windows_11"] == 1  # the Windows 10 device
 
 
 def test_a_version_absent_from_the_catalog_has_a_known_build_and_no_proposal(tenant):
@@ -181,6 +182,8 @@ def test_an_apply_without_any_range_is_refused(tenant):
     with pytest.raises(FormError, match="error.windows_build_no_range"):
         flow.apply(graph, store, "admin@example.test", False, NOW, allow_lower=True)
     assert writes(intune) == []
+    with pytest.raises(FormError, match="error.windows_build_no_range"):
+        flow.preview(flow.state(graph, store, NOW))
 
 
 def test_a_manual_apply_without_a_policy_is_refused(tenant):
@@ -420,3 +423,56 @@ def test_two_applies_at_once_write_once(tenant, monkeypatch):
     assert results["second"] == "error.windows_build_changed"
     assert len(writes(intune)) == 1
     assert [entry["by"] for entry in store.history()] == ["first"]
+
+
+# ----------------------------------------------------------------------------- assign guard
+
+
+def other_target(intune, policy_id):
+    intune.compliance_assignments[policy_id] = [
+        {
+            "@odata.type": ASSIGNMENT_TYPE,
+            "id": f"{policy_id}_0",
+            "target": {
+                "@odata.type": "#microsoft.graph.configurationManagerCollectionAssignmentTarget"
+            },
+        }
+    ]
+
+
+ASSIGNMENT_TYPE = "#microsoft.graph.deviceCompliancePolicyAssignment"
+
+
+def test_an_assignment_the_editor_cannot_show_is_never_replaced(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    store.update_settings({"policy_id": policy_id})
+    other_target(intune, policy_id)
+    with pytest.raises(FormError, match="error.windows_build_unknown_assignment"):
+        flow.assign(graph, store, "admin@example.test", NOW, [{"type": "allDevices"}])
+    assert writes(intune) == []
+    assert store.history() == []
+
+
+def test_assignments_that_cannot_be_read_are_not_replaced_blindly(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    store.update_settings({"policy_id": policy_id})
+    intune.refuse_compliance_assignments = True
+    with pytest.raises(GraphError):
+        flow.assign(graph, store, "admin@example.test", NOW, [{"type": "allDevices"}])
+    assert writes(intune) == []
+    assert store.history() == []
+
+
+# ----------------------------------------------------------------------------- settings history
+
+
+def test_the_history_records_only_the_settings_that_changed(tenant):
+    _, _, store = tenant
+    current = store.settings()
+    same = {key: current[key] for key in ("mode", "lag_days", "grace_days", "versions")}
+    flow.change_settings(store, "admin@example.test", NOW, {**same, "lag_days": 7})
+    assert store.history()[0]["settings"] == {"lag_days": 7}
+    flow.change_settings(store, "admin@example.test", NOW, {**same, "lag_days": 7})
+    assert len(store.history()) == 1  # nothing changed: nothing recorded

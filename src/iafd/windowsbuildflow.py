@@ -33,6 +33,7 @@ POLICY_EXISTS = "error.windows_build_policy_exists"
 NOT_MARKED = "error.windows_build_not_marked"
 CHANGED = "error.windows_build_changed"
 BAD_SETTING = "error.windows_build_bad_setting"
+UNKNOWN_ASSIGNMENT = "error.windows_build_unknown_assignment"
 # A version is offered by default when the catalog has a release of it this recent.
 RECENT_DAYS = 90
 # Builds of the Windows 11 versions released so far, for a version the catalog no longer
@@ -220,6 +221,7 @@ def _fleet_view(st: dict, now: datetime) -> dict:
         "rows": [_row(st, version, fleets) for version in st["versions"]],
         "other_windows_11": _other_windows_11(fleet["other_windows_11"], st["by_version"]),
         "not_reported": len(fleet["not_reported"]),
+        "not_windows_11": len(fleet["not_windows_11"]),
         "catalog_versions": _catalog_versions(st["by_version"], st["devices"], now),
     }
 
@@ -387,6 +389,8 @@ def preview(st: dict) -> dict:
     digest the confirmation sends back. Refused as the apply would be."""
     _writable(st["policy"], automatic=False)
     planned = plan(st, automatic=False, allow_lower=True)
+    if not planned["after"]:
+        raise FormError(NO_RANGE)
     covered = {found[0] for found in map(_parsed, planned["after"]) if found}
     left = [
         device_summary(device)
@@ -454,10 +458,10 @@ def apply(
         if not _writable(st["policy"], automatic):
             return None
         planned = plan(st, automatic, allow_lower and not automatic)
-        if expected is not None and digest(st, planned) != expected:
-            raise FormError(CHANGED)
         if not planned["after"] and not automatic:
             raise FormError(NO_RANGE)
+        if expected is not None and digest(st, planned) != expected:
+            raise FormError(CHANGED)
         if _normal(planned["after"]) == _normal(planned["before"]):
             return None
         policy_id = st["policy"]["id"]
@@ -526,6 +530,10 @@ def assign(graph: Graph, store: WindowsBuildStore, user: str, now: datetime, tar
     with WRITE_LOCK:
         policy = find_policy(graph, store)
         _writable(policy, automatic=False)
+        # The call replaces everything: never over what the editor cannot show (or read).
+        current = graph.compliance_policy_assignments(policy["id"])
+        if any(healthscripts.describe_assignment(item)["type"] == "other" for item in current):
+            raise FormError(UNKNOWN_ASSIGNMENT)
         graph.assign_compliance_policy(policy["id"], assignments)
         entry = {
             **_entry(now, user, False, "assign", policy["id"]),
@@ -540,11 +548,10 @@ def change_settings(store: WindowsBuildStore, user: str, now: datetime, changes:
     """Save the settings a person may change (never the policy id), and record it."""
     if not isinstance(changes, dict) or "policy_id" in changes:
         raise FormError(BAD_SETTING)
+    before = store.settings()
     settings = store.update_settings(changes)
-    if changes:
-        entry = {
-            **_entry(now, user, False, "settings", settings["policy_id"]),
-            "settings": {key: settings[key] for key in changes},
-        }
+    changed = {key: settings[key] for key in changes if settings[key] != before.get(key)}
+    if changed:
+        entry = {**_entry(now, user, False, "settings", settings["policy_id"]), "settings": changed}
         store.add_history(entry)
     return settings

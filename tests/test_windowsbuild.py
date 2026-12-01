@@ -129,6 +129,7 @@ def test_fleet_counts_devices_below_and_apart():
     assert [d["id"] for d in out[26100]["revision_unknown"]] == ["3"]
     assert [d["id"] for d in out["other_windows_11"]] == ["4"]
     assert [d["id"] for d in out["not_reported"]] == ["5", "7"]
+    assert [d["id"] for d in out["not_windows_11"]] == ["6"]
 
 
 def test_the_policy_body_is_marked_and_holds_only_ranges():

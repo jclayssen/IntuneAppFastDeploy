@@ -199,7 +199,7 @@ export function historyPanel(history) {
       "tr",
       {},
       h("td", { class: "sc-nowrap" }, when(entry.at)),
-      h("td", {}, entry.automatic ? h("span", { class: "badge info" }, t("winbuild.automatic")) : entry.by || "—"),
+      h("td", {}, entry.automatic ? [h("span", { class: "badge info" }, t("winbuild.automatic")), entry.by ? ` ${entry.by}` : null] : entry.by || "—"),
       h("td", {}, t(ACTIONS[entry.action] || ACTIONS.apply)),
       h("td", { class: "wb-details" }, detailsOf(entry)),
     ),

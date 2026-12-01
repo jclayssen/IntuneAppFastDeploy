@@ -104,6 +104,7 @@ def test_the_page_shows_each_version_against_the_fleet(client):
     assert (first["devices"], first["below"], first["revision_unknown"]) == (3, 1, 1)
     assert body["other_windows_11"] == [{"build": 22631, "version": "23H2", "devices": 1}]
     assert body["not_reported"] == 1
+    assert body["not_windows_11"] == 1
     assert body["history"] == []
     assert body["fetched_at"]
     assert [v["version"] for v in body["catalog_versions"]] == ["23H2", "24H2", "25H2"]
@@ -176,11 +177,13 @@ def test_the_preview_lists_devices_left_without_a_range(client):
 def test_an_apply_without_any_range_is_refused(client):
     policy_with(intune_of(client), {26100: 6899})
     client.put("/api/windows-build/settings", json={"versions": ["21H2"]})
-    answer = confirm(client)
+    answer = confirm(client, "any")
     assert answer.status_code == 400
     assert error_of(answer) == "error.windows_build_no_range"
     assert writes(client) == []
-    assert client.post("/api/windows-build/apply", json={}).json()["preview"]["ranges"] == 0
+    preview = client.post("/api/windows-build/apply", json={})
+    assert preview.status_code == 400
+    assert error_of(preview) == "error.windows_build_no_range"
 
 
 def test_creating_without_any_range_is_refused(client):
@@ -408,3 +411,41 @@ def test_a_policy_that_lost_its_marker_is_shown_and_never_written(client):
         assert error_of(answer) == "error.windows_build_not_marked"
     assert writes(client) == []
     assert len(intune.compliance_policies) == 1
+
+
+def test_an_assignment_the_editor_cannot_show_is_not_replaced_over_http(client):
+    policy_id = client.post("/api/windows-build/policy", json={}).json()["policy_id"]
+    intune_of(client).compliance_assignments[policy_id] = [
+        {
+            "@odata.type": "#microsoft.graph.deviceCompliancePolicyAssignment",
+            "id": f"{policy_id}_0",
+            "target": {
+                "@odata.type": "#microsoft.graph.configurationManagerCollectionAssignmentTarget"
+            },
+        }
+    ]
+    before = len(writes(client))
+    answer = client.put(
+        "/api/windows-build/policy/assignments", json={"targets": [{"type": "allDevices"}]}
+    )
+    assert answer.status_code == 400
+    assert error_of(answer) == "error.windows_build_unknown_assignment"
+    assert len(writes(client)) == before
+    intune_of(client).compliance_assignments[policy_id] = []
+    intune_of(client).refuse_compliance_assignments = True
+    answer = client.put(
+        "/api/windows-build/policy/assignments", json={"targets": [{"type": "allDevices"}]}
+    )
+    assert answer.status_code == 502
+    assert len(writes(client)) == before
+
+
+def test_unchanged_settings_write_no_history(client):
+    client.put("/api/windows-build/settings", json={"lag_days": 7})
+    shown = page(client)["settings"]
+    again = client.put("/api/windows-build/settings", json=shown | {"policy_id": None})
+    assert again.status_code == 400  # the policy id is never accepted
+    same = {key: shown[key] for key in ("mode", "lag_days", "grace_days", "versions")}
+    answer = client.put("/api/windows-build/settings", json=same)
+    assert answer.status_code == 200 and answer.json()["settings"] == shown
+    assert [e["action"] for e in page(client)["history"]] == ["settings"]

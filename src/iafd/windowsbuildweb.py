@@ -86,6 +86,7 @@ def _page(session: Session, graph: Graph, st: dict, store: WindowsBuildStore) ->
         "rows": st["rows"],
         "other_windows_11": st["other_windows_11"],
         "not_reported": st["not_reported"],
+        "not_windows_11": st["not_windows_11"],
         "catalog_versions": st["catalog_versions"],
         "history": store.history(),
     }

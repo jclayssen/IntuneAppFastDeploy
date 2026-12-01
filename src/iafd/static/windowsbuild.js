@@ -87,7 +87,7 @@ function versionRows(row, columns) {
     "tr",
     {},
     h("td", {}, h("strong", {}, row.version)),
-    h("td", {}, String(row.build)),
+    h("td", {}, row.build == null ? "—" : String(row.build)),
     h("td", {}, h("code", { class: "mono" }, shortVersion(row.current))),
     h("td", {}, h("code", { class: "mono" }, shortVersion(row.proposed)), " ", changeBadge(row.change)),
     h("td", {}, release),
@@ -110,6 +110,7 @@ function versionsTable(rows) {
 function fleetNotes(data) {
   const lines = data.other_windows_11.map((item) => t("winbuild.other_version", { count: item.devices, version: item.version || item.build }));
   if (data.not_reported) lines.push(t("winbuild.not_reported", { count: data.not_reported }));
+  if (data.not_windows_11) lines.push(t("winbuild.not_windows_11", { count: data.not_windows_11 }));
   const missing = data.rows.filter((row) => !row.in_catalog).map((row) => row.version);
   if (missing.length) lines.push(t("winbuild.not_in_catalog", { versions: missing.join(", ") }));
   return lines.length ? h("ul", { class: "wb-notes muted" }, lines.map((line) => h("li", {}, line))) : null;

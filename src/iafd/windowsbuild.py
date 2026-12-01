@@ -155,11 +155,13 @@ def fleet(devices: list[dict], thresholds: dict[int, int]) -> dict:
 
     Per build with a threshold: devices (count), below (devices under the
     threshold) and revision_unknown (no revision reported). Apart:
-    other_windows_11 (build without threshold) and not_reported.
+    other_windows_11 (build without threshold), not_reported and not_windows_11 (a
+    Windows build below Windows 11: a policy that targets it makes it non-compliant).
     """
     out: dict = {build: {"devices": 0, "below": [], "revision_unknown": []} for build in thresholds}
     out["other_windows_11"] = []
     out["not_reported"] = []
+    out["not_windows_11"] = []
     for device in devices:
         raw = device.get("osVersion") if isinstance(device, dict) else None
         if not raw:
@@ -167,6 +169,8 @@ def fleet(devices: list[dict], thresholds: dict[int, int]) -> dict:
             continue
         version = device_version(raw)
         if version is None:
+            if _OS_VERSION.match(raw if isinstance(raw, str) else ""):
+                out["not_windows_11"].append(device)
             continue
         build, rev = version
         if build not in thresholds:
