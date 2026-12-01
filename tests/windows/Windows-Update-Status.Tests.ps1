@@ -77,6 +77,12 @@ Describe 'Windows Update status' {
         $report.LastResult | Should -Be 'Failed'
     }
 
+    It 'recognises a cumulative update whose title is not in English' {
+        $history = @((New-Entry -Title '2026-11 Mise a jour cumulative pour Windows 11 Version 24H2 pour systemes x64 (KB5046617)' -Date ([datetime]'2026-11-20T03:00:00')))
+        $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+        $report.LastUpdateKB | Should -Be 'KB5046617'
+    }
+
     It 'says when no cumulative update is in the history' {
         $history = @((New-Entry -Title 'Security Intelligence Update (KB2267602)' -Date ([datetime]'2026-11-30T03:00:00')))
         foreach ($entries in @($history, @())) {

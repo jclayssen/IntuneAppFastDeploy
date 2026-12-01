@@ -8,6 +8,7 @@
      "DaysSinceLastUpdate":11,"RebootPending":false,"WuauservStartType":"Manual","WuauservStatus":"Running",
      "LastResult":"Succeeded"}
 
+  Titles are matched on "cumulati" or "kumulati" (English, French, Spanish, German...).
   Build is CurrentBuild.UBR. LastUpdateKB is the newest cumulative update of the Windows Update
   history that succeeded; LastResult is the outcome of the newest cumulative update attempt
   (Succeeded, Failed, ...). The history is read, never changed, through the update agent (COM):
@@ -52,7 +53,7 @@ function Get-UpdateStatus {
         $build = [string]$Registry.CurrentBuild
         if ($null -ne $Registry.UBR) { $build = "$build.$($Registry.UBR)" }
     }
-    $cumulative = @($History | Where-Object { $_.Title -match 'Cumulative Update' -and $_.Title -match 'KB\d+' } |
+    $cumulative = @($History | Where-Object { $_.Title -match 'cumulati|kumulati' -and $_.Title -match 'KB\d+' } |
             Sort-Object -Property Date -Descending)
     $lastGood = $cumulative | Where-Object { $_.ResultCode -eq 2 } | Select-Object -First 1
     $kb = ''
