@@ -273,36 +273,52 @@ def with_remediation(assignments: list[dict], remediation: bool) -> list[dict]:
     return result
 
 
-def assignments_body(targets: list, remediation: bool) -> list[dict]:
-    """Every assignment of a script, from the targets of the form (each with its schedule)."""
+def _target_body(target: object) -> tuple[dict, str]:
+    """The Graph target of one target of the form, and the key that tells duplicates apart."""
+    if not isinstance(target, dict) or target.get("type") not in TARGETS:
+        raise FormError("error.script_bad_targets")
+    type_ = target["type"]
+    graph_target: dict = {"@odata.type": TARGETS[type_]}
+    key = type_
+    if type_ in ("group", "exclusion"):
+        group_id = str(target.get("id") or "")
+        if not GUID.fullmatch(group_id):
+            raise FormError("error.script_bad_targets")
+        graph_target["groupId"] = group_id
+        key = group_id.lower()
+    filter_id = target.get("filter_id")
+    if filter_id and type_ != "exclusion":
+        if not GUID.fullmatch(str(filter_id)) or target.get("filter_type") not in (
+            "include",
+            "exclude",
+        ):
+            raise FormError("error.script_bad_targets")
+        graph_target["deviceAndAppManagementAssignmentFilterId"] = filter_id
+        graph_target["deviceAndAppManagementAssignmentFilterType"] = target["filter_type"]
+    return graph_target, key
+
+
+def target_bodies(targets: list) -> list[dict]:
+    """The Graph targets of the form's targets (group, exclusion, all devices, all users),
+    each checked, none twice. Shared by the scripts and the compliance policy."""
     if not isinstance(targets, list) or len(targets) > MAX_TARGETS:
         raise FormError("error.script_bad_targets")
     result: list[dict] = []
     seen: set[str] = set()
     for target in targets:
-        if not isinstance(target, dict) or target.get("type") not in TARGETS:
-            raise FormError("error.script_bad_targets")
-        type_ = target["type"]
-        graph_target: dict = {"@odata.type": TARGETS[type_]}
-        key = type_
-        if type_ in ("group", "exclusion"):
-            group_id = str(target.get("id") or "")
-            if not GUID.fullmatch(group_id):
-                raise FormError("error.script_bad_targets")
-            graph_target["groupId"] = group_id
-            key = group_id.lower()
-        filter_id = target.get("filter_id")
-        if filter_id and type_ != "exclusion":
-            if not GUID.fullmatch(str(filter_id)) or target.get("filter_type") not in (
-                "include",
-                "exclude",
-            ):
-                raise FormError("error.script_bad_targets")
-            graph_target["deviceAndAppManagementAssignmentFilterId"] = filter_id
-            graph_target["deviceAndAppManagementAssignmentFilterType"] = target["filter_type"]
+        graph_target, key = _target_body(target)
         if key in seen:
             raise FormError("error.script_duplicate_target")
         seen.add(key)
+        result.append(graph_target)
+    return result
+
+
+def assignments_body(targets: list, remediation: bool) -> list[dict]:
+    """Every assignment of a script, from the targets of the form (each with its schedule)."""
+    result: list[dict] = []
+    for target, graph_target in zip(targets, target_bodies(targets), strict=True):
+        type_ = target["type"]
         assignment: dict = {
             "@odata.type": ASSIGNMENT,
             "target": graph_target,
