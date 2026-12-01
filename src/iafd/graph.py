@@ -382,7 +382,7 @@ class Graph:
             {
                 "$filter": "operatingSystem eq 'Windows'",
                 "$select": "id,deviceName,userPrincipalName,osVersion,lastSyncDateTime,"
-                "manufacturer,model,azureADDeviceId",
+                "manufacturer,model,azureADDeviceId,userDisplayName,emailAddress,skuFamily",
             },
         )
 
