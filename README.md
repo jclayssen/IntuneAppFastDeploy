@@ -205,7 +205,7 @@ One file is enough: `docker-compose.yml`. There is nothing to clone or build.
 
 5. Open <http://localhost:8080> and click **Sign in with Microsoft**.
 
-The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`), the winget update rules and their history (`config/updates.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
+The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`), the winget update rules and their history (`config/updates.json`), the settings and history of the Windows build policy (`config/windowsbuild.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
 
 After changing a setting in `docker-compose.yml`, run `docker compose up -d` again. To stop the tool:
 
@@ -672,7 +672,7 @@ The rules and their history are kept in `config/updates.json`. They are written 
 
 - **Remediations licence.** Detection scripts that run on a schedule need Windows Enterprise or Education E3/E5 (or equivalent) licences, on the Intune side and for the devices, as in the portal.
 - **App Installer with winget on the devices**, version **1.4.3132 or later** (the first release with `--disable-interactivity`). Older versions are reported as *winget is too old*. As SYSTEM, winget is only taken from `Program Files\WindowsApps\Microsoft.DesktopAppInstaller_*`, never from the `PATH`, and it is started in its own folder with a `PATH` that holds only the VCLibs framework it needs (`Microsoft.VCLibs.140.00.UWPDesktop_*`, taken from the same place), its own folder, `System32` and `Windows`: no DLL can come from a folder a user can write to. The user scope uses the winget of the user's own App Installer.
-- **Permissions**: the section needs `DeviceManagementScripts.Read.All` and `DeviceManagementManagedDevices.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts) and [Device inventory](#device-inventory)); setting up the collection needs `DeviceManagementScripts.ReadWrite.All`; pushing updates and ending a rule need `Group.ReadWrite.All` and `Device.Read.All` (see [Picking devices one by one](#picking-devices-one-by-one)). Without the read permissions the tab is **Locked** and says what to grant; with only the read ones, it opens without the set-up button and without the boxes to push.
+- **Permissions**: the section needs `DeviceManagementScripts.Read.All` and `DeviceManagementManagedDevices.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts) and [Device inventory](#device-inventory)); setting up the collection needs `DeviceManagementScripts.ReadWrite.All`; pushing updates and ending a rule need `Group.ReadWrite.All` and `Device.Read.All` (see [Picking devices one by one](#picking-devices-one-by-one)). Without the read permissions for winget the tab still opens on the Windows sub-tab when only the permissions of the Windows sub-tab are granted, and the winget sub-tab is then shown as **Locked** and says what to grant; with only the read ones, it opens without the set-up button and without the boxes to push.
 
 ### What to know
 
@@ -722,7 +722,7 @@ The tool only changes the build ranges of the policy it created. If the marker i
 In **automatic** mode the tool raises the ranges of the policy by itself, once a day, with nobody pressing a button.
 
 - **When**: at the first sign-in of an administrator whose token holds the permissions of the sub-tab (`DeviceManagementConfiguration.ReadWrite.All` and the device inventory one), then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background: the sign-in does not wait for it. Nothing happens while nobody signs in (there is no scheduler and no token is kept). In manual mode nothing is read.
-- **What it does**: it reads the catalog and the policy, and raises every range the policy already has when the proposed minimum of its version is higher. That is one change of the policy. The history gets a line marked *automatic* that names the account whose sign-in started the check, with the ranges before and after.
+- **What it does**: it reads the catalog, the policy and the device inventory (which decides the default versions), and raises every range the policy already has when the proposed minimum of its version is higher. Two ranges of one build that are raised to the same release become one range (same coverage); no range is otherwise removed. That is one change of the policy. The history gets a line marked *automatic* that names the account whose sign-in started the check, with the ranges before and after.
 - **What it never does**: lower a range, add a first range for a version, remove a range, touch a policy that does not carry the marker (`[iafd:windows-build]`), or create the policy. The first range of a version is always written by a manual apply (**Create the policy** writes them). Switching to automatic applies nothing at once: the next check does.
 - **What it says about what it leaves**: each allowed version whose range is left as it is (no range yet, proposal lower than the range, no release old enough) gets an INFO line in the container log.
 - **If it fails**: a Graph error or an expired session ends the check without counting it; the next sign-in tries again, and the container log says why (HTTP status and Graph code, never a token).
@@ -730,7 +730,7 @@ In **automatic** mode the tool raises the ranges of the policy by itself, once a
 ### What you need
 
 - The permission `DeviceManagementConfiguration.ReadWrite.All` (it reads the catalog and writes the policy; the read variant alone does not allow applying) and the one of the [device inventory](#device-inventory), which gives the counts per version. Without them the sub-tab is **Locked** and says what to grant; the **Updates** tab opens as soon as one of its two sub-tabs can be used.
-- Devices that report their OS version to Intune. The fleet is assumed to run Windows 11 only; a build of 22000 or more is read as Windows 11.
+- Devices that report their OS version to Intune. The fleet is assumed to run Windows 11 only; a build of 22000 or more is read as Windows 11. A device that is not on Windows 11 (Windows 10, for example) and that the policy targets is non-compliant: the page counts those devices in a note under the versions.
 
 <img src="docs/screenshots/en/29-windows-build-apply.png" alt="Windows sub-tab after creating the policy, assigning a pilot group, a shorter delay and one version left out: the preview of the apply lists the raise of the minimum build, the range that would be removed and the three Windows 11 devices that would be left without a range" width="780">
 
@@ -818,7 +818,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 ### Microsoft Entra ID
 
 - **Assignment required (required).** See [Who can sign in](#who-can-sign-in).
-- **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the devices it targets: grant `DeviceManagementScripts.Read.All` instead if you only read results. `DeviceManagementManagedDevices.PrivilegedOperations.All`, needed by an older version, is no longer used: remove it. After any change, click **Grant admin consent** again and sign in to the tool again.
+- **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the devices it targets: grant `DeviceManagementScripts.Read.All` instead if you only read results. `DeviceManagementConfiguration.ReadWrite.All`, needed by the Windows sub-tab, is the broadest optional grant: it lets the signed-in person change any configuration or compliance policy of the tenant. `DeviceManagementManagedDevices.PrivilegedOperations.All`, needed by an older version, is no longer used: remove it. After any change, click **Grant admin consent** again and sign in to the tool again.
 - **Delegated permissions only, no secret.** The registration must show only *Delegated* permissions, never *Application* ones, and **Certificates & secrets** must stay empty. A secret with application permissions would give the whole tenant to whoever reads it, with no sign-in and no MFA.
 - **No public client flows.** Under **Authentication → Advanced settings**, keep **Allow public client flows** set to **No**: it blocks the device code flow, often used for phishing, with this client ID.
 - **One app registration for this tool alone**, with a redirect URI that is exactly `<PUBLIC_URL>/auth/callback`. Remove the redirect URIs you no longer use.
@@ -851,7 +851,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 ### The `config` folder
 
-It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection or change the groups that get an application. On Linux:
+It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json`, `windowsbuild.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection, change the groups that get an application, or switch the Windows build policy to automatic mode with a 0-day delay (`windowsbuild.json`). On Linux:
 
 ```bash
 chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*
