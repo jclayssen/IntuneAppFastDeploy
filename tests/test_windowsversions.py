@@ -51,3 +51,33 @@ def test_end_of_support_comes_from_feature_items():
     assert windowsversions.end_of_support(items) == {
         ("Windows 11", "24H2"): datetime(2027, 10, 12, tzinfo=UTC)
     }
+
+
+def test_exploited_vulnerabilities_are_deduplicated_in_catalog_order():
+    item = _item("KB1", 7171, exploited=("CVE-2", "CVE-1", "CVE-2"))
+    row = windowsversions.catalog_revisions([item])[26100][0]
+    assert row.exploited == ("CVE-2", "CVE-1")
+
+
+def test_a_severity_that_is_not_a_string_gives_an_empty_one():
+    item = _item("KB1", 7171, severity="x")
+    item["cveSeverityInformation"]["maxSeverityLevel"] = 3
+    assert windowsversions.catalog_revisions([item])[26100][0].severity == ""
+
+
+def test_end_of_support_keeps_the_latest_date_of_a_duplicate():
+    items = [
+        feature_item("Windows 11, version 24H2", "2027-10-12T00:00:00Z"),
+        feature_item("Windows 11, version 24H2", "2028-10-12T00:00:00Z"),
+        feature_item("Windows 11, version 24H2", "2026-10-12T00:00:00Z"),
+    ]
+    assert windowsversions.end_of_support(items) == {
+        ("Windows 11", "24H2"): datetime(2028, 10, 12, tzinfo=UTC)
+    }
+
+
+def test_end_of_support_reads_windows_10():
+    items = [feature_item("Windows 10, version 22H2", "2025-10-14T00:00:00Z")]
+    assert windowsversions.end_of_support(items) == {
+        ("Windows 10", "22H2"): datetime(2025, 10, 14, tzinfo=UTC)
+    }

@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from .windowsbuild import parse_date
+from .windowsbuild import parse_date, revision_fields
 
 SEVERITIES = ("low", "moderate", "important", "critical")  # increasing
 PRODUCTS = ("Windows 10", "Windows 11")
@@ -32,10 +32,6 @@ class CatalogRevision:
     severity: str
 
 
-def _int(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _exploited(info: object) -> tuple[str, ...]:
     cves = info.get("exploitedCves") if isinstance(info, dict) else None
     found: list[str] = []
@@ -53,25 +49,17 @@ def _severity(info: object) -> str:
 
 def _revision_of(rev: object, entry: dict) -> CatalogRevision | None:
     """One product revision of a quality item, or None when unusable."""
-    if not isinstance(rev, dict) or rev.get("productName") not in PRODUCTS:
+    fields = revision_fields(rev)
+    if fields is None or fields.product not in PRODUCTS:
         return None
-    version, build = rev.get("versionName"), rev.get("osBuild")
-    released = parse_date(rev.get("releaseDateTime"))
-    if not isinstance(version, str) or not version or not isinstance(build, dict):
-        return None
-    number, revision = _int(build.get("buildNumber")), _int(build.get("updateBuildRevision"))
-    if number is None or revision is None or released is None:
-        return None
-    article = rev.get("knowledgeBaseArticle")
-    kb = article.get("articleId") if isinstance(article, dict) else None
     info = entry.get("cveSeverityInformation")
     return CatalogRevision(
-        product=rev["productName"],
-        version=version,
-        build=number,
-        revision=revision,
-        kb=kb if isinstance(kb, str) else "",
-        released=released,
+        product=fields.product,
+        version=fields.version,
+        build=fields.build,
+        revision=fields.revision,
+        kb=fields.kb,
+        released=fields.released,
         security=entry.get("classification") == "security",
         monthly=entry.get("qualityUpdateCadence") == "monthly",
         exploited=_exploited(info),
