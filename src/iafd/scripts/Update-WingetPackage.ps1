@@ -13,6 +13,9 @@
                  --accept-package-agreements --accept-source-agreements --disable-interactivity
                  Exits 0 (done, or nothing to do), 3010 (restart needed), 1641 (restart
                  started), 1618 (retry later: in use, another install, time-out), else 1.
+                 "Nothing to do" is checked with winget list: winget also says so when a
+                 newer version exists but none of its installers fits the device (another
+                 scope, architecture or installer type), and then nothing was installed.
     Detect       Intune detection rule: writes "Up to date: <version>" when the installed
                  version is the target or later, nothing otherwise. Always exits 0.
     Requirement  Intune requirement rule: "present" when winget lists the package,
@@ -202,6 +205,7 @@ function ConvertTo-IntuneExitCode {
     if ($TimedOut) { return 1618 }
     $map = @{
         0          = 0
+        # Nothing to do, once Invoke-Install has checked it (Test-NothingToDoCode).
         0x8A15002B = 0      # APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE
         0x8A150014 = 0      # APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
         # 0x8A15010D APPINSTALLER_CLI_ERROR_INSTALL_ALREADY_INSTALLED ("Another version of
@@ -215,6 +219,45 @@ function ConvertTo-IntuneExitCode {
         0x8A150103 = 1618   # APPINSTALLER_CLI_ERROR_INSTALL_FILE_IN_USE
     }
     if ($map.ContainsKey($WingetCode)) { return [int]$map[$WingetCode] }
+    return 1
+}
+
+function Test-NothingToDoCode {
+    # Whether winget upgrade ended saying it had nothing to install: UPDATE_NOT_APPLICABLE
+    # (0x8A15002B) or NO_APPLICATIONS_FOUND (0x8A150014).
+    param([int]$WingetCode)
+    return ($WingetCode -eq 0x8A15002B -or $WingetCode -eq 0x8A150014)
+}
+
+function Test-AtTarget {
+    # Whether an installed version (Get-InstalledVersion) is the target or later; a version
+    # winget only approximates or cuts ('?') is not, nor no version at all.
+    param([AllowEmptyString()][string]$Version, [string]$Target)
+    if ([string]::IsNullOrEmpty($Version) -or $Version -eq '?') { return $false }
+    return ((Compare-WingetVersion -A $Version -B $Target) -ge 0)
+}
+
+function Confirm-NothingToDo {
+    # The exit code for Intune once winget upgrade said it had nothing to do: 0 when winget
+    # lists the package at the target or later, else 1. winget says the same when a newer
+    # version exists but none of its installers fits the device (for instance a manifest
+    # that only declares the user scope, for the machine scope): exiting 0 then made Intune
+    # run the detection on the old version and report 0x87D1041C (not detected after
+    # installation) for an update that never ran.
+    param([string]$WingetPath, [object]$Settings)
+    $target = [string]$Settings.target
+    try { $version = Get-InstalledVersion -WingetPath $WingetPath -Id $Settings.package_id -Scope $Settings.scope }
+    catch { Write-Log ('installed version not checked: ' + $_.Exception.Message); return 1 }
+    if (Test-AtTarget -Version $version -Target $target) {
+        Write-Log ('already up to date: ' + $version)
+        return 0
+    }
+    if ($null -eq $version) { Write-Log 'update not installed: winget lists no installed version' }
+    elseif ($version -eq '?') { Write-Log 'update not installed: winget only approximates the installed version' }
+    else {
+        Write-Log ('update not installed: ' + $version + ' is below ' + $target + '; winget found no installer of the ' +
+            'new version that fits this device (scope ' + $Settings.scope + ', architecture, installer type)')
+    }
     return 1
 }
 
@@ -236,6 +279,9 @@ function Invoke-Install {
     if ($run.TimedOut) { Write-Log 'winget upgrade did not finish in time; its processes were ended' }
     else { Write-Log ('winget upgrade exit code ' + (Format-ExitCode -Code ([int]$run.ExitCode))) }
     $code = ConvertTo-IntuneExitCode -WingetCode ([int]$run.ExitCode) -TimedOut $run.TimedOut
+    if (-not $run.TimedOut -and (Test-NothingToDoCode -WingetCode ([int]$run.ExitCode))) {
+        $code = Confirm-NothingToDo -WingetPath $path -Settings $Settings
+    }
     Write-Log ('exit code for Intune: ' + $code)
     return New-UpdateResult -ExitCode $code
 }
@@ -246,8 +292,7 @@ function Invoke-Detect {
     if ($null -eq $path) { return New-UpdateResult }
     try { $version = Get-InstalledVersion -WingetPath $path -Id $Settings.package_id -Scope $Settings.scope }
     catch { Write-Log ('Detect: ' + $_.Exception.Message); return New-UpdateResult }
-    if ($null -eq $version -or $version -eq '?') { return New-UpdateResult }
-    if ((Compare-WingetVersion -A $version -B ([string]$Settings.target)) -lt 0) { return New-UpdateResult }
+    if (-not (Test-AtTarget -Version $version -Target ([string]$Settings.target))) { return New-UpdateResult }
     return New-UpdateResult -Output ('Up to date: ' + $version)
 }
 

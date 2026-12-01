@@ -151,9 +151,81 @@ Describe 'Installing the update' {
         Should -Invoke Find-Winget -ParameterFilter { $Scope -eq 'user' }
     }
 
+    It 'maps <Name> to 0 before checking the installed version' -ForEach @(
+        @{ Name = 'UPDATE_NOT_APPLICABLE'; Code = -1978335189 }   # 0x8A15002B
+        @{ Name = 'NO_APPLICATIONS_FOUND'; Code = -1978335212 }   # 0x8A150014
+    ) {
+        ConvertTo-IntuneExitCode -WingetCode $Code -TimedOut $false | Should -Be 0
+        Test-NothingToDoCode -WingetCode $Code | Should -BeTrue
+    }
+
+    It 'does not check the installed version after any other code' {
+        foreach ($code in @(0, 1, -1978334963, -1978334967, $script:SourceDataMissing)) {
+            Test-NothingToDoCode -WingetCode $code | Should -BeFalse -Because $code
+        }
+    }
+
+    It 'exits 0 when winget has nothing to do (<Name>) and the package is at the target' -ForEach @(
+        @{ Name = 'UPDATE_NOT_APPLICABLE'; Code = -1978335189 }
+        @{ Name = 'NO_APPLICATIONS_FOUND'; Code = -1978335212 }
+    ) {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-found.txt')
+        Mock Invoke-Winget { [pscustomobject]@{ ExitCode = $Code; Lines = [string[]]@('No available upgrade found.'); TimedOut = $false } } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds } -ParameterFilter { $Arguments[0] -ne 'upgrade' }
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '2.45.2')).ExitCode | Should -Be 0
+        $expected = @('list', '--id', 'Git.Git', '--exact', '--scope', 'machine', '--source', 'winget',
+            '--accept-source-agreements', '--disable-interactivity')
+        (Get-FakeArgument) -join "`n" | Should -Be ($expected -join "`n")
+        Read-Log | Should -Match 'already up to date: 2\.45\.2'
+    }
+
+    It 'exits 1 when winget finds no installer that fits and the package is below the target' {
+        # A newer version whose installers all declare another scope (or architecture, or
+        # installer type): winget upgrade answers UPDATE_NOT_APPLICABLE and installs nothing.
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-found.txt')
+        $lines = [string[]]@('No applicable upgrade found.', 'A newer package version is available in a configured source, but it does not apply to your system or requirements.')
+        Mock Invoke-Winget { [pscustomobject]@{ ExitCode = -1978335189; Lines = $lines; TimedOut = $false } } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds } -ParameterFilter { $Arguments[0] -ne 'upgrade' }
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '2.47.1')).ExitCode | Should -Be 1
+        $log = Read-Log
+        $log | Should -Match 'not installed: 2\.45\.2 is below 2\.47\.1'
+        $log | Should -Match 'exit code for Intune: 1'
+    }
+
+    It 'exits 1 when winget has nothing to do but no longer lists the package' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-none.txt') -ExitCode $script:NoApplicationsFound
+        (Invoke-Main -Action Install -Settings (New-Settings)).ExitCode | Should -Be 1
+        Read-Log | Should -Match 'not installed: winget lists no installed version'
+    }
+
+    It 'exits 1 when winget has nothing to do but the installed version cannot be read' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-approx.txt')
+        Mock Invoke-Winget { [pscustomobject]@{ ExitCode = -1978335189; Lines = [string[]]@(); TimedOut = $false } } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds } -ParameterFilter { $Arguments[0] -ne 'upgrade' }
+        $settings = New-Settings -Target '1.0'
+        $settings.package_id = 'Mozilla.Firefox'
+        (Invoke-Main -Action Install -Settings $settings).ExitCode | Should -Be 1
+        Read-Log | Should -Match 'not installed: winget only approximates'
+    }
+
+    It 'exits 1 when winget has nothing to do but winget list fails' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -ExitCode $script:SourceDataMissing
+        Mock Invoke-Winget { [pscustomobject]@{ ExitCode = -1978335189; Lines = [string[]]@(); TimedOut = $false } } -ParameterFilter { $Arguments[0] -eq 'upgrade' }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds } -ParameterFilter { $Arguments[0] -ne 'upgrade' }
+        (Invoke-Main -Action Install -Settings (New-Settings)).ExitCode | Should -Be 1
+        Read-Log | Should -Match 'installed version not checked: winget list failed: 0x8A15000F'
+    }
+
+    It 'tells whether a version is at the target' {
+        Test-AtTarget -Version '2.47.1' -Target '2.47.1' | Should -BeTrue
+        Test-AtTarget -Version '2.48' -Target '2.47.1' | Should -BeTrue
+        Test-AtTarget -Version '2.45.2' -Target '2.47.1' | Should -BeFalse
+        Test-AtTarget -Version '6.0.0-beta4' -Target '6.0.0-beta4.1' | Should -BeFalse
+        Test-AtTarget -Version '?' -Target '1.0' | Should -BeFalse
+        Test-AtTarget -Version $null -Target '1.0' | Should -BeFalse
+    }
+
     It 'maps <Name> to <Expected>' -ForEach @(
-        @{ Name = 'UPDATE_NOT_APPLICABLE'; Code = -1978335189; Expected = 0 }                # 0x8A15002B
-        @{ Name = 'NO_APPLICATIONS_FOUND'; Code = -1978335212; Expected = 0 }                # 0x8A150014
         @{ Name = 'INSTALL_ALREADY_INSTALLED'; Code = -1978334963; Expected = 1 }            # 0x8A15010D
         @{ Name = 'INSTALL_REBOOT_REQUIRED_TO_FINISH'; Code = -1978334967; Expected = 3010 } # 0x8A150109
         @{ Name = 'INSTALL_REBOOT_REQUIRED_FOR_INSTALL'; Code = -1978334966; Expected = 3010 } # 0x8A15010A
