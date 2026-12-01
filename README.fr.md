@@ -721,7 +721,13 @@ L'outil ne modifie que les plages de builds de la stratégie qu'il a créée. Si
 
 ### Mode automatique
 
-En mode **automatique**, l'outil applique la proposition **une fois par jour, à la première connexion d'un administrateur** qui a les autorisations, et l'historique nomme ce compte. Il ne fait que **relever** des plages qui existent déjà : il n'en baisse jamais, n'ajoute pas de première plage pour une version et n'en supprime aucune ; la première plage d'une version s'écrit donc toujours par une application manuelle.
+En mode **automatique**, l'outil relève de lui-même les plages de la stratégie, une fois par jour, sans que personne n'appuie sur un bouton.
+
+- **Quand** : à la première connexion d'un administrateur dont le jeton porte les autorisations du sous-onglet (`DeviceManagementConfiguration.ReadWrite.All` et celle de l'inventaire des postes), puis à la première connexion une fois 24 heures écoulées depuis la dernière vérification terminée. La vérification tourne en arrière-plan : la connexion ne l'attend pas. Rien ne se passe tant que personne ne se connecte (il n'y a pas de planificateur et aucun jeton n'est conservé). En mode manuel, rien n'est lu.
+- **Ce qu'il fait** : il lit le catalogue et la stratégie, et relève chaque plage que la stratégie a déjà quand le minimum proposé pour sa version est plus haut. C'est une seule modification de la stratégie. L'historique reçoit une ligne marquée *automatique* qui nomme le compte dont la connexion a lancé la vérification, avec les plages avant et après.
+- **Ce qu'il ne fait jamais** : baisser une plage, ajouter une première plage pour une version, supprimer une plage, toucher une stratégie qui ne porte pas le marqueur (`[iafd:windows-build]`), ni créer la stratégie. La première plage d'une version s'écrit toujours par une application manuelle (**Créer la stratégie** les écrit). Passer en automatique n'applique rien tout de suite : c'est la vérification suivante qui le fait.
+- **Ce qu'il dit de ce qu'il laisse** : chaque version autorisée dont la plage reste telle quelle (pas encore de plage, proposition plus basse que la plage, aucune publication assez ancienne) a une ligne INFO dans le journal du conteneur.
+- **En cas d'échec** : une erreur Graph ou une session expirée termine la vérification sans la compter ; la connexion suivante réessaie, et le journal du conteneur dit pourquoi (statut HTTP et code Graph, jamais un jeton).
 
 ### Ce qu'il faut
 

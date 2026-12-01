@@ -719,7 +719,13 @@ The tool only changes the build ranges of the policy it created. If the marker i
 
 ### Automatic mode
 
-In **automatic** mode the tool applies the proposal **once a day, at the first sign-in of an administrator** who holds the permissions, and the history names that account. It only **raises** ranges that already exist: it never lowers one, never adds a first range for a version and never removes one, so the first range of a version is always written by a manual apply.
+In **automatic** mode the tool raises the ranges of the policy by itself, once a day, with nobody pressing a button.
+
+- **When**: at the first sign-in of an administrator whose token holds the permissions of the sub-tab (`DeviceManagementConfiguration.ReadWrite.All` and the device inventory one), then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background: the sign-in does not wait for it. Nothing happens while nobody signs in (there is no scheduler and no token is kept). In manual mode nothing is read.
+- **What it does**: it reads the catalog and the policy, and raises every range the policy already has when the proposed minimum of its version is higher. That is one change of the policy. The history gets a line marked *automatic* that names the account whose sign-in started the check, with the ranges before and after.
+- **What it never does**: lower a range, add a first range for a version, remove a range, touch a policy that does not carry the marker (`[iafd:windows-build]`), or create the policy. The first range of a version is always written by a manual apply (**Create the policy** writes them). Switching to automatic applies nothing at once: the next check does.
+- **What it says about what it leaves**: each allowed version whose range is left as it is (no range yet, proposal lower than the range, no release old enough) gets an INFO line in the container log.
+- **If it fails**: a Graph error or an expired session ends the check without counting it; the next sign-in tries again, and the container log says why (HTTP status and Graph code, never a token).
 
 ### What you need
 
