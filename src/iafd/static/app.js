@@ -484,7 +484,7 @@ async function showApps(flash = null) {
               "td",
               {},
               h("span", { class: `badge ${app.assigned ? "ok" : "idle"}` }, t(app.assigned ? "apps.assigned" : "apps.unassigned")),
-              app.superseded_count ? [" ", h("span", { class: "badge superseded" }, t("apps.superseded"))] : null,
+              app.superseded ? [" ", h("span", { class: "badge superseded" }, t("apps.superseded"))] : null,
             ),
             h("td", { class: "actions" }, button(t("action.update"), () => showWizard(app.id), "small ghost")),
           ),

@@ -62,6 +62,15 @@ def test_app_list_and_detail(client):
     assert detail["app"]["detection"]["type"] == "msi"
 
 
+def test_only_the_older_version_is_marked_superseded(client):
+    # 7-Zip 23.01 (app-2) supersedes 22.01 (app-1). Intune counts on the newer app the
+    # apps it supersedes (supersededAppCount), and on the older one the apps that
+    # supersede it (supersedingAppCount): the badge belongs to the older one.
+    apps = {app["id"]: app for app in client.get("/api/apps").json()["apps"]}
+    assert apps["app-1"]["superseded"] is True
+    assert apps["app-2"]["superseded"] is False
+
+
 def test_rollout_groups_are_validated(client):
     bad = {"pilot": {"targets": [{"type": "group", "id": "nope"}]}}
     response = client.put("/api/apps/app-2/rollout", json=bad)

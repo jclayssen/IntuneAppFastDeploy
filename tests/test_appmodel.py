@@ -18,6 +18,22 @@ def exe_analysis(version="2.0"):
     }
 
 
+@pytest.mark.parametrize(
+    ("counts", "superseded"),
+    [
+        # Seen on a real tenant: the newer app carries supersededAppCount (what it replaces).
+        ({"supersededAppCount": 1, "supersedingAppCount": 0}, False),
+        # The older app carries supersedingAppCount (what replaces it).
+        ({"supersededAppCount": 0, "supersedingAppCount": 1}, True),
+        # In the middle of a chain: replaced, and replacing an older one.
+        ({"supersededAppCount": 1, "supersedingAppCount": 1}, True),
+        ({}, False),
+    ],
+)
+def test_an_app_is_superseded_when_another_app_supersedes_it(counts, superseded):
+    assert appmodel.summarize({"id": "a", **counts})["superseded"] is superseded
+
+
 def file_rule(operation="version", operator="greaterThanOrEqual", value="1.0"):
     return {
         "@odata.type": appmodel.RULE_FILE,

@@ -710,6 +710,26 @@ class FakeIntune:
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
 
+    def _with_counts(self, app: dict) -> dict:
+        """The app with the supersedence counts Intune computes (as seen on a real tenant):
+        ``supersededAppCount`` on the app that supersedes (how many it replaces) and
+        ``supersedingAppCount`` on the app replaced (how many replace it)."""
+
+        def supersedence(items: list[dict]) -> list[dict]:
+            return [
+                i for i in items if i.get("@odata.type") == "#microsoft.graph.mobileAppSupersedence"
+            ]
+
+        app_id = app["id"]
+        replaces = len(supersedence(self.relationships.get(app_id, [])))
+        replaced_by = sum(
+            1
+            for items in self.relationships.values()
+            for item in supersedence(items)
+            if item["targetId"] == app_id
+        )
+        return {**app, "supersededAppCount": replaces, "supersedingAppCount": replaced_by}
+
     def _relationships_of(self, app_id: str) -> list[dict]:
         result = []
         for item in self.relationships.get(app_id, []):
@@ -763,7 +783,9 @@ class FakeIntune:
         if path == "" and method == "GET":
             if self.refuse_app_list:
                 return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
-            return httpx.Response(200, json={"value": list(self.apps.values())})
+            return httpx.Response(
+                200, json={"value": [self._with_counts(app) for app in self.apps.values()]}
+            )
         if path == "" and method == "POST":
             for forbidden in ("id", "committedContentVersion", "isAssigned", "detectionRules"):
                 assert forbidden not in body, forbidden
@@ -781,7 +803,7 @@ class FakeIntune:
         app = self.apps[app_id]
 
         if rest == "" and method == "GET":
-            return httpx.Response(200, json=app)
+            return httpx.Response(200, json=self._with_counts(app))
         if rest == "" and method == "PATCH":
             if self.refuse_app_patch:
                 return httpx.Response(403, json={"error": {"code": "Forbidden", "message": app_id}})
