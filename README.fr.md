@@ -1015,7 +1015,7 @@ Organisation :
 | `src/iafd/winget.py`, `updatesweb.py`, `static/updates.js`, `scripts/winget/Winget-Common.ps1`, `scripts/detections/Get-WingetUpdates.ps1` | Onglet Mises à jour : Id et versions winget, les scripts de collecte et ce qu'ils rapportent, la page |
 | `src/iafd/updaterule.py`, `updatepush.py`, `updatesweep.py`, `updaterulesweb.py`, `scripts/Update-WingetPackage.ps1`, `static/updaterules.js` | Déploiement des mises à jour winget : la règle et son application Intune, le déploiement, la fin quotidienne et l'expiration, leurs routes, les pages des règles |
 | `src/iafd/devicegroups.py`, `dailycheck.py` | Groupes d'appareils des règles de désinstallation et de mise à jour ; la vérification quotidienne à la connexion |
-| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Sous-onglet Windows : les seuils d'après le catalogue, la stratégie, la vue du parc, les routes, la page |
+| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `windowsbuildcheck.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Sous-onglet Windows : les seuils d'après le catalogue, la stratégie, la vue du parc, les routes, le relèvement automatique quotidien, la page |
 | `src/iafd/static/`, `src/iafd/locales/` | Interface et ses textes |
 
 Régénérer les captures d'écran du README après un changement d'interface (demande Node.js et Playwright ; relancez la démonstration avant chaque langue pour repartir des mêmes données) :

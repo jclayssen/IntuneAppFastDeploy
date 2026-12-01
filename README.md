@@ -1013,7 +1013,7 @@ Layout:
 | `src/iafd/winget.py`, `updatesweb.py`, `static/updates.js`, `scripts/winget/Winget-Common.ps1`, `scripts/detections/Get-WingetUpdates.ps1` | Updates tab: winget Ids and versions, the collectors and what they report, the page |
 | `src/iafd/updaterule.py`, `updatepush.py`, `updatesweep.py`, `updaterulesweb.py`, `scripts/Update-WingetPackage.ps1`, `static/updaterules.js` | Pushing winget updates: the rule and its Intune application, the push, the daily end and expiry, their routes, the rule pages |
 | `src/iafd/devicegroups.py`, `dailycheck.py` | Device groups of removal and update rules; the once-a-day check at sign-in |
-| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Windows sub-tab: the thresholds from the catalog, the policy, the fleet view, the routes, the page |
+| `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `windowsbuildcheck.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Windows sub-tab: the thresholds from the catalog, the policy, the fleet view, the routes, the daily automatic raise, the page |
 | `src/iafd/static/`, `src/iafd/locales/` | Interface and its texts |
 
 Regenerate the README screenshots after an interface change (needs Node.js and Playwright; restart the demo before each language so it starts from the same data):
