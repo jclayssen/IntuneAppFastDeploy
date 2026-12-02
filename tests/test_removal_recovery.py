@@ -79,7 +79,8 @@ def sign_in(client, days_later: float):
 
 
 def removals(client) -> dict:
-    return client.get("/api/removals").json()
+    """What the Removals section shows when it opens: the rules, read back first."""
+    return client.post("/api/removals/recover").json()
 
 
 def graph_of(client) -> Graph:
@@ -248,7 +249,7 @@ def test_an_application_published_before_the_duration_was_written_never_ends(cli
     assert rule_id in intune.apps
 
     # Changing its settings leaves the duration as unknown as it was.
-    body = {"config": {"names": [JAVA, "Java 8"]}, "confirm": JAVA}
+    body = {"config": {"names": [JAVA, "Java 8"]}, "confirm": f"{JAVA} +1"}
     assert wait(client, client.put(f"/api/removals/{rule_id}", json=body).json())["state"] == "done"
     assert intune.apps[rule_id]["description"].startswith("Removes this software")
 
@@ -256,7 +257,7 @@ def test_an_application_published_before_the_duration_was_written_never_ends(cli
 def test_changing_a_rule_keeps_its_duration_in_intune(client):
     intune = client.app.state.intune
     rule_id = create_rule(client)
-    body = {"config": {"names": [JAVA, "Java 8"]}, "confirm": JAVA}
+    body = {"config": {"names": [JAVA, "Java 8"]}, "confirm": f"{JAVA} +1"}
     assert wait(client, client.put(f"/api/removals/{rule_id}", json=body).json())["state"] == "done"
     assert intune.apps[rule_id]["description"].startswith(ONE_OFF)
 
@@ -334,6 +335,21 @@ def test_other_applications_are_left_alone(client):
     assert removals(client)["rules"] == []
     reads = [path for method, path in intune.calls[before:] if method == "GET" and path != ""]
     assert reads == []  # no removal application: none was opened
+
+
+def test_listing_the_rules_writes_nothing_and_reading_them_back_is_a_post(client):
+    """A GET only reads: the rules another instance made are read back by a POST."""
+    rule_id = create_rule(client)
+    new_instance(client)
+    path = client.app.state.settings.config_dir / "removals.json"
+
+    listed = client.get("/api/removals").json()
+
+    assert listed["rules"] == [] and not path.exists()
+    unasked = client.post("/api/removals/recover", headers={"X-IAFD": ""})
+    assert unasked.status_code == 403 and not path.exists()
+    assert [rule["id"] for rule in removals(client)["rules"]] == [rule_id]
+    assert [rule["id"] for rule in client.get("/api/removals").json()["rules"]] == [rule_id]
 
 
 def test_intune_is_read_again_only_after_a_few_minutes(client):
@@ -515,6 +531,51 @@ def test_picking_devices_is_refused_while_the_groups_cannot_be_read(client):
     refused = client.post(f"/api/removals/{rule_id}/devices", json={"device_ids": [third]})
     assert refused.json()["error"]["code"] == "error.removal_incomplete"
     assert len(intune.groups) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("description", "Laptops of the accounting team"),
+        ("groupTypes", ["DynamicMembership"]),
+        ("mailEnabled", True),
+        ("securityEnabled", False),
+    ],
+)
+def test_a_group_the_tool_did_not_make_as_it_makes_its_own_is_never_its_device_group(
+    client, field, value
+):
+    """Name and nickname can be copied: the description and the kind of group must match too."""
+    intune = client.app.state.intune
+    create_rule(client, devices=["PC-COMPTA-02"])
+    [group] = intune.groups.values()
+    group[field] = value
+    new_instance(client)
+    [rule] = removals(client)["rules"]
+    assert "device_group" not in rule
+
+
+def test_two_groups_that_both_look_like_its_device_group_leave_it_without_one(client, caplog):
+    """Which one the tool made cannot be told: neither is taken, so neither is ever deleted."""
+    caplog.set_level(logging.WARNING, logger="iafd.removals")
+    intune = client.app.state.intune
+    rule_id = create_rule(client, devices=["PC-COMPTA-02"])
+    [(group_id, group)] = intune.groups.items()
+    twin_id = "44444444-4444-4444-4444-999999999999"
+    intune.groups[twin_id] = {**group, "members": set()}
+    [assignment] = intune.assignments[rule_id]
+    intune.assignments[rule_id].append(
+        {**assignment, "id": "twin", "target": {**assignment["target"], "groupId": twin_id}}
+    )
+    new_instance(client)
+
+    [rule] = removals(client)["rules"]
+
+    assert "device_group" not in rule
+    assert {target["id"] for target in rule["targets"]} == {group_id, twin_id}
+    assert f"removal application {rule_id}: several groups look like its device group" in (
+        caplog.text
+    )
 
 
 def test_a_group_named_like_the_tools_but_not_its_own_is_never_its_device_group(client):

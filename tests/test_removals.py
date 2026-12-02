@@ -1000,3 +1000,153 @@ def test_devices_added_to_the_group_count_as_a_change_even_if_the_assignment_fai
     rule = client.get(f"/api/removals/{rule_id}").json()["rule"]
     assert [item["id"] for item in rule["device_group"]["devices"]] == [device]
     assert rule["changed_at"] >= rule["created_at"]
+
+
+def test_a_rule_whose_software_became_protected_is_not_aimed_anywhere_new(client):
+    """Protected after the rule was made: its targets and devices can no longer change."""
+    intune = client.app.state.intune
+    name = "Google Chrome"
+    rule_id = create_rule(client, name)
+    device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+    before = list(intune.assignments[rule_id])
+    (client.app.state.settings.config_dir / "protected.txt").write_text(name + "\n", "utf-8")
+
+    retargeted = client.put(
+        f"/api/removals/{rule_id}/targets", json={"targets": [{"type": "allDevices"}]}
+    )
+    picked = client.post(f"/api/removals/{rule_id}/devices", json={"device_ids": [device]})
+
+    for refused in (retargeted, picked):
+        assert refused.status_code == 400
+        assert refused.json()["error"] == {"code": "error.removal_protected", "detail": name}
+    assert intune.assignments[rule_id] == before and intune.groups == {}
+    assert "changed_at" not in client.get(f"/api/removals/{rule_id}").json()["rule"]
+    # Ending it stays possible.
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+
+
+@pytest.mark.parametrize("had_group", [False, True])
+def test_a_rule_ended_while_devices_are_added_is_not_brought_back(client, monkeypatch, had_group):
+    """Ended from another page (or by the daily check) meanwhile: its copy is not saved."""
+    from iafd import devicegroups
+    from iafd.store import RemovalStore
+
+    intune = client.app.state.intune
+    rule_id = create_rule(client, "Google Chrome")
+    devices = client.get(f"/api/removals/{rule_id}/devices").json()["devices"]
+    if had_group:
+        body = {"device_ids": [devices[0]["id"]]}
+        assert client.post(f"/api/removals/{rule_id}/devices", json=body).status_code == 200
+    groups_before = set(intune.groups)
+    other_page = RemovalStore(client.app.state.settings.config_dir)
+    add_devices = devicegroups.add_devices
+
+    def ended_meanwhile(*args, **kwargs):
+        added = add_devices(*args, **kwargs)
+        other_page.end(rule_id, {"id": rule_id, "label": "Google Chrome"})
+        return added
+
+    monkeypatch.setattr(devicegroups, "add_devices", ended_meanwhile)
+    body = {"device_ids": [devices[1]["id"]]}
+
+    refused = client.post(f"/api/removals/{rule_id}/devices", json=body)
+
+    assert refused.json()["error"]["code"] == "error.removal_not_found"
+    assert client.get("/api/removals").json()["rules"] == []
+    # A group made for it a moment ago goes; one it already had is left to its ending.
+    assert set(intune.groups) == groups_before
+
+
+def test_ending_a_rule_that_has_a_device_group_needs_the_group_permissions(client):
+    """Its group is deleted with it: only by someone allowed to (as for update rules)."""
+    intune = client.app.state.intune
+    rule_id = create_rule(client, "Google Chrome")
+    device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+    body = {"device_ids": [device]}
+    assert client.post(f"/api/removals/{rule_id}/devices", json=body).status_code == 200
+    plain = create_rule(client, "Zoom Workplace")
+    session = client.app.state.demo_auth.session(None)
+    session.permissions = frozenset([BASE_PERMISSION, INVENTORY_PERMISSION])
+
+    refused = client.post(f"/api/removals/{rule_id}/finish")
+
+    assert refused.status_code == 403
+    assert refused.json()["error"] == {
+        "code": "error.permission_missing",
+        "detail": "Group.ReadWrite.All, Device.Read.All",
+    }
+    assert rule_id in intune.apps and len(intune.groups) == 1
+    assert {rule["id"] for rule in client.get("/api/removals").json()["rules"]} == {rule_id, plain}
+    # A rule without a device group ends as before.
+    assert client.post(f"/api/removals/{plain}/finish").json() == {"ok": True}
+
+
+def test_the_typed_confirmation_counts_every_name_of_the_rule(client):
+    """Typing the first name alone would also confirm the names after it, unseen."""
+    intune = client.app.state.intune
+    names = ["Java 8 Update 201 (64-bit)", "Java 8 Update 201", "Java 8"]
+    config = {"names": names}
+    preview = client.post("/api/removals/preview", json={"config": config}).json()
+    assert preview["confirm"] == "Java 8 Update 201 (64-bit) +2"
+    single = client.post("/api/removals/preview", json={"config": {"names": names[:1]}}).json()
+    assert single["confirm"] == names[0]  # one name: typed as it always was
+    before = len(intune.apps)
+
+    for typed in (names[0], "Java 8 Update 201 (64-bit) +1", "Java 8 Update 201 (64-bit) +3"):
+        refused = client.post("/api/removals", json={"config": config, "confirm": typed})
+        assert refused.json()["error"]["code"] == "error.removal_confirm", typed
+    assert len(intune.apps) == before
+
+    body = {"config": config, "confirm": "java 8 update 201 (64-bit) +2"}
+    job = wait(client, client.post("/api/removals", json=body).json())
+    assert job["state"] == "done", job
+    rule_id = job["result"]["removal"]["id"]
+
+    # Changing a rule asks the same.
+    changed = {"config": {"names": names[:2]}, "confirm": names[0]}
+    refused = client.put(f"/api/removals/{rule_id}", json=changed)
+    assert refused.json()["error"]["code"] == "error.removal_confirm"
+    changed["confirm"] = names[0] + " +1"
+    assert wait(client, client.put(f"/api/removals/{rule_id}", json=changed).json())["state"] == (
+        "done"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "Accounting laptops"),
+        ("description", "Laptops of the accounting team"),
+        ("groupTypes", ["DynamicMembership"]),
+    ],
+)
+def test_a_device_group_changed_into_another_group_is_left_when_the_rule_ends(
+    client, caplog, field, value
+):
+    """Renamed or reused in Entra ID since: it is no longer the tool's to delete."""
+    caplog.set_level(logging.WARNING, logger="iafd.removals")
+    intune = client.app.state.intune
+    rule_id = create_rule(client, "Google Chrome")
+    device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+    picked = client.post(f"/api/removals/{rule_id}/devices", json={"device_ids": [device]})
+    group = picked.json()["rule"]["device_group"]
+    intune.groups[group["id"]][field] = value
+
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+
+    assert rule_id not in intune.apps and group["id"] in intune.groups
+    entry = client.get("/api/removals").json()["ended"][0]
+    assert entry["id"] == rule_id and entry["group_left"] == group["name"]
+    assert f"group {group['id']} of the ended removal rule {rule_id} is no longer" in caplog.text
+
+
+def test_a_device_group_already_deleted_in_entra_is_not_reported_left(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client, "Google Chrome")
+    device = client.get(f"/api/removals/{rule_id}/devices").json()["devices"][0]["id"]
+    client.post(f"/api/removals/{rule_id}/devices", json={"device_ids": [device]})
+    intune.groups.clear()
+
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+
+    assert client.get("/api/removals").json()["ended"][0]["group_left"] == ""

@@ -272,7 +272,7 @@ The block **Devices that already have an older version** (see [Replacing an olde
 | Pilot phase | Yes | No |
 | Old versions | Two kept; the oldest is deleted when a third is published | Nothing to clean up |
 
-Deleting the oldest version is announced on the review screen, with a checkbox to keep it. It happens only after the new version has been published successfully, and it cannot be undone. Its links (the applications it depends on) are removed first: Intune deletes no application that is still linked to another. A version another application depends on is kept, and stays superseded by the version it was: the end screen names it.
+Deleting the oldest version is announced on the review screen, with a checkbox to keep it. It happens only after the new version has been published successfully, and it cannot be undone. Its links (the applications it depends on) are removed first: Intune deletes no application that is still linked to another. A version another application depends on is kept, and stays superseded by the version it was: the end screen names it. So is the application of a removal or winget update rule, linked to it by hand in the Intune portal: its rule ends it.
 
 Once the new application is in Intune (created, its package validated, the previous version replaced), a step that fails after that (saving the groups, assigning them) does not undo it and cannot publish it a second time: the end screen says which step did not go through, the oldest version is not deleted, and **Apply to Intune** on the application page assigns the saved groups.
 
@@ -442,11 +442,11 @@ You do not have to say how the program was installed: by default (**Automatic**)
    - **Targets**: existing groups, all devices or all users. Start with a small group. This needs no extra permission.
    - **Devices picked one by one**: with the permissions of [picking devices](#picking-devices-one-by-one), **Show the devices that have this software** lists them; the ones you tick go into a group created for the rule and deleted when it ends. Without those permissions the section is marked **Locked** and existing groups remain the way to aim at devices.
    - **Duration**: *one-off* (closed automatically once the software is gone from the devices it targets, see [One-off rules end themselves](#one-off-rules-end-themselves)) or *permanent* (it is removed again if it comes back).
-3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, then **Publish the removal**.
+3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, followed, when the rule has several, by `+` and the number of the others (the field shows what to type, for example `Java 8 Update 201 (64-bit) +2`), then **Publish the removal**. Changing the programs of a rule asks the same.
 
 ### Following and ending a removal
 
-The **Removals** section lists the rules. A rule shows the result on each device — removed, waiting for the device, or failed with Intune's error code — and how many installations the inventory still reports. From there you can change the targets, change the rule (for instance to add a command after a failure), or **End the rule**: its Intune application is deleted and no device is targeted any more.
+The **Removals** section lists the rules. A rule shows the result on each device — removed, waiting for the device, or failed with Intune's error code — and how many installations the inventory still reports. From there you can change the targets, change the rule (for instance to add a command after a failure), or **End the rule**: its Intune application is deleted and no device is targeted any more. A rule with devices picked one by one is ended only by an administrator who has the permissions of [picking devices one by one](#picking-devices-one-by-one), since its group is deleted with it. Software added to the protected list after a rule was made keeps that rule from being aimed at other targets or devices; it can still be ended.
 
 A device only acts when it next checks in with Intune, and the inventory is refreshed about once a day: allow that long before concluding.
 
@@ -478,7 +478,7 @@ The rules are kept in `config/removals.json`. An instance started with an empty 
 - what to remove and how, from the script of the application;
 - the duration, from the first words of its description (*One-off removal by IntuneAppFastDeploy…* or *Permanent removal by IntuneAppFastDeploy…*), which the tool writes there when it publishes or changes a rule;
 - the targets, from its Uninstall assignments;
-- the group of the devices picked one by one, recognised by its mail nickname (`iafd-removal-…`), and its members.
+- the group of the devices picked one by one, recognised by its mail nickname (`iafd-removal-…`), its name, its description and its kind (a security group, not mail-enabled, with members added one by one), and its members. When two groups the rule targets both look like it, neither is taken, so neither is deleted when the rule ends.
 
 What it cannot know:
 
@@ -494,7 +494,7 @@ On a device, the script writes `IAFD-Remove-<program>.log` in the Intune Managem
 
 A removal by group can also be aimed at devices you tick, when it is created or later. On the page of a rule, **Devices picked one by one** lists the devices that have the software according to the inventory; tick some and click **Remove from the ticked devices**.
 
-Intune only targets groups, so the tool creates one security group per rule in Microsoft Entra ID, named *IntuneAppFastDeploy removal - \<program\>*, adds the ticked devices to it and assigns the removal to it. The group is deleted when the rule ends. Intune can take up to an hour to take a new member into account.
+Intune only targets groups, so the tool creates one security group per rule in Microsoft Entra ID, named *IntuneAppFastDeploy removal - \<program\>*, adds the ticked devices to it and assigns the removal to it. The group is deleted when the rule ends, once read again: a group renamed, given another description or turned into another kind of group in Entra ID since is no longer the tool's, and is left there and named in the history of ended rules. Intune can take up to an hour to take a new member into account.
 
 It is a part of its own because of what it needs: in the Entra app registration, add the delegated permissions `Group.ReadWrite.All` and `Device.Read.All`, grant admin consent again, then sign out of the tool and sign in again. `Group.ReadWrite.All` lets the signed-in administrator change any group of the tenant: do not grant it if targeting existing groups is enough.
 
@@ -502,7 +502,7 @@ It is a part of its own because of what it needs: in the Entra app registration,
 
 - **Protected software**: the tool refuses to remove what would break device management, security or Windows (the Intune agent, Company Portal, Defender, Edge WebView2, Microsoft 365 Apps, Visual C++ and .NET runtimes, hardware drivers, the parts of Windows shipped as Store packages…). Names are compared exactly, ignoring case only, on the server and on the devices, and a name holding an invisible character is refused. Add your own entries in `config/protected.txt`, one per line: an exact name, or `re:` followed by a regular expression.
 - **Exact names only**: no wildcard, so a neighbouring program is never removed by mistake.
-- **Typed confirmation**, with the number of installations concerned.
+- **Typed confirmation**: the first name, and the number of the other names when there are several, so that no name is confirmed unseen; the form shows the number of installations concerned.
 
 These checks are made by the server, not only by the interface.
 

@@ -10,7 +10,8 @@ account that created it:
 - how long it lasts, at the start of its description (unknown for applications
   published before the tool wrote it there);
 - its targets, from its Uninstall assignments;
-- the group of the devices picked one by one, recognised by its mail nickname and name.
+- the group of the devices picked one by one, recognised by its mail nickname, name,
+  description and kind of group (see is_device_group in removal.py), never one of two alike.
 
 A rule read back counts as changed at that moment: the tool cannot tell when its
 targets last changed, so a one-off rule waits a full day before it may end by itself.
@@ -32,8 +33,6 @@ from .store import RemovalStore
 
 log = logging.getLogger("iafd.removals")
 
-GROUP_NICKNAME = "iafd-removal-"  # start of the mail nickname of the tool's device groups
-GROUP_NAME = "IntuneAppFastDeploy removal - "  # start of their display name
 # An application younger than this may be in the middle of its publication: the
 # instance publishing it stores the rule once it is assigned, or deletes it on failure.
 SETTLING_SECONDS = 10 * 60
@@ -273,7 +272,7 @@ def _targets(
     """Targets of the Uninstall assignments, the tool's device group, and whether a
     group could not be read."""
     targets: list[dict] = []
-    device_group: dict | None = None
+    lookalikes: list[dict] = []  # targets that are groups the tool made for this rule
     incomplete = False
     for assignment in assignments:
         if assignment.get("intent") != "uninstall":
@@ -297,22 +296,22 @@ def _targets(
             incomplete = incomplete or exc.status != 404
             continue
         target["name"] = str(details.get("displayName") or "")[:200]
-        if device_group is None and _is_device_group(details, app_id):
-            try:
-                device_group = _device_group(graph, group_id, target["name"], devices)
-            except GraphError:
-                incomplete = True
+        if removal.is_device_group(details, app_id):
+            lookalikes.append(target)
+    device_group: dict | None = None
+    if len(lookalikes) > 1:
+        # The tool makes one per rule: which one it made cannot be told, so none is taken
+        # up (and none is deleted when the rule ends).
+        log.warning(
+            "removal application %s: several groups look like its device group: none taken",
+            app_id,
+        )
+    elif lookalikes:
+        try:
+            device_group = _device_group(graph, lookalikes[0]["id"], lookalikes[0]["name"], devices)
+        except GraphError:
+            incomplete = True
     return publish.removal_targets(targets), device_group, incomplete
-
-
-def _is_device_group(details: dict, app_id: str) -> bool:
-    """The group ``publish.target_devices`` created for this application."""
-    nickname = str(details.get("mailNickname") or "").casefold()
-    return (
-        nickname.startswith(GROUP_NICKNAME)
-        and nickname.endswith("-" + app_id[:8].casefold())
-        and str(details.get("displayName") or "").startswith(GROUP_NAME)
-    )
 
 
 def _device_group(graph: Graph, group_id: str, name: str, devices: _Devices) -> dict:

@@ -274,7 +274,7 @@ Le bloc **Postes ayant déjà une version antérieure** (voir [Remplacer une ver
 | Phase pilote | Oui | Non |
 | Anciennes versions | Deux conservées ; la plus ancienne est supprimée à la troisième | Rien à nettoyer |
 
-La suppression de la version la plus ancienne est annoncée sur l'écran de vérification, avec une case à décocher pour la conserver. Elle n'a lieu qu'après la publication réussie de la nouvelle version, et elle est irréversible. Ses liens (les applications dont elle dépend) sont retirés d'abord : Intune ne supprime aucune application encore liée à une autre. Une version dont une autre application dépend est gardée, et reste remplacée par la version qui la remplaçait : l'écran de fin la nomme.
+La suppression de la version la plus ancienne est annoncée sur l'écran de vérification, avec une case à décocher pour la conserver. Elle n'a lieu qu'après la publication réussie de la nouvelle version, et elle est irréversible. Ses liens (les applications dont elle dépend) sont retirés d'abord : Intune ne supprime aucune application encore liée à une autre. Une version dont une autre application dépend est gardée, et reste remplacée par la version qui la remplaçait : l'écran de fin la nomme. De même pour l'application d'une règle de désinstallation ou de mise à jour winget, liée à elle à la main dans le portail Intune : sa règle la termine.
 
 Une fois la nouvelle application dans Intune (créée, son paquet validé, la version précédente remplacée), une étape qui échoue ensuite (enregistrer les groupes, les affecter) ne la défait pas et ne peut pas la publier une seconde fois : l'écran de fin dit quelle étape n'a pas abouti, la version la plus ancienne n'est pas supprimée, et **Appliquer dans Intune** sur la page de l'application affecte les groupes enregistrés.
 
@@ -444,11 +444,11 @@ Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**A
    - **Cibles** : des groupes existants, tous les appareils ou tous les utilisateurs. Commencez par un petit groupe. Cela ne demande aucune autorisation de plus.
    - **Postes choisis un par un** : avec les autorisations de [choix des postes](#choisir-les-postes-un-par-un), **Afficher les postes qui ont ce logiciel** liste les postes concernés ; ceux que vous cochez sont mis dans un groupe créé pour la règle et supprimé quand elle se termine. Sans ces autorisations, la section est marquée **Verrouillé** et les groupes existants restent le moyen de viser des postes.
    - **Durée** : *ponctuelle* (clôturée automatiquement quand le logiciel a disparu des postes visés, voir [Les règles ponctuelles se terminent seules](#les-règles-ponctuelles-se-terminent-seules)) ou *permanente* (il est retiré de nouveau s'il revient).
-3. Le formulaire indique combien d'installations l'inventaire connaît. Retapez le nom du premier logiciel pour confirmer, puis **Publier la désinstallation**.
+3. Le formulaire indique combien d'installations l'inventaire connaît. Retapez le nom du premier logiciel pour confirmer, suivi, quand la règle en a plusieurs, de `+` et du nombre des autres (le champ indique quoi taper, par exemple `Java 8 Update 201 (64-bit) +2`), puis **Publier la désinstallation**. Modifier les logiciels d'une règle demande la même chose.
 
 ### Suivre et terminer une désinstallation
 
-La section **Désinstallations** liste les règles. Une règle affiche le résultat sur chaque poste — retiré, en attente du poste, ou en échec avec le code d'erreur d'Intune — et le nombre d'installations que l'inventaire signale encore. De là, vous pouvez changer les cibles, modifier la règle (par exemple pour ajouter une commande après un échec), ou **Terminer la règle** : son application Intune est supprimée et plus aucun poste n'est ciblé.
+La section **Désinstallations** liste les règles. Une règle affiche le résultat sur chaque poste — retiré, en attente du poste, ou en échec avec le code d'erreur d'Intune — et le nombre d'installations que l'inventaire signale encore. De là, vous pouvez changer les cibles, modifier la règle (par exemple pour ajouter une commande après un échec), ou **Terminer la règle** : son application Intune est supprimée et plus aucun poste n'est ciblé. Une règle avec des postes choisis un par un n'est terminée que par un administrateur qui a les autorisations du [choix des postes un par un](#choisir-les-postes-un-par-un), puisque son groupe est supprimé avec elle. Un logiciel ajouté à la liste protégée après la création d'une règle empêche de viser d'autres cibles ou d'autres postes avec elle ; elle peut toujours être terminée.
 
 Un poste n'agit qu'à son prochain contact avec Intune, et l'inventaire est actualisé environ une fois par jour : laissez ce délai avant de conclure.
 
@@ -480,7 +480,7 @@ Les règles sont conservées dans `config/removals.json`. Une instance démarré
 - quoi retirer et comment, dans le script de l'application ;
 - la durée, dans les premiers mots de sa description (*One-off removal by IntuneAppFastDeploy…* ou *Permanent removal by IntuneAppFastDeploy…*), que l'outil y écrit quand il publie ou modifie une règle ;
 - les cibles, dans ses attributions Désinstaller ;
-- le groupe des postes choisis un par un, reconnu à son alias de messagerie (`iafd-removal-…`), et ses membres.
+- le groupe des postes choisis un par un, reconnu à son alias de messagerie (`iafd-removal-…`), à son nom, à sa description et à son type (un groupe de sécurité, sans messagerie, aux membres ajoutés un par un), et ses membres. Quand deux groupes visés par la règle lui ressemblent tous les deux, aucun n'est retenu, si bien qu'aucun n'est supprimé à la fin de la règle.
 
 Ce qu'elle ne peut pas savoir :
 
@@ -496,7 +496,7 @@ Sur un poste, le script écrit `IAFD-Remove-<logiciel>.log` dans le dossier des 
 
 Une désinstallation par groupe peut aussi viser des postes que vous cochez, dès sa création ou ensuite. Sur la page d'une règle, **Postes choisis un par un** liste les postes qui ont le logiciel d'après l'inventaire ; cochez-en et cliquez sur **Désinstaller des postes cochés**.
 
-Intune ne sait cibler que des groupes : l'outil crée donc un groupe de sécurité par règle dans Microsoft Entra ID, nommé *IntuneAppFastDeploy removal - \<logiciel\>*, y ajoute les postes cochés et lui affecte la désinstallation. Le groupe est supprimé quand la règle est terminée. Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre.
+Intune ne sait cibler que des groupes : l'outil crée donc un groupe de sécurité par règle dans Microsoft Entra ID, nommé *IntuneAppFastDeploy removal - \<logiciel\>*, y ajoute les postes cochés et lui affecte la désinstallation. Le groupe est supprimé quand la règle est terminée, après avoir été relu : un groupe renommé, dont la description a changé ou devenu un autre type de groupe dans Entra ID n'est plus celui de l'outil, et il est laissé en place et nommé dans l'historique des règles terminées. Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre.
 
 C'est une partie à part en raison de ce qu'elle demande : dans l'inscription d'application Entra, ajoutez les autorisations déléguées `Group.ReadWrite.All` et `Device.Read.All`, accordez de nouveau le consentement d'administrateur, puis déconnectez-vous de l'outil et reconnectez-vous. `Group.ReadWrite.All` permet à l'administrateur connecté de modifier n'importe quel groupe du tenant : ne l'accordez pas si cibler des groupes existants vous suffit.
 
@@ -504,7 +504,7 @@ C'est une partie à part en raison de ce qu'elle demande : dans l'inscription d'
 
 - **Logiciels protégés** : l'outil refuse de retirer ce qui casserait la gestion des postes, la sécurité ou Windows (l'agent Intune, le Portail d'entreprise, Defender, Edge WebView2, Microsoft 365 Apps, les environnements Visual C++ et .NET, les pilotes matériels, les parties de Windows livrées en paquets Store…). Les noms sont comparés exactement, à la casse près, sur le serveur comme sur les postes, et un nom contenant un caractère invisible est refusé. Ajoutez vos propres entrées dans `config/protected.txt`, une par ligne : un nom exact, ou `re:` suivi d'une expression régulière.
 - **Noms exacts uniquement** : pas de joker, pour ne jamais retirer par erreur un logiciel voisin.
-- **Confirmation par saisie**, avec le nombre d'installations concernées.
+- **Confirmation par saisie** : le premier nom, et le nombre des autres noms quand il y en a plusieurs, pour qu'aucun nom ne soit confirmé sans avoir été vu ; le formulaire indique le nombre d'installations concernées.
 
 Ces contrôles sont faits par le serveur, pas seulement par l'interface.
 
