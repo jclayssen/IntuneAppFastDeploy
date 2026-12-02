@@ -275,6 +275,7 @@
   "error.bad_msi": "The MSI file cannot be read",
   "error.graph": "Intune refused the request",
   "error.graph_forbidden": "Your account does not have the rights for this action in Intune",
+  "error.intune_role_required": "Your account has no Intune role that covers this section: ask an Intune administrator for one",
   "error.not_win32": "This is not a Win32 application",
   "error.app_confirm": "The name typed is not the name of the application",
   "error.app_is_removal": "This application belongs to a removal rule: end the rule from the Removals tab",

@@ -2,7 +2,8 @@
 
 Every route needs the ``windows_build`` section (``DeviceManagementConfiguration.ReadWrite.All``
 and the device inventory). The work itself is in ``windowsbuildflow``, shared with the daily
-check; the update catalog and the inventory are kept a few minutes per session.
+check; the update catalog and the inventory are kept a few minutes per session. Changing the
+settings makes no Graph call of its own, so it first proves an Intune role (``intunerole``).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from . import windowsbuildflow as flow
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
+from .intunerole import require_intune_role
 from .store import WindowsBuildStore
 from .updatesweb import with_graph
 
@@ -148,6 +150,9 @@ def register(
     @app.put("/api/windows-build/settings")
     def windows_build_settings(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
         session = session_of(request)
+        # Only stored here, then applied by the daily check with the token of whichever
+        # administrator signs in next: Intune must first know the caller.
+        require_intune_role(session, make_graph, "windows_build")
         now = datetime.now(UTC)
         return {"settings": flow.change_settings(store, session.login, now, body)}
 
