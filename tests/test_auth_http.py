@@ -194,12 +194,12 @@ def test_one_source_cannot_push_out_the_sign_ins_of_others(monkeypatch):
         "state": (state := next(states)),
         "auth_uri": f"https://login.test/authorize?state={state}",
     }
-    auth.begin_login(source="10.0.0.7")
+    auth.begin_login(source="8.8.8.8")
     for _ in range(20):
-        auth.begin_login(source="203.0.113.9")
+        auth.begin_login(source="1.1.1.1")
 
     assert "s1" in auth._flows
-    assert sum(1 for entry in auth._flows.values() if entry[3] == "203.0.113.9") == 2
+    assert sum(1 for entry in auth._flows.values() if entry[3] == "1.1.1.1") == 2
     assert auth.finish_login({"state": "s1", "code": "good"}).user_id == "oid-1"
 
 
@@ -311,3 +311,142 @@ def test_an_allowed_network_still_lets_its_nat64_address_through():
     guard = AddressGuard(["10.0.5.0/24"])
 
     assert guard.refused(ipaddress.ip_address("64:ff9b::a00:507")) is False
+
+
+def counted_states(auth):
+    states = iter(f"s{index}" for index in range(1, 1000))
+    auth._client.initiate_auth_code_flow = lambda *_, **__: {
+        "state": (state := next(states)),
+        "auth_uri": f"https://login.test/authorize?state={state}",
+    }
+
+
+def test_behind_a_proxy_every_sign_in_counts_against_the_total_only(monkeypatch):
+    """Every request then comes from the proxy: a cap per address would be the total."""
+    monkeypatch.setattr(auth_module, "MAX_PENDING_LOGINS", 50)
+    monkeypatch.setattr(auth_module, "MAX_PENDING_PER_SOURCE", 2)
+    auth = make()
+    counted_states(auth)
+    for _ in range(10):
+        auth.begin_login(source="10.0.0.1")
+
+    assert len(auth._flows) == 10
+
+
+def test_ipv6_addresses_of_one_network_count_as_one_source(monkeypatch):
+    monkeypatch.setattr(auth_module, "MAX_PENDING_LOGINS", 50)
+    monkeypatch.setattr(auth_module, "MAX_PENDING_PER_SOURCE", 2)
+    auth = make()
+    counted_states(auth)
+    for index in range(10):
+        auth.begin_login(source=f"2a00:1450:4007:80c::{index + 1:x}")
+
+    assert len(auth._flows) == 2
+
+
+def test_a_sign_out_during_a_renewal_leaves_no_refresh_token(monkeypatch):
+    """MSAL caches the renewed tokens when Entra answers, after the account was removed."""
+    auth = make()
+    account = {"home_account_id": "home-a", "local_account_id": "oid-a"}
+    auth._client.accounts = [account]
+    renewing = session(auth, "a", "home-a")
+    entra = threading.Event()
+
+    def silent(scopes, account=None):
+        entra.wait(WAIT)
+        auth._client.accounts = [dict(account)]  # cached again by MSAL
+        return {"access_token": "renewed"}
+
+    auth._client.acquire_token_silent = silent
+    waiting, results = in_thread(lambda: auth.token(renewing))
+    time.sleep(0.1)
+    auth.logout(renewing.id)
+    entra.set()
+    waiting.join(WAIT)
+
+    assert isinstance(results[0], AuthError)
+    assert auth._client.accounts == []
+
+
+def test_a_session_without_an_account_leaves_no_renewal_lock_behind():
+    auth = make()
+    alone = session(auth, "a", "")
+    with pytest.raises(AuthError):
+        auth.token(alone)  # no account in MSAL's cache: the session ends
+
+    assert auth._renewing == {}
+
+
+def test_a_request_that_was_not_sent_is_sent_again_even_a_write():
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(201, json={"id": "app-1"})
+
+    graph = graph_with(handler)
+    try:
+        assert graph.create_app({"displayName": "x"}) == {"id": "app-1"}
+    finally:
+        graph.close()
+    assert calls == ["POST", "POST"]
+
+
+def test_an_error_that_will_not_pass_is_not_tried_again():
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        raise httpx.UnsupportedProtocol("no")
+
+    graph = graph_with(handler)
+    try:
+        with pytest.raises(GraphError):
+            graph.get_app("app-1")
+    finally:
+        graph.close()
+    assert calls == ["GET"]
+
+
+def test_a_deletion_sent_again_after_no_answer_and_now_gone_is_done():
+    """The first one was applied, its answer lost: the second finds nothing to delete."""
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("no answer")
+        return httpx.Response(404, json={"error": {"code": "NotFound", "message": ""}})
+
+    graph = graph_with(handler)
+    try:
+        graph.delete_app("app-1")
+    finally:
+        graph.close()
+    assert calls == ["DELETE", "DELETE"]
+
+
+def test_a_deletion_that_finds_nothing_at_once_is_still_not_found():
+    def handler(request):
+        return httpx.Response(404, json={"error": {"code": "NotFound", "message": ""}})
+
+    graph = graph_with(handler)
+    try:
+        with pytest.raises(GraphError) as refused:
+            graph.delete_app("app-1")
+    finally:
+        graph.close()
+    assert refused.value.status == 404
+
+
+@pytest.mark.parametrize("address", ["::7f00:1", "::a00:1", "::a9fe:a9fe"])
+def test_an_ipv4_compatible_address_is_judged_by_its_ipv4(address):
+    assert AddressGuard().refused(ipaddress.ip_address(address)) is True
+
+
+def test_an_allowed_ipv6_network_still_matches_the_address_itself():
+    guard = AddressGuard(["64:ff9b::/96"])
+
+    assert guard.refused(ipaddress.ip_address("64:ff9b::a00:1")) is False

@@ -6,6 +6,7 @@ of the container: nothing is written to disk and a restart signs everyone out.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import secrets
 import threading
@@ -22,8 +23,10 @@ LOGIN_TTL = 600
 # Sign-ins started and not finished yet. /auth/login is public: beyond this, the oldest
 # ones are forgotten, so that a flood of requests cannot fill the memory.
 MAX_PENDING_LOGINS = 500
-# Sign-ins one address may have started and not finished: past it, its own oldest are
-# forgotten first, so that it cannot push out the sign-in someone else is finishing.
+# Sign-ins one public address (an IPv6 /64) may have started and not finished: past
+# it, its own oldest are forgotten first, so that it cannot push out the sign-in someone
+# else is finishing. Not for a private address: behind a reverse proxy every request
+# comes from it, and only the total applies, as before.
 MAX_PENDING_PER_SOURCE = 20
 # Seconds MSAL waits for each answer of Entra.
 MSAL_TIMEOUT = 30
@@ -81,8 +84,8 @@ class Auth:
         self._lock = threading.RLock()
         self._client_lock = threading.Lock()
         self._client: msal.ClientApplication | None = None
-        # state -> (expires, flow, browser binding, source address)
-        self._flows: dict[str, tuple[float, dict, str | None, str]] = {}
+        # state -> (expires, flow, browser binding, source address, what the cap counts)
+        self._flows: dict[str, tuple[float, dict, str | None, str, str]] = {}
         self._sessions: dict[str, Session] = {}
         # One per account: two requests of one person renew its token once.
         self._renewing: dict[str, threading.Lock] = {}
@@ -130,13 +133,15 @@ class Auth:
         with self._lock:
             now = time.time()
             self._flows = {k: v for k, v in self._flows.items() if v[0] > now}
-            # Dicts keep insertion order: the first ones are the oldest.
-            mine = [state for state, entry in self._flows.items() if entry[3] == source]
-            for state in mine[: max(0, len(mine) - MAX_PENDING_PER_SOURCE + 1)]:
-                del self._flows[state]
+            key = _source_key(source)
+            if key:
+                # Dicts keep insertion order: the first ones are the oldest.
+                mine = [state for state, entry in self._flows.items() if entry[4] == key]
+                for state in mine[: max(0, len(mine) - MAX_PENDING_PER_SOURCE + 1)]:
+                    del self._flows[state]
             while len(self._flows) >= MAX_PENDING_LOGINS:
                 del self._flows[next(iter(self._flows))]
-            self._flows[flow["state"]] = (now + LOGIN_TTL, flow, browser_binding, source)
+            self._flows[flow["state"]] = (now + LOGIN_TTL, flow, browser_binding, source, key)
         return flow["auth_uri"]
 
     def finish_login(self, query: dict[str, str], browser_binding: str | None = None) -> Session:
@@ -161,8 +166,7 @@ class Auth:
             session = self._new_session(result, claims)
         except AuthError:
             # Refused: the refresh token MSAL just cached for this person goes too.
-            with self._lock:
-                self._drop_account(str(claims.get("oid") or ""))
+            self._drop_account(str(claims.get("oid") or ""))
             raise
         with self._lock:
             self._sweep()
@@ -202,15 +206,20 @@ class Auth:
         )
 
     def _drop_account(self, oid: str) -> None:
-        """Remove from MSAL's cache the account of ``oid`` unless a session still uses it."""
+        """Remove from MSAL's cache the account of ``oid`` unless a session still uses it.
+
+        Takes the lock itself; MSAL lists its accounts outside it.
+        """
         if not oid or self._client is None:
             return
-        for account in self._client.get_accounts():
-            if account.get("local_account_id") != oid:
-                continue
-            home = account.get("home_account_id")
-            if not any(item.home_account_id == home for item in self._sessions.values()):
-                self._client.remove_account(account)
+        accounts = [
+            item for item in self._client.get_accounts() if item.get("local_account_id") == oid
+        ]
+        with self._lock:
+            for account in accounts:
+                home = account.get("home_account_id")
+                if not any(item.home_account_id == home for item in self._sessions.values()):
+                    self._client.remove_account(account)
 
     def session(self, session_id: str | None) -> Session | None:
         with self._lock:
@@ -237,11 +246,13 @@ class Auth:
         self._sessions.pop(session.id, None)
         # Whoever still holds this session cannot use its token any more.
         session.access_token, session.token_expires = "", 0.0
-        if self._client is None or not session.home_account_id:
+        shared = bool(session.home_account_id) and any(
+            item.home_account_id == session.home_account_id for item in self._sessions.values()
+        )
+        if not shared:
+            self._renewing.pop(session.home_account_id or session.id, None)
+        if self._client is None or not session.home_account_id or shared:
             return
-        if any(item.home_account_id == session.home_account_id for item in self._sessions.values()):
-            return
-        self._renewing.pop(session.home_account_id, None)
         for account in self._client.get_accounts():
             if account.get("home_account_id") == session.home_account_id:
                 self._client.remove_account(account)
@@ -264,15 +275,15 @@ class Auth:
                 valid = self._valid_token(session)  # renewed meanwhile by another request
                 if valid:
                     return valid
-                account = next(
-                    (
-                        item
-                        for item in self._app().get_accounts()
-                        if item.get("home_account_id") == session.home_account_id
-                    ),
-                    None,
-                )
-            # Entra answers outside the lock of the sessions.
+            # MSAL lists its accounts and Entra answers outside the lock of the sessions.
+            account = next(
+                (
+                    item
+                    for item in self._app().get_accounts()
+                    if item.get("home_account_id") == session.home_account_id
+                ),
+                None,
+            )
             result = (
                 self._app().acquire_token_silent(self.settings.scopes, account=account)
                 if account
@@ -292,8 +303,15 @@ class Auth:
 
     def _renewed(self, session: Session, result: dict | None) -> str:
         with self._lock:
+            signed_out = self._sessions.get(session.id) is not session
+        if signed_out:
+            # Signed out while Entra answered: MSAL has just cached the renewed tokens of
+            # an account the sign-out removed. They go again.
+            self._drop_account(session.user_id)
+            raise AuthError("error.session_expired")
+        with self._lock:
             if self._sessions.get(session.id) is not session:
-                raise AuthError("error.session_expired")  # signed out while Entra answered
+                raise AuthError("error.session_expired")
             if not result or "access_token" not in result:
                 self._forget(session)
                 raise AuthError("error.session_expired")
@@ -305,6 +323,20 @@ class Auth:
                 or session.permissions
             )
             return session.access_token
+
+
+def _source_key(source: str) -> str:
+    """What the cap per address counts: a public IPv4, or the /64 network of a public IPv6
+    (one subscriber has a whole /64). '' for anything else, which only the total limits."""
+    try:
+        address = ipaddress.ip_address(source)
+    except ValueError:
+        return ""
+    if not address.is_global:
+        return ""
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
 
 
 def _lifetime(result: dict) -> float:

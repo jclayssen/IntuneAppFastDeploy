@@ -93,6 +93,7 @@ class Graph:
             url = path
         else:
             url = f"{self._base}{path}"
+        unanswered = False  # a request was sent and got no answer
         for attempt in range(5):
             try:
                 response = self._client.request(
@@ -103,9 +104,16 @@ class Graph:
                     headers={**(headers or {}), "Authorization": f"Bearer {self._token()}"},
                 )
             except httpx.TransportError as exc:
-                # No answer. A read is tried again; a write may have been applied (a POST
-                # sent again could make a second app), so it is reported as it is.
-                if method.upper() in IDEMPOTENT and attempt < 4:
+                # No answer. When the connection could not be made nothing was sent, and
+                # any request may go again; once sent, only one that does the same twice
+                # may (a POST sent again could make a second app). An error that will not
+                # pass by itself (unsupported protocol, proxy) is not tried again.
+                not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                passing = isinstance(
+                    exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+                )
+                if passing and (not_sent or method.upper() in IDEMPOTENT) and attempt < 4:
+                    unanswered = unanswered or not not_sent
                     self._sleep(_retry_delay(None, attempt))
                     continue
                 raise GraphError(0, "unreachable", type(exc).__name__) from exc
@@ -118,6 +126,8 @@ class Graph:
                 self._sleep(_retry_delay(response.headers.get("retry-after"), attempt))
                 continue
             break
+        if response.status_code == 404 and method.upper() == "DELETE" and unanswered:
+            return {}  # sent again after no answer: the first one was applied
         if response.status_code >= 400:
             code, message = str(response.status_code), response.text[:500]
             try:

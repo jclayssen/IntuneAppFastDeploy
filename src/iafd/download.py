@@ -72,10 +72,11 @@ class AddressGuard:
         self._resolve = resolve or socket.getaddrinfo
 
     def refused(self, address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-        address = _inner_ipv4(address)
-        if any(address in network for network in self.allowed):
+        inner = _inner_ipv4(address)
+        # An allowed network may name the address as it is, or the IPv4 inside it.
+        if any(item in network for item in (address, inner) for network in self.allowed):
             return False
-        return not address.is_global or address.is_multicast
+        return not inner.is_global or inner.is_multicast
 
     def pick(self, host: str, port: int) -> str:
         """The address to connect to, or :class:`DownloadError` if it is not allowed."""
@@ -106,6 +107,8 @@ def _inner_ipv4(
     """The IPv4 an IPv6 address carries to (mapped, NAT64, 6to4), else the address itself."""
     if not isinstance(address, ipaddress.IPv6Address):
         return address
+    if int(address) >> 32 == 0:  # IPv4-compatible ::a.b.c.d (deprecated), :: and ::1 too
+        return ipaddress.IPv4Address(int(address))
     if address.ipv4_mapped:
         return address.ipv4_mapped
     if address in _NAT64:
