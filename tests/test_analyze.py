@@ -128,6 +128,7 @@ def test_an_oversized_msi_table_is_refused_unread(tmp_path, monkeypatch, name):
     monkeypatch.setattr(msi.olefile, "OleFileIO", lambda _: ole)
     monkeypatch.setattr(msi, "decode_stream_name", lambda value: value)
 
+    # The limits apply where the file is read: in the child process (read_properties).
     with pytest.raises(msi.MsiError, match="too large"):
-        msi.read_properties(tmp_path / "big.msi")
+        msi._read_properties_here(tmp_path / "big.msi")
     assert name not in ole.opened

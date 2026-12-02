@@ -1,0 +1,316 @@
+"""Bounds on what an installer, a server, a device or Graph can make the tool spend."""
+
+import os
+import struct
+import subprocess
+import sys
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from iafd import analyze as analyze_module
+from iafd import download, exe, msi, protected, scriptoutput
+from iafd.analyze import analyze
+from iafd.download import DownloadError, DownloadResult
+from iafd.graph import Graph, GraphError
+
+from .demo import build
+
+FREE = 0xFFFFFFFF
+END = 0xFFFFFFFE
+FAT = 0xFFFFFFFD
+
+
+def minimal_ole() -> bytes:
+    """An OLE compound file with only its root entry: no MSI table in it."""
+    header = bytearray(512)
+    header[0:8] = bytes.fromhex("D0CF11E0A1B11AE1")
+    struct.pack_into("<HHHHH", header, 24, 0x3E, 3, 0xFFFE, 9, 6)
+    struct.pack_into("<IIII", header, 40, 0, 1, 1, 0)  # dir sectors, FAT sectors, dir start, sig
+    struct.pack_into("<IIIII", header, 56, 4096, END, 0, END, 0)
+    struct.pack_into("<I", header, 76, 0)  # DIFAT[0]: the FAT is sector 0
+    for index in range(1, 109):
+        struct.pack_into("<I", header, 76 + 4 * index, FREE)
+    fat = bytearray(struct.pack("<II", FAT, END) + struct.pack("<I", FREE) * 126)
+    directory = bytearray(512)
+    name = "Root Entry".encode("utf-16-le") + b"\x00\x00"
+    directory[0 : len(name)] = name
+    struct.pack_into("<HBB", directory, 64, len(name), 5, 1)
+    struct.pack_into("<III", directory, 68, FREE, FREE, FREE)
+    struct.pack_into("<III", directory, 116, END, 0, 0)
+    for entry in range(1, 4):
+        struct.pack_into("<III", directory, entry * 128 + 68, FREE, FREE, FREE)
+    return bytes(header + fat + directory)
+
+
+# ------------------------------------------- MSI: read apart from the server
+
+
+def test_an_msi_is_read_in_a_process_of_its_own(tmp_path):
+    """olefile loads the whole directory of a file anyone may have built: a hostile one
+    stops that process, not the server with every session and job in it."""
+    path = tmp_path / "tables.msi"
+    path.write_bytes(minimal_ole())
+
+    with pytest.raises(msi.MsiError, match="missing MSI stream"):
+        msi.read_properties(path)
+
+
+def test_reading_an_msi_has_a_time_limit(tmp_path, monkeypatch):
+    path = tmp_path / "slow.msi"
+    path.write_bytes(minimal_ole())
+    monkeypatch.setattr(msi, "PARSE_SECONDS", 0.001)
+
+    with pytest.raises(msi.MsiError, match="too long"):
+        msi.read_properties(path)
+
+
+def test_the_child_process_is_given_the_memory_limit(tmp_path, monkeypatch):
+    path = tmp_path / "any.msi"
+    path.write_bytes(minimal_ole())
+    started = []
+
+    def run(command, **kwargs):
+        started.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout=b'{"ProductName": "X"}', stderr=b"")
+
+    monkeypatch.setattr(msi.subprocess, "run", run)
+
+    assert msi.read_properties(path) == {"ProductName": "X"}
+    command, kwargs = started[0]
+    assert command[1:4] == ["-I", "-m", "iafd.msi"]
+    assert command[-2:] == [str(path), str(msi.PARSE_MEMORY_BYTES)]
+    assert kwargs["timeout"] == msi.PARSE_SECONDS
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
+def test_the_memory_limit_stops_an_allocation_past_it():
+    """Reading a small MSI fits in what Python holds already: a large allocation shows it."""
+    code = "from iafd import msi; msi._limit_memory(256 * 1024**2); bytearray(1024**3)"
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, check=False)
+
+    assert done.returncode != 0
+    assert b"MemoryError" in done.stderr
+
+
+def test_the_properties_of_an_msi_are_clipped_and_its_upgrade_code_checked(tmp_path, monkeypatch):
+    path = tmp_path / "long.msi"
+    path.write_bytes(b"MSI")
+    properties = {
+        "ProductName": "N" * 5000,
+        "Manufacturer": "M" * 5000,
+        "ProductVersion": "1." + "9" * 5000,
+        "UpgradeCode": "not a guid\x00",
+    }
+    monkeypatch.setattr(msi, "read_properties", lambda _: properties)
+
+    result = analyze(DownloadResult(path, "long.msi", 3, "0" * 64, "test"))
+
+    assert len(result.product_name) <= analyze_module.MAX_TEXT
+    assert len(result.publisher) <= analyze_module.MAX_TEXT
+    assert len(result.version) <= analyze_module.MAX_TEXT
+    assert result.msi["upgrade_code"] == ""
+
+
+def test_a_guid_upgrade_code_is_kept(tmp_path, monkeypatch):
+    path = tmp_path / "ok.msi"
+    path.write_bytes(b"MSI")
+    code = "{23170F69-40C1-2702-0000-000001000000}"
+    monkeypatch.setattr(msi, "read_properties", lambda _: {"UpgradeCode": code})
+
+    assert analyze(DownloadResult(path, "ok.msi", 3, "0" * 64, "t")).msi["upgrade_code"] == code
+
+
+# ------------------------------------------- EXE
+
+
+def test_the_type_of_an_exe_is_looked_for_at_its_start_and_its_end_only(tmp_path, monkeypatch):
+    """Every byte of an installer of several GB, once per signature, held the server."""
+    monkeypatch.setattr(exe, "HEAD_BYTES", 1024)
+    monkeypatch.setattr(exe, "TAIL_BYTES", 1024)
+    pe = type("PE", (), {"sections": []})()
+    path = tmp_path / "setup.exe"
+    filler = b"\x00" * 5000
+
+    path.write_bytes(b"MZ" + b"NullsoftInst" + filler)
+    assert exe._detect_type(path, pe) == "nsis"
+    path.write_bytes(b"MZ" + filler + b"NullsoftInst")
+    assert exe._detect_type(path, pe) == "nsis"
+    path.write_bytes(b"MZ" + filler + b"NullsoftInst" + filler)
+    assert exe._detect_type(path, pe) is None
+
+
+def test_the_type_of_an_exe_keeps_its_order_whatever_comes_first_in_the_file(tmp_path):
+    path = tmp_path / "setup.exe"
+    pe = type("PE", (), {"sections": []})()
+    for content in (
+        b"NullsoftInst....Inno Setup Setup Data",
+        b"Inno Setup Setup Data..NullsoftInst",
+    ):
+        path.write_bytes(b"MZ" + content)
+        assert exe._detect_type(path, pe) == "inno"
+
+
+# ------------------------------------------- download from a server that drips
+
+
+def test_a_download_that_drips_is_stopped_at_its_deadline(tmp_path, monkeypatch):
+    """The deadline was checked once per MiB: a byte every few minutes never reached it."""
+    pieces = []
+
+    def drip():
+        yield b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        while True:
+            pieces.append(1)
+            yield b"x"
+
+    def handler(request):
+        return httpx.Response(200, content=drip())
+
+    clock = iter(range(0, 10**9, 10))
+    monkeypatch.setattr(download.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(download, "DEADLINE_SECONDS", 100)
+
+    with pytest.raises(DownloadError) as refused:
+        download.download(
+            "https://example.test/a.msi", tmp_path, 10**9, transport=httpx.MockTransport(handler)
+        )
+
+    assert refused.value.code == "error.download_slow"
+    assert len(pieces) < 100
+
+
+def test_a_download_in_small_pieces_still_reads_its_first_bytes_whole(tmp_path):
+    def pieces():
+        for byte in b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"rest":
+            yield bytes([byte])
+
+    def handler(request):
+        return httpx.Response(200, content=pieces())
+
+    result = download.download(
+        "https://example.test/a.msi", tmp_path, 10**6, transport=httpx.MockTransport(handler)
+    )
+
+    assert result.file_name.endswith(".msi") and result.size == 12
+
+
+# ------------------------------------------- uploads
+
+
+@pytest.fixture
+def client():
+    with TestClient(build()) as test_client:
+        test_client.headers["X-IAFD"] = "1"
+        yield test_client
+
+
+def chunks_recorder():
+    read = []
+
+    def chunks():
+        read.append(1)
+        yield b"x" * 1024
+
+    return read, chunks
+
+
+def test_an_upload_the_disk_has_no_room_for_is_refused_before_its_body_is_read(client, monkeypatch):
+    read, chunks = chunks_recorder()
+    monkeypatch.setattr("iafd.web.free_bytes", lambda _path: 10 * 1024**2)
+
+    response = client.post(
+        "/api/analyze/upload",
+        content=chunks(),
+        # Announced well above the limit of a JSON body: still a 507, not a bare 413.
+        headers={
+            "Content-Type": "multipart/form-data; boundary=b",
+            "Content-Length": str(50 * 1024**2),
+        },
+    )
+
+    assert response.status_code == 507
+    assert response.json()["error"]["code"] == "error.disk_full"
+    assert read == []
+
+
+def test_an_upload_gives_its_place_back_when_it_is_done(client, monkeypatch):
+    monkeypatch.setattr("iafd.web.UPLOADS_AT_ONCE", 1)
+
+    for _ in range(3):
+        response = client.post(
+            "/api/analyze/upload", files={"file": ("setup.exe", b"MZ" + b"\x00" * 64)}, data={}
+        )
+        assert response.status_code == 200, response.text
+
+
+def test_uploads_beyond_those_at_once_are_refused_before_their_body_is_read(client, monkeypatch):
+    read, chunks = chunks_recorder()
+    monkeypatch.setattr("iafd.web.UPLOADS_AT_ONCE", 0)
+
+    response = client.post(
+        "/api/analyze/upload",
+        content=chunks(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "error.server_busy"
+    assert read == []
+
+
+# ------------------------------------------- Graph pages
+
+
+def test_a_list_that_never_ends_is_refused_after_a_number_of_pages(monkeypatch):
+    served = []
+
+    def handler(request):
+        served.append(1)
+        page = len(served)
+        return httpx.Response(
+            200,
+            json={
+                "value": [{"id": str(page)}],
+                "@odata.nextLink": f"https://graph.example.test/beta/x?page={page}",
+            },
+        )
+
+    monkeypatch.setattr("iafd.graph.MAX_PAGES", 5)
+    graph = Graph(
+        lambda: "t", "https://graph.example.test/beta", transport=httpx.MockTransport(handler)
+    )
+    try:
+        with pytest.raises(GraphError) as refused:
+            graph.get_all("/x")
+    finally:
+        graph.close()
+
+    assert refused.value.code == "too_many_pages"
+    assert len(served) == 5
+
+
+# ------------------------------------------- names and outputs reported by devices
+
+
+def test_a_name_too_long_to_check_counts_as_protected():
+    """The built-in patterns are quadratic on very long names; no real name is this long."""
+    assert protected.is_protected("x" * (protected.MAX_NAME + 1))
+    started = time.monotonic()
+    assert protected.is_protected("intel " * 50_000)
+    assert time.monotonic() - started < 1
+
+
+def test_a_deeply_nested_json_output_is_kept_as_text():
+    result = scriptoutput.parse("[" * 100_000 + "]" * 100_000)
+
+    assert result["kind"] != "json"
+    assert result["raw"]
+
+
+def test_an_output_longer_than_intune_keeps_is_not_read_as_json():
+    long = '{"a": "' + "x" * (scriptoutput.MAX_JSON_CHARS + 10) + '"}'
+
+    assert scriptoutput.parse(long)["kind"] != "json"

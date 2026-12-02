@@ -61,6 +61,15 @@ _SIGNATURES: list[tuple[str, tuple[bytes, ...]]] = [
 ]
 
 
+# Every signature in one expression: the file is read once, not once per needle.
+# Where the signatures are looked for: the start of the file (the setup program, its
+# resources, the data it unpacks first) and its end. Every byte of an installer of
+# several GB, once per signature, held the server for a long time; outside these two
+# parts the type is left unknown, which only means no silent switch is proposed.
+HEAD_BYTES = 64 * 1024**2
+TAIL_BYTES = 16 * 1024**2
+
+
 @dataclass
 class ExeInfo:
     product_name: str = ""
@@ -77,12 +86,18 @@ def _clean_version(value: str) -> str:
 def _detect_type(path: Path, pe: pefile.PE) -> str | None:
     if any(section.Name.rstrip(b"\x00") == b".wixburn" for section in pe.sections):
         return "burn"
-    if path.stat().st_size == 0:
+    size = path.stat().st_size
+    if size == 0:
         return None
+    parts = [(0, min(size, HEAD_BYTES))]
+    if size > HEAD_BYTES:
+        parts.append((max(HEAD_BYTES, size - TAIL_BYTES), size))
     with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        # The order of _SIGNATURES decides, not the place in the file.
         for key, needles in _SIGNATURES:
-            if any(data.find(needle) != -1 for needle in needles):
-                return key
+            for needle in needles:
+                if any(data.find(needle, start, end) != -1 for start, end in parts):
+                    return key
     return None
 
 

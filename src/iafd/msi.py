@@ -7,8 +7,12 @@ table and the summary information are needed here.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import struct
+import subprocess
+import sys
 from pathlib import Path
 
 import olefile
@@ -24,6 +28,13 @@ MAX_STREAM_BYTES = {
     "!Property": 4 * 1024**2,
 }
 MAX_SUMMARY_BYTES = 1024**2
+# olefile loads the FAT and the whole directory chain when it opens a file, before the
+# limits above apply: a crafted file can make that take memory several times its size,
+# and time that grows with the square of it. The file is read in a process of its own,
+# stopped past these limits (the memory one on Linux, where the tool runs): a hostile
+# file stops that process, not the server with every session and job in it.
+PARSE_SECONDS = 120
+PARSE_MEMORY_BYTES = 1024**3
 
 
 class MsiError(Exception):
@@ -105,9 +116,30 @@ def _read_stream(ole: olefile.OleFileIO, streams: dict[str, list[str]], name: st
 
 
 def read_properties(path: Path) -> dict[str, str]:
-    """Return the ``Property`` table of an MSI as a dictionary."""
+    """Return the ``Property`` table of an MSI as a dictionary, read in a child process."""
     if not olefile.isOleFile(str(path)):
         raise MsiError("not an MSI file")
+    command = [sys.executable, "-I", "-m", "iafd.msi", str(path), str(PARSE_MEMORY_BYTES)]
+    try:
+        done = subprocess.run(  # noqa: S603 - our own module, the path as one argument
+            command, capture_output=True, timeout=PARSE_SECONDS, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MsiError("reading the MSI took too long") from exc
+    if done.returncode != 0:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise MsiError(lines[-1][:200] if lines else "the MSI could not be read")
+    try:
+        properties = json.loads(done.stdout)
+    except ValueError as exc:
+        raise MsiError("the MSI could not be read") from exc
+    if not isinstance(properties, dict):
+        raise MsiError("the MSI could not be read")
+    return {str(key): str(value) for key, value in properties.items()}
+
+
+def _read_properties_here(path: Path) -> dict[str, str]:
+    """The reading itself, in the child process (see ``read_properties``)."""
     with olefile.OleFileIO(str(path)) as ole:
         streams = {
             decode_stream_name(entry[0]): entry for entry in ole.listdir() if len(entry) == 1
@@ -152,3 +184,33 @@ def package_type(all_users: str | None) -> str:
     if all_users == "2":
         return "dualPurpose"
     return "perUser"
+
+
+def _limit_memory(limit: int) -> None:
+    """Cap the address space of this process (Linux, where the tool runs)."""
+    if os.name == "posix":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+def _child(arguments: list[str]) -> int:
+    """``python -m iafd.msi <path> <memory bytes>``: print the properties as JSON."""
+    _limit_memory(int(arguments[1]))
+    try:
+        properties = _read_properties_here(Path(arguments[0]))
+    except MsiError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except MemoryError:
+        print("the MSI needs too much memory to be read", file=sys.stderr)
+        return 3
+    except Exception:  # noqa: BLE001 - the message may name the path: a plain one instead
+        print("the MSI could not be read", file=sys.stderr)
+        return 4
+    print(json.dumps(properties))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_child(sys.argv[1:]))

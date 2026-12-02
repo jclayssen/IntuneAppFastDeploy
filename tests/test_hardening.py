@@ -261,7 +261,8 @@ def test_a_download_that_never_ends_is_stopped(tmp_path, monkeypatch):
     monkeypatch.setattr("iafd.download.DEADLINE_SECONDS", 1000)
 
     def handler(request):
-        return httpx.Response(200, content=EXE * 50_000)
+        # In pieces, as a network delivers it: the deadline is checked after each one.
+        return httpx.Response(200, content=iter([EXE * 1000] * 50))
 
     with pytest.raises(DownloadError, match="error.download_slow"):
         download("https://x.test/a.exe", tmp_path, 10**9, transport=httpx.MockTransport(handler))

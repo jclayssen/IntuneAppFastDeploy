@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -42,7 +44,14 @@ from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
 from .intunerole import require_intune_role
-from .jobs import Job, JobLimitError, JobManager, describe_error, describe_graph_error
+from .jobs import (
+    MIN_FREE_BYTES,
+    Job,
+    JobLimitError,
+    JobManager,
+    describe_error,
+    describe_graph_error,
+)
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
@@ -63,6 +72,17 @@ STATIC = HERE / "static"
 LOCALES = HERE / "locales"
 CSRF_HEADER = "x-iafd"
 UPLOAD_PATH = "/api/analyze/upload"
+# Uploads received at once. Each body is spooled to the temp folder before the route
+# runs, outside the quotas of the jobs: too many at once could fill the disk. A slot is
+# held until the route has copied the file into its job; the analysis runs afterwards,
+# in the job's thread.
+UPLOADS_AT_ONCE = 2
+
+
+def free_bytes(path: Path) -> int:
+    return shutil.disk_usage(path).free
+
+
 # Every body but an upload is a small JSON document.
 MAX_JSON_BODY = 1024 * 1024
 # Room for the multipart boundaries, part headers and form fields around the file.
@@ -210,6 +230,33 @@ def create_app(
     def apps_role(session: Session) -> Session:
         """Refuse a person Intune does not let read its apps (see ``intunerole``)."""
         return require_intune_role(session, make_graph, "apps")
+
+    uploads = {"running": 0}  # the event loop runs this middleware one request at a time
+
+    @app.middleware("http")
+    async def limit_uploads(request: Request, call_next):
+        """Before an upload's body is received: room on the disk for its announced size,
+        and not too many at once. Runs after refuse_uploads_early (added later)."""
+        if request.method != "POST" or request.url.path != UPLOAD_PATH:
+            return await call_next(request)
+        try:
+            announced = max(int(request.headers.get("content-length") or 0), 0)
+        except ValueError:
+            announced = 0
+        spool = Path(tempfile.gettempdir())  # where the body is written while it arrives
+        # Answers built from fixed fields (see refuse_uploads_early), under the upload's
+        # own body limit so that the size it announces does not turn them into a 413.
+        if free_bytes(spool) - announced < MIN_FREE_BYTES:
+            refusal = JSONResponse({"error": {"code": "error.disk_full", "detail": ""}}, 507)
+            return RequestBodyLimitMiddleware(refusal, upload_body_limit)
+        if uploads["running"] >= UPLOADS_AT_ONCE:
+            refusal = JSONResponse({"error": {"code": "error.server_busy", "detail": ""}}, 503)
+            return RequestBodyLimitMiddleware(refusal, upload_body_limit)
+        uploads["running"] += 1
+        try:
+            return await call_next(request)
+        finally:
+            uploads["running"] -= 1
 
     @app.middleware("http")
     async def refuse_uploads_early(request: Request, call_next):
