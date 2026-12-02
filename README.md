@@ -1023,7 +1023,7 @@ Outside `environment:`, three other lines of `docker-compose.yml` can be adapted
 - **No password or secret is stored.** Sign-in uses the authorization code flow with PKCE; tokens stay in memory.
 - **The server's log holds no sign-in data.** Each request is logged with its method, path and response status, never with its query string: the authorization code and the account identifiers Microsoft sends back at sign-in are not written to `docker compose logs`.
 - **Delegated rights only.** Every action is done as the signed-in person and appears under their name in the Intune audit logs.
-- **Installers are downloaded by the server**, from public addresses only: a link or a redirect to a private, local or cloud metadata address is refused unless its network is listed in `DOWNLOAD_ALLOWED_NETWORKS`, including an IPv6 address that carries such an IPv4 (mapped, NAT64 `64:ff9b::/96`, 6to4). Keep access limited to administrators all the same.
+- **Installers are downloaded by the server**, from public addresses only: a link or a redirect to a private, local or cloud metadata address is refused unless its network is listed in `DOWNLOAD_ALLOWED_NETWORKS`, including an IPv6 address that carries such an IPv4 (mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4). Keep access limited to administrators all the same.
 - The container runs as an unprivileged user with all Linux capabilities dropped.
 
 To report a security problem, see the [security policy](SECURITY.md): use the repository's **Security → Report a vulnerability** page rather than a public issue.
