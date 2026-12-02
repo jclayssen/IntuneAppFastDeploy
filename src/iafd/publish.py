@@ -725,6 +725,12 @@ def target_devices(
     return retarget_removal(graph, store, rule, targets, config_dir), missing
 
 
+def ends_device_group(rule: dict) -> bool:
+    """Whether ending this rule deletes a device group (``finish_removal``): an on-demand
+    rule left by an older version has nothing in Intune or Entra ID to clean."""
+    return bool(rule.get("device_group")) and rule.get("mechanism") != "remediation"
+
+
 def finish_removal(
     graph: Graph, store: RemovalStore, rule: dict, ended_by: str, automatic: bool
 ) -> dict | None:

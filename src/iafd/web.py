@@ -1033,7 +1033,7 @@ def create_app(
     def removals_finish(request: Request, rule_id: str) -> dict:
         session = inventory_session(request)
         rule = removal_rule(rule_id)
-        if rule.get("device_group"):
+        if publish.ends_device_group(rule):
             # Its group is deleted with it: only by someone allowed to.
             allowed(session, "device_groups")
         graph = make_graph(session)

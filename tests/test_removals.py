@@ -1150,3 +1150,28 @@ def test_a_device_group_already_deleted_in_entra_is_not_reported_left(client):
     assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
 
     assert client.get("/api/removals").json()["ended"][0]["group_left"] == ""
+
+
+def test_ending_an_on_demand_rule_asks_no_group_permission(client):
+    """Left by an older version: ending it deletes nothing in Intune or Entra ID."""
+    from iafd.store import RemovalStore
+
+    rule_id = "aaaaaaaa-0000-0000-0000-000000000001"
+    group = {"id": "44444444-4444-4444-4444-000000000099", "name": "Old group", "devices": []}
+    RemovalStore(client.app.state.settings.config_dir).save(
+        {
+            "id": rule_id,
+            "app_id": rule_id,
+            "label": "Java 8",
+            "mechanism": "remediation",
+            "config": {"names": ["Java 8"]},
+            "targets": [],
+            "device_group": group,
+        }
+    )
+    session = client.app.state.demo_auth.session(None)
+    session.permissions = frozenset([BASE_PERMISSION, INVENTORY_PERMISSION])
+
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+
+    assert client.get("/api/removals").json()["ended"][0]["id"] == rule_id

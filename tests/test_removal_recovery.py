@@ -642,3 +642,99 @@ def test_a_rule_whose_commands_were_changed_in_intune_never_ends_by_itself(clien
         assert removalsync.still_as_stored(graph, store, rule, True) is False
     finally:
         graph.close()
+
+
+# --------------------------------------------------------------------------- a stored device group
+
+
+def read_again(client, rule) -> bool:
+    graph = graph_of(client)
+    try:
+        store = RemovalStore(client.app.state.settings.config_dir)
+        return removalsync.still_as_stored(graph, store, rule, True)
+    finally:
+        graph.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("description", "Laptops of the accounting team"), ("groupTypes", ["DynamicMembership"])],
+)
+def test_a_device_group_edited_in_entra_stays_on_its_rule_and_is_named_when_it_ends(
+    client, caplog, field, value
+):
+    """No longer recognised when read again: kept on the rule, never dropped unseen."""
+    caplog.set_level(logging.WARNING, logger="iafd.removals")
+    intune = client.app.state.intune
+    rule_id = create_rule(client, devices=["PC-COMPTA-02"])
+    rule = stored(client)[rule_id]
+    group = rule["device_group"]
+    intune.groups[group["id"]][field] = value
+
+    assert read_again(client, rule) is False
+
+    assert stored(client)[rule_id]["device_group"] == group
+    assert (
+        f"removal rule {rule_id}: its device group {group['id']} is no longer recognised"
+        in caplog.text
+    )
+    # Ended by hand: the group is read again, left in Entra ID and named in the history.
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+    assert group["id"] in intune.groups
+    assert client.get("/api/removals").json()["ended"][0]["group_left"] == group["name"]
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_group_alike_appearing_later_never_takes_the_place_of_its_device_group(
+    client, caplog, edited
+):
+    """The stored group is the one the tool made: a second one alike changes nothing to it."""
+    caplog.set_level(logging.WARNING, logger="iafd.removals")
+    intune = client.app.state.intune
+    rule_id = create_rule(client, devices=["PC-COMPTA-02"])
+    rule = stored(client)[rule_id]
+    group = rule["device_group"]
+    twin_id = "44444444-4444-4444-4444-999999999999"
+    intune.groups[twin_id] = {**intune.groups[group["id"]], "members": set()}
+    if edited:
+        # Its own group changed in Entra ID: the twin alone now looks like it.
+        intune.groups[group["id"]]["description"] = "Laptops of the accounting team"
+    [assignment] = intune.assignments[rule_id]
+    intune.assignments[rule_id].append(
+        {**assignment, "id": "twin", "target": {**assignment["target"], "groupId": twin_id}}
+    )
+
+    assert read_again(client, rule) is False
+
+    kept = stored(client)[rule_id]
+    assert kept["device_group"]["id"] == group["id"]
+    assert {target["id"] for target in kept["targets"]} == {group["id"], twin_id}
+    assert f"its device group {group['id']} is no longer recognised" in caplog.text
+    assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
+    entry = client.get("/api/removals").json()["ended"][0]
+    # Its own group goes when it is still the tool's; the twin was never the rule's.
+    assert (group["id"] in intune.groups) is edited
+    assert entry["group_left"] == (group["name"] if edited else "")
+    assert twin_id in intune.groups
+
+
+def test_completing_a_rule_keeps_a_device_group_it_no_longer_recognises(client, caplog):
+    """A rule stored incomplete with its device group: completing it does not drop the group."""
+    caplog.set_level(logging.WARNING, logger="iafd.removals")
+    intune = client.app.state.intune
+    rule_id = create_rule(client, devices=["PC-COMPTA-02"])
+    store = RemovalStore(client.app.state.settings.config_dir)
+    rule = store.get(rule_id)
+    store.save({**rule, "incomplete": True})
+    group = rule["device_group"]
+    intune.groups[group["id"]]["description"] = "Laptops of the accounting team"
+    graph = graph_of(client)
+    try:
+        removalsync.complete(graph, store)
+    finally:
+        graph.close()
+
+    completed = store.get(rule_id)
+    assert "incomplete" not in completed
+    assert completed["device_group"] == group
+    assert f"its device group {group['id']} is no longer recognised" in caplog.text

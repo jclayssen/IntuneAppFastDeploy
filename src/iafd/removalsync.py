@@ -156,6 +156,9 @@ def _complete(graph: Graph, store: RemovalStore, devices: _Devices) -> None:
             "created_by": stored.get("created_by", ""),
             "recovered_at": stored.get("recovered_at", fresh["recovered_at"]),
         }
+        group = _kept_device_group(stored, fresh)
+        if group is not None:
+            fresh = {**fresh, "device_group": group}
         if store.replace(stored, fresh):
             log.info("removal rule %s: its groups were read from Intune", stored["id"])
 
@@ -193,11 +196,37 @@ def still_as_stored(graph: Graph, store: RemovalStore, rule: dict, can_groups: b
     }
     if fresh["permanent"] is not None:
         updated["permanent"] = fresh["permanent"]
-    if fresh.get("device_group") is not None:
-        updated["device_group"] = fresh["device_group"]
+    group = _kept_device_group(rule, fresh)
+    if group is not None:
+        updated["device_group"] = group
     if store.replace(rule, updated):
         log.info("removal rule %s was changed in Intune since it was stored: kept", rule["id"])
     return False
+
+
+def _kept_device_group(stored: dict, fresh: dict) -> dict | None:
+    """The device group a stored rule keeps once read again from Intune.
+
+    The one read back when it is the stored one (with its members as they are now), or
+    when the rule stored none. A stored group the read-back no longer recognises (changed
+    in Entra ID, or another group now looks like it) stays on the rule: ending the rule
+    reads it again, and leaves it named in the history if it is still not the tool's.
+    Dropping it would leave it targeted, never deleted and named nowhere.
+    """
+    kept = stored.get("device_group")
+    found = fresh.get("device_group")
+    if not kept:
+        return found
+    if found and str(found.get("id") or "").casefold() == str(kept.get("id") or "").casefold():
+        return found
+    log.warning(
+        "removal rule %s: its device group %s is no longer recognised in Intune (changed "
+        "in Entra ID, or another group looks like it): kept on the rule, and read again "
+        "before it is deleted",
+        stored["id"],
+        kept.get("id"),
+    )
+    return kept
 
 
 def _read_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) -> dict | None:
