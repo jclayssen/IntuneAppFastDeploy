@@ -316,13 +316,15 @@ def create_app(
         }
 
     @app.get("/auth/login")
-    def login() -> Response:
+    def login(request: Request) -> Response:
         # Always a new value, never one the browser sent: a value planted in the browser
         # (cookie injection) would let someone else know what the callback is bound to.
         # A second sign-in started in another tab replaces the first one.
         browser_binding = secrets.token_urlsafe(32)
         try:
-            response = RedirectResponse(auth.begin_login(browser_binding), status_code=302)
+            # The address it comes from: one address cannot push out the sign-ins of others.
+            source = request.client.host if request.client else ""
+            response = RedirectResponse(auth.begin_login(browser_binding, source), status_code=302)
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
         response.set_cookie(
