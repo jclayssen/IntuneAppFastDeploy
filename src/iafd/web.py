@@ -31,6 +31,7 @@ from . import (
     removalsync,
     sameapp,
     scriptsweb,
+    sessioncache,
     updaterulesweb,
     updatesweb,
     windowsbuildweb,
@@ -614,54 +615,49 @@ def create_app(
 
     INVENTORY_TTL = 300
 
-    def load_detected(session: Session) -> Callable[[Graph], list]:
-        """The software list: Intune's own, or built from the devices while it is empty."""
+    def load_detected(graph: Graph) -> dict:
+        """The software list: Intune's own, or built from the devices while it is empty.
 
-        def load(graph: Graph) -> list:
-            groups = inventory.group_apps(graph.detected_apps())
-            if groups:
-                session.data["detected_owners"] = None
-                session.data["detected_complete"] = True
-                return groups
-            managed = graph.managed_devices()
-            # Past the limit, the list leaves devices out: it cannot say what is gone.
-            session.data["detected_complete"] = len(managed) <= DEVICE_SCAN_LIMIT
-            devices = []
-            for device in managed[:DEVICE_SCAN_LIMIT]:
-                try:
-                    device_id = inventory.safe_id(device.get("id", ""))
-                except ValueError:
-                    continue
-                devices.append(graph.device_with_apps(device_id))
-            groups, owners = inventory.group_from_devices(devices)
-            session.data["detected_owners"] = owners
-            return groups
-
-        return load
+        With it, in the same entry of the cache (so they live and go together): the devices
+        of each version when the list was built from the devices, and whether it is complete.
+        """
+        groups = inventory.group_apps(graph.detected_apps())
+        if groups:
+            return {"items": groups, "owners": None, "complete": True}
+        managed = graph.managed_devices()
+        devices = []
+        for device in managed[:DEVICE_SCAN_LIMIT]:
+            try:
+                device_id = inventory.safe_id(device.get("id", ""))
+            except ValueError:
+                continue
+            devices.append(graph.device_with_apps(device_id))
+        groups, owners = inventory.group_from_devices(devices)
+        # Past the limit, the list leaves devices out: it cannot say what is gone.
+        return {"items": groups, "owners": owners, "complete": len(managed) <= DEVICE_SCAN_LIMIT}
 
     def inventory_session(request: Request) -> Session:
         return allowed(current(request), "device_inventory")
 
-    def cached(session: Session, key: str, refresh: bool, load: Callable[[Graph], list]) -> dict:
+    def cached(session: Session, key: str, refresh: bool, load: Callable[[Graph], dict]) -> dict:
         """Intune inventory is slow to read and changes once a day: keep it a few minutes."""
-        entry = session.data.get(key)
-        if refresh or entry is None or time.time() - entry["at"] > INVENTORY_TTL:
+
+        def read() -> dict:
             graph = make_graph(session)
             try:
-                entry = {"at": time.time(), "items": load(graph)}
+                return load(graph)
             finally:
                 graph.close()
-            session.data[key] = entry
-        return entry
+
+        return sessioncache.cached_entry(session, key, refresh, read, INVENTORY_TTL)
+
+    def detected(session: Session, refresh: bool = False) -> dict:
+        return cached(session, "detected", refresh, load_detected)
 
     def read_inventory(session: Session) -> Inventory:
         """The software list read afresh, for the check of the removal rules."""
-        items = cached(session, "detected", True, load_detected(session))["items"]
-        return Inventory(
-            items,
-            session.data.get("detected_owners"),
-            session.data.get("detected_complete", True),
-        )
+        entry = detected(session, refresh=True)
+        return Inventory(entry["items"], entry["owners"], entry["complete"])
 
     removal_sweeper = RemovalSweeper(removals, make_graph, read_inventory)
     app.state.jobs = jobs  # for the tests
@@ -674,7 +670,7 @@ def create_app(
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
         session = inventory_session(request)
-        entry = cached(session, "detected", refresh, load_detected(session))
+        entry = detected(session, refresh)
         found = inventory.search(entry["items"], q[:100], ("name", "publisher"))
         result = inventory.paginate(found, page)
         extra = protected.load_extra(settings.config_dir)
@@ -682,13 +678,14 @@ def create_app(
             {**item, "protected": protected.is_protected(item["name"], extra)}
             for item in result["items"]
         ]
-        source = "devices" if session.data.get("detected_owners") else "intune"
+        source = "devices" if entry["owners"] else "intune"
         return {**result, "fetched_at": entry["at"], "source": source}
 
     @app.get("/api/inventory/apps/{detected_id}/devices")
     def inventory_app_devices(request: Request, detected_id: str) -> dict:
         session = inventory_session(request)
-        owners = session.data.get("detected_owners") or {}
+        # The list the person sees, as it is (not read again): its ids are the ones asked.
+        owners = (session.data.get("detected") or {}).get("owners") or {}
         if identifier(detected_id) in owners:
             rows = [inventory.summarize_device(device) for device in owners[detected_id]]
             return {"devices": rows}
@@ -709,10 +706,12 @@ def create_app(
             session,
             "devices",
             refresh,
-            lambda g: sorted(
-                (inventory.summarize_device(device) for device in g.managed_devices()),
-                key=lambda row: row["name"].casefold(),
-            ),
+            lambda g: {
+                "items": sorted(
+                    (inventory.summarize_device(device) for device in g.managed_devices()),
+                    key=lambda row: row["name"].casefold(),
+                )
+            },
         )
         found = inventory.search(entry["items"], q[:100], ("name", "user", "model"))
         return {**inventory.paginate(found, page), "fetched_at": entry["at"]}
@@ -760,7 +759,7 @@ def create_app(
         return rule
 
     def detected_groups(session: Session) -> list[dict]:
-        return cached(session, "detected", False, load_detected(session))["items"]
+        return detected(session)["items"]
 
     def removal_preview(session: Session, raw: dict) -> dict:
         config = removal.clean_config(raw)
@@ -905,11 +904,9 @@ def create_app(
 
     def config_devices(session: Session, graph: Graph, config: dict) -> dict[str, dict]:
         """Managed devices that have the software of a removal, by managed device id."""
-        # First: reading the list may load it again, which writes the owners below.
-        groups = detected_groups(session)
+        entry = detected(session)
         # Built from the devices while Intune has no tenant-wide list: devices are known.
-        owners = session.data.get("detected_owners")
-        return publish.removal_devices(graph, groups, owners, config)
+        return publish.removal_devices(graph, entry["items"], entry["owners"], config)
 
     def rule_devices(session: Session, graph: Graph, rule: dict) -> dict[str, dict]:
         return config_devices(session, graph, rule["config"])

@@ -111,7 +111,8 @@ def register(
     def results_key(session: Session, script_id: str) -> str:
         """Only the results of the last scripts opened stay in memory."""
         key = f"script:{script_id}"
-        kept = [name for name in session.data if name.startswith("script:") and name != key]
+        # A copy of the keys: another request of the same person may add one meanwhile.
+        kept = [name for name in list(session.data) if name.startswith("script:") and name != key]
         for name in kept[: max(0, len(kept) - (KEPT_RESULTS - 1))]:
             session.data.pop(name, None)
         return key

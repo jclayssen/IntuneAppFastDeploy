@@ -399,7 +399,7 @@ Until then the **Device inventory** and **Removals** tabs are there, marked **Lo
 - Intune fills each device's own list before its tenant-wide list (*Discovered apps* in the portal), which can stay empty for a day or more on a new tenant. Meanwhile **By software** is built from the devices themselves, at most 200 of them, and says so under the search box.
 - Intune reports the name, version and publisher only. It does not say how a program was installed.
 - Personal devices are not inventoried by Intune.
-- The tool keeps what it read for five minutes; **Reload** reads it again.
+- The tool keeps what it read for five minutes; **Reload** reads it again. Reloads asked while one is already reading Intune (several clicks, several tabs) wait for it and show what it read: one person reads one list at a time. What a person read and no longer uses is dropped once its five minutes are over, not kept until they sign out.
 - The same program can appear under several names when its name contains the version (for example *7-Zip 19.00* and *7-Zip 23.01*).
 
 ## Removing software from the devices

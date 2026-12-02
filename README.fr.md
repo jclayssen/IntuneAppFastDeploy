@@ -401,7 +401,7 @@ D'ici là, les onglets **Inventaire des postes** et **Désinstallations** sont p
 - Intune remplit la liste de chaque poste avant sa liste globale (*Applications découvertes* dans le portail), qui peut rester vide un jour ou plus sur un nouveau tenant. En attendant, **Par logiciel** est construit à partir des postes eux-mêmes, 200 au plus, et le signale sous le champ de recherche.
 - Intune ne remonte que le nom, la version et l'éditeur. Il ne dit pas comment un programme a été installé.
 - Les appareils personnels ne sont pas inventoriés par Intune.
-- L'outil garde ce qu'il a lu pendant cinq minutes ; **Recharger** le relit.
+- L'outil garde ce qu'il a lu pendant cinq minutes ; **Recharger** le relit. Les rechargements demandés pendant qu'un autre lit déjà Intune (plusieurs clics, plusieurs onglets) l'attendent et affichent ce qu'il a lu : une personne lit une liste à la fois. Ce qu'une personne a lu et n'utilise plus est supprimé une fois ses cinq minutes passées, au lieu d'être gardé jusqu'à sa déconnexion.
 - Un même programme peut apparaître sous plusieurs noms quand son nom contient la version (par exemple *7-Zip 19.00* et *7-Zip 23.01*).
 
 ## Désinstaller des logiciels des postes

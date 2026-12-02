@@ -65,7 +65,7 @@ def test_a_refusal_by_intune_means_no_intune_role(statuses):
 
     assert refused.value.status_code == 403
     assert refused.value.detail == {"code": "error.intune_role_required", "detail": ""}
-    assert person.data == {}  # a refusal is never kept
+    assert "intune_role:apps" not in person.data  # a refusal is never kept
 
 
 def test_any_other_failure_is_raised_and_proves_nothing():
@@ -76,7 +76,7 @@ def test_any_other_failure_is_raised_and_proves_nothing():
         intunerole.require_intune_role(person, make_graph, "windows_build")
 
     assert failed.value.status == 500
-    assert person.data == {}
+    assert "intune_role:windows_build" not in person.data
 
 
 def test_a_proof_is_kept_for_its_lifetime_and_for_its_domain_only():
