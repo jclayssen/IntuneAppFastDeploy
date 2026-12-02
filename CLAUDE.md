@@ -67,7 +67,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 ## Git and GitHub
 
-- `main` is protected: changes go through a pull request with the `test` and `image` checks green and no high-severity CodeQL alert.
+- `main` is protected (`.github/rulesets/protect-main.json`, applied by hand to the repository): changes go through a pull request, up to date with `main`, with the `test`, `image`, `windows-scripts` and `https` checks green and no high-severity CodeQL alert. The image is published from `main` only.
 - Open pull requests as drafts. Do not merge without the maintainer asking for it.
 - A pull request says what was tested and, separately, what was not verified.
 
