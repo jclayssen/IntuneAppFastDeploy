@@ -325,6 +325,50 @@ def test_a_list_that_never_ends_is_refused_after_a_number_of_pages(monkeypatch):
 # ------------------------------------------- names and outputs reported by devices
 
 
+class _CountingGraph:
+    """Answers the devices of a detected app, and counts the reads."""
+
+    def __init__(self):
+        self.reads = []
+
+    def detected_app_devices(self, detected_id):
+        self.reads.append(detected_id)
+        return [{"id": f"device-of-{detected_id}"}]
+
+
+def _versions(count):
+    return [
+        {"name": "Tool", "versions": [{"id": f"v{n}", "version": f"1.{n}"} for n in range(count)]}
+    ]
+
+
+def test_the_devices_of_a_removal_are_read_for_a_bounded_number_of_versions():
+    """A device user can make the inventory list many versions: one Graph read each."""
+    from iafd import publish
+    from iafd.removal import RemovalError
+
+    graph = _CountingGraph()
+    config = {"names": ["Tool"], "versions": {"mode": "any"}}
+    found = publish.removal_devices(graph, _versions(publish.MAX_VERSION_READS), None, config)
+    assert len(found) == len(graph.reads) == publish.MAX_VERSION_READS
+    graph = _CountingGraph()
+    with pytest.raises(RemovalError) as caught:
+        publish.removal_devices(graph, _versions(publish.MAX_VERSION_READS + 1), None, config)
+    assert str(caught.value) == "error.removal_too_many_versions"
+    assert graph.reads == []  # refused before the first read
+
+
+def test_versions_whose_devices_are_known_do_not_count_towards_that_bound():
+    from iafd import publish
+
+    graph = _CountingGraph()
+    groups = _versions(publish.MAX_VERSION_READS + 5)
+    owners = {entry["id"]: [{"id": "pc-" + entry["id"]}] for entry in groups[0]["versions"]}
+    config = {"names": ["Tool"], "versions": {"mode": "any"}}
+    found = publish.removal_devices(graph, groups, owners, config)
+    assert len(found) == publish.MAX_VERSION_READS + 5 and graph.reads == []
+
+
 def test_a_name_too_long_to_check_counts_as_protected():
     """The built-in patterns are quadratic on very long names; no real name is this long."""
     assert protected.is_protected("x" * (protected.MAX_NAME + 1))

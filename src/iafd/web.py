@@ -206,6 +206,8 @@ def create_app(
             status = 401
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
+        elif error["code"] in ("error.removal_rule_changed", "error.updates_rule_changed"):
+            status = 409  # the rule changed since it was read: nothing was saved over it
         return JSONResponse({"error": error}, status_code=status)
 
     def known_error(_: Request, exc: Exception) -> JSONResponse:
@@ -774,7 +776,7 @@ def create_app(
             "installs": sum(row["devices"] for row in rows),
             "protected": refused,
             # Nothing to type while a name is protected: the publication would be refused.
-            "confirm": "" if refused else config["names"][0],
+            "confirm": "" if refused else removal.confirmation(config["names"]),
         }
 
     @app.post("/api/removals/preview")
@@ -815,15 +817,25 @@ def create_app(
         session.data["removals_recovered"] = entry
         return entry
 
-    @app.get("/api/removals")
-    def removals_list(request: Request) -> dict:
-        recovered = recover_removals(inventory_session(request))
+    def removals_answer(recovered: dict | None) -> dict:
         return {
             "rules": removals.all(),
             "ended": removals.ended(),
-            "unreadable": recovered["unreadable"],
-            "recovery_error": recovered["error"],
+            "unreadable": (recovered or {}).get("unreadable", []),
+            "recovery_error": (recovered or {}).get("error", ""),
         }
+
+    @app.get("/api/removals")
+    def removals_list(request: Request) -> dict:
+        # Only reads: the rules another instance made are stored by the POST below, which
+        # the Removals section sends when it opens (a GET goes without the X-IAFD check).
+        session = inventory_session(request)
+        return removals_answer(session.data.get("removals_recovered"))
+
+    @app.post("/api/removals/recover")
+    def removals_recover(request: Request) -> dict:
+        """Read back from Intune the rules another instance made, then list them all."""
+        return removals_answer(recover_removals(inventory_session(request)))
 
     @app.post("/api/removals")
     def removals_create(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -838,7 +850,7 @@ def create_app(
             permanent = False
         if not isinstance(permanent, bool):
             raise RemovalError("error.removal_bad_duration")
-        if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
+        if not removal.confirmed(config["names"], body.get("confirm")):
             raise RemovalError("error.removal_confirm")
         picked = {identifier(str(value)) for value in body.get("device_ids") or []}
         if picked:
@@ -870,7 +882,9 @@ def create_app(
                 )
                 if devices:
                     job.set_step("step.assign")
-                    rule, missing = publish.target_devices(graph, removals, rule, devices)
+                    rule, missing = publish.target_devices(
+                        graph, removals, rule, devices, settings.config_dir
+                    )
             finally:
                 graph.close()
             job.result = {"removal": {"id": rule["id"], "label": rule["label"]}, "missing": missing}
@@ -972,7 +986,9 @@ def create_app(
             devices = [found[device_id] for device_id in asked if device_id in found]
             if len(devices) != len(asked):
                 raise RemovalError("error.removal_unknown_device")
-            rule, missing = publish.target_devices(graph, removals, rule, devices)
+            rule, missing = publish.target_devices(
+                graph, removals, rule, devices, settings.config_dir
+            )
         finally:
             graph.close()
         return {"rule": rule, "missing": missing}
@@ -983,7 +999,11 @@ def create_app(
         rule = editable_rule(rule_id)
         graph = make_graph(session)
         try:
-            return {"rule": publish.retarget_removal(graph, removals, rule, body.get("targets"))}
+            return {
+                "rule": publish.retarget_removal(
+                    graph, removals, rule, body.get("targets"), settings.config_dir
+                )
+            }
         finally:
             graph.close()
 
@@ -993,7 +1013,7 @@ def create_app(
         rule = editable_rule(rule_id)
         raw = body.get("config") or {}
         config = publish.check_removal(raw, settings.config_dir)
-        if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
+        if not removal.confirmed(config["names"], body.get("confirm")):
             raise RemovalError("error.removal_confirm")
         job = jobs.create(session.user_id)
 
@@ -1021,6 +1041,9 @@ def create_app(
     def removals_finish(request: Request, rule_id: str) -> dict:
         session = inventory_session(request)
         rule = removal_rule(rule_id)
+        if publish.ends_device_group(rule):
+            # Its group is deleted with it: only by someone allowed to.
+            allowed(session, "device_groups")
         graph = make_graph(session)
         try:
             publish.finish_removal(graph, removals, rule, session.login, False)
@@ -1042,6 +1065,8 @@ def create_app(
                 publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
             ]
         job.data["existing"] = existing
+        # The publication deletes no older version but these, the ones the person saw.
+        job.data["older"] = [item["id"] for item in older]
         return {
             "form": appmodel.propose_form(job.data["analysis"], existing),
             "existing": appmodel.summarize(existing) if existing else None,
@@ -1173,12 +1198,8 @@ def create_app(
 
     def replacement(form: dict) -> dict | None:
         """Settings of "remove the older version first", validated, or None."""
-        replace = removal.clean_replace(form.get("replace"), str(form.get("version") or ""))
-        if replace and replace["mode"] == "reinstall":
-            # The wrapper uninstalls software: the protected list applies.
-            publish.check_removal(replace["config"], settings.config_dir)
-            return replace
-        return None
+        # The wrapper uninstalls software: the protected list applies.
+        return publish.check_replace(form, settings.config_dir)
 
     def publish_package(job: Job, form: dict) -> intunewin.Package:
         """The package to send: the installer alone, or with the scripts that
@@ -1302,6 +1323,11 @@ def create_app(
             package = publish_package(job, form)
             graph = make_graph(session)
             try:
+                current = existing
+                if mode != "new":
+                    # The review may be hours old: act on the application as it is now.
+                    current = graph.get_app(existing["id"])
+                    publish.refuse_rule_app(current, removals, updates)
                 if mode == "new":
                     outcome = publish.publish_new(
                         graph,
@@ -1312,6 +1338,7 @@ def create_app(
                         job.set_step,
                         job.set_progress,
                         saved_by=session.login,
+                        config_dir=settings.config_dir,
                     )
                 elif mode == "supersede":
                     outcome = publish.publish_supersede(
@@ -1320,14 +1347,25 @@ def create_app(
                         package,
                         analysis,
                         form,
-                        existing,
+                        current,
                         job.set_step,
                         job.set_progress,
                         settings.keep_versions,
+                        removals=removals,
+                        updates=updates,
+                        config_dir=settings.config_dir,
+                        reviewed=job.data.get("older", []),
                     )
                 else:
                     outcome = publish.publish_inplace(
-                        graph, package, analysis, form, existing, job.set_step, job.set_progress
+                        graph,
+                        package,
+                        analysis,
+                        form,
+                        current,
+                        job.set_step,
+                        job.set_progress,
+                        config_dir=settings.config_dir,
                     )
             finally:
                 graph.close()

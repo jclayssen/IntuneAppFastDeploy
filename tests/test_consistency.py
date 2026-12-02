@@ -6,7 +6,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from iafd import intunewin
+from iafd import intunewin, removal
+from iafd.appmodel import SUPERSEDENCE
 from iafd.jobs import Job, JobManager
 from iafd.store import RolloutStore
 
@@ -56,6 +57,68 @@ def test_a_publication_that_fails_after_creating_the_app_cannot_be_sent_again(cl
     again = client.post(f"/api/jobs/{job['id']}/publish", json=form)
     assert again.status_code == 409
     assert set(intune.apps) - before == created
+
+
+# ------------------------------------------- a review shown hours before the publication
+
+
+def npp_form(job: dict, mode: str) -> dict:
+    form = {**job["result"]["form"], "mode": mode, "rollout": "none", "version": "8.7.0"}
+    form["detection"] = {**form["detection"], "value": "8.7.0"}
+    return form
+
+
+def older_npp(intune, version: str) -> dict:
+    """An older Notepad++ that the current one (app-3) supersedes."""
+    app = intune.add_app(displayName="Notepad++", displayVersion=version, publisher="Notepad++")
+    intune.relationships.setdefault("app-3", []).append(
+        {"@odata.type": SUPERSEDENCE, "targetId": app["id"], "supersedenceType": "update"}
+    )
+    return app
+
+
+def test_only_the_older_versions_shown_at_the_review_are_deleted(client):
+    intune = client.app.state.intune
+    shown = older_npp(intune, "8.5.0")
+    job = ready_job(client)
+    assert [item["id"] for item in job["result"]["older"]] == [shown["id"]]
+    later = older_npp(intune, "8.4.0")  # superseded by app-3 after the review
+
+    client.post(f"/api/jobs/{job['id']}/publish", json=npp_form(job, "supersede"))
+    done = wait(client, job["id"], {"done", "ready"})
+
+    assert done["state"] == "done", done
+    assert [item["id"] for item in done["result"]["outcome"]["removed"]] == [shown["id"]]
+    assert [item["id"] for item in done["result"]["outcome"]["kept_not_reviewed"]] == [later["id"]]
+    assert shown["id"] not in intune.apps and later["id"] in intune.apps
+    # Not deleted, it stays superseded by the version it was.
+    assert [link["targetId"] for link in intune.relationships["app-3"]] == [later["id"]]
+
+
+def test_a_new_version_copies_the_application_as_it_is_at_the_publication(client):
+    intune = client.app.state.intune
+    job = ready_job(client)
+    intune.apps["app-3"]["notes"] = "changed after the review"
+
+    client.post(f"/api/jobs/{job['id']}/publish", json=npp_form(job, "supersede"))
+    done = wait(client, job["id"], {"done", "ready"})
+
+    assert done["state"] == "done", done
+    assert intune.apps[done["result"]["outcome"]["app_id"]]["notes"] == "changed after the review"
+
+
+def test_an_application_taken_by_a_rule_since_the_review_is_left_alone(client):
+    intune = client.app.state.intune
+    job = ready_job(client)
+    app = intune.apps["app-3"]
+    app.update(publisher=removal.PUBLISHER, displayName=removal.NAME_PREFIX + "Notepad++")
+    before = dict(app)
+
+    client.post(f"/api/jobs/{job['id']}/publish", json=npp_form(job, "inplace"))
+    done = wait(client, job["id"], {"done", "ready"})
+
+    assert done["state"] == "ready" and done["error"]["code"] == "error.app_is_removal", done
+    assert intune.apps["app-3"] == before
 
 
 # ------------------------------------------- jobs

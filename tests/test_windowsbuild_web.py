@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iafd import windowsbuild
+from iafd.graph import Graph, GraphError
 from iafd.store import WindowsBuildStore
 
 from .demo import build
-from .windowsbuild_data import policy_with, seed
+from .windowsbuild_data import catalog_item, policy_with, revision, seed, stamp
 
 BASE = "DeviceManagementApps.ReadWrite.All"
 INVENTORY = "DeviceManagementManagedDevices.Read.All"
@@ -310,6 +311,62 @@ def test_settings_are_saved_and_recorded(client):
         assert refused.status_code == 400
         assert error_of(refused) == "error.windows_build_bad_setting"
     assert page(client)["settings"]["policy_id"] == ""
+
+
+def test_only_a_version_the_catalog_or_the_tool_knows_can_be_allowed(client):
+    refused = client.put("/api/windows-build/settings", json={"versions": ["24H2", "29H2"]})
+    assert refused.status_code == 400
+    assert error_of(refused) == "error.windows_build_unknown_version"
+    assert page(client)["settings"]["versions"] is None
+    # In the catalog, known to the tool though the catalog no longer lists it, or none.
+    for known in (["24H2", "25H2"], ["21H2"], []):
+        answer = client.put("/api/windows-build/settings", json={"versions": known})
+        assert answer.status_code == 200, answer.text
+
+
+def test_a_version_already_allowed_can_be_saved_again(client):
+    """One the catalog dropped, and the tool does not know, is not refused on a re-save."""
+    WindowsBuildStore(client.app.state.settings.config_dir).update_settings({"versions": ["29H2"]})
+    answer = client.put("/api/windows-build/settings", json={"versions": ["29H2", "24H2"]})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["settings"]["versions"] == ["29H2", "24H2"]
+
+
+def test_saving_the_settings_needs_the_catalog_only_for_a_version_new_to_the_tool(
+    client, monkeypatch
+):
+    """The form always sends the versions: allowed ones, and those the tool knows, are
+    saved without Graph, so a catalog that cannot be read refuses only a new version."""
+    WindowsBuildStore(client.app.state.settings.config_dir).update_settings({"versions": ["29H2"]})
+
+    def refused(self):
+        raise GraphError(503, "ServiceUnavailable", "")
+
+    monkeypatch.setattr(Graph, "windows_update_catalog", refused)
+    for body in (
+        {"versions": ["29H2"], "lag_days": 9, "grace_days": 0, "mode": "manual"},
+        {"versions": ["29H2", "21H2", "25H2"], "lag_days": 9},
+    ):
+        answer = client.put("/api/windows-build/settings", json=body)
+        assert answer.status_code == 200, answer.text
+    refused_answer = client.put("/api/windows-build/settings", json={"versions": ["26H1"]})
+    assert refused_answer.status_code == 502
+    assert page_settings(client)["versions"] == ["29H2", "21H2", "25H2"]
+
+
+def test_a_version_only_the_catalog_lists_can_be_allowed(client):
+    now = datetime.now(UTC)
+    released = stamp(now, 20)
+    intune_of(client).windows_update_catalog.append(
+        catalog_item("KB5099999", released, [revision("26H1", 28000, 100, "KB5099999", released)])
+    )
+    answer = client.put("/api/windows-build/settings", json={"versions": ["26H1"]})
+    assert answer.status_code == 200, answer.text
+    assert intune_of(client).catalog_queries  # read to check the new version
+
+
+def page_settings(client) -> dict:
+    return WindowsBuildStore(client.app.state.settings.config_dir).settings()
 
 
 def test_unreadable_assignments_leave_the_rest_of_the_page(client):

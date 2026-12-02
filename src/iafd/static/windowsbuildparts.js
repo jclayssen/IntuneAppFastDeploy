@@ -189,7 +189,17 @@ function detailsOf(entry) {
   if (entry.action === "assign") return (entry.targets || []).map((target) => targetName(target)).join(", ") || t("winbuild.not_assigned");
   if (entry.action === "settings") return Object.entries(entry.settings || {}).map(([key, value]) => settingLine(key, value)).join(" · ");
   const kbs = Object.entries(entry.releases || {}).map(([version, kb]) => `${version} ${kb}`).join(", ");
-  return `${joined(entry.ranges_before)} → ${joined(entry.ranges_after)}${kbs ? ` (${kbs})` : ""}`;
+  return [`${joined(entry.ranges_before)} → ${joined(entry.ranges_after)}${kbs ? ` (${kbs})` : ""}`, ...raiseNotes(entry)].join(" · ");
+}
+
+// An automatic raise: who chose the settings it follows (the "By" column names whoever
+// signed in), and the devices it left below the new minimum.
+function raiseNotes(entry) {
+  if (!entry.automatic) return [];
+  const notes = [];
+  if (entry.settings_by) notes.push(t("winbuild.settings_by", { by: entry.settings_by }));
+  if (Number.isInteger(entry.below)) notes.push(t("winbuild.below_after", { count: entry.below }));
+  return notes;
 }
 
 export function historyPanel(history) {

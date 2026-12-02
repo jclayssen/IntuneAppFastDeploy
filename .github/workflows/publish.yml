@@ -1,8 +1,10 @@
 name: Publish image
 
 # Publishes ghcr.io/<owner>/<repository>:latest
-#  - after every merge into main (for example a merged Renovate pull request)
-#  - every Monday, so the base system inside the image gets its security patches
+#  - after every merge into main (for example a merged Renovate pull request,
+#    among them those that move a base image of the Dockerfile to a new digest:
+#    that is how the base system's security patches reach the image)
+#  - every Monday, rebuilt from scratch on the same pinned base images
 #  - on demand, from the Actions tab
 # Only from main: a run started by hand on another branch is skipped, so `latest`
 # never carries code that has not gone through a pull request.
@@ -46,6 +48,13 @@ jobs:
           push: true
           pull: true
           no-cache: ${{ github.event_name == 'schedule' }}
+          # Attached to the image in the registry: how it was built (the commit, each
+          # step, the digest of each base image) and the packages it contains. Written
+          # out rather than left to the action's defaults, which give full provenance to
+          # public repositories only, and no SBOM. Pushed with the image: no permission
+          # beyond packages: write.
+          provenance: mode=max
+          sbom: true
           tags: |
             ${{ env.IMAGE }}:latest
             ${{ env.IMAGE }}:${{ github.sha }}

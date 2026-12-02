@@ -225,9 +225,14 @@ def register(
         def setup(graph: Graph) -> dict:
             scripts = graph.health_scripts()
             missing = _load(graph, scripts)["health"]["missing"]
-            # A script that already has the collector's name is not made twice, even when it
-            # was not recognised as a collector (its content changed, or could not be read).
-            names = {script.get("displayName") for script in scripts}
+            # A script the tool made (the collector's name, and the tool as publisher) is not
+            # made twice, even when it was not recognised as a collector (its content changed,
+            # or could not be read). Another publisher's script of that name does not count.
+            names = {
+                script.get("displayName")
+                for script in scripts
+                if script.get("publisher") == PUBLISHER
+            }
             for scope in [s for s in missing if NAME.format(scope=s) in names]:
                 log.warning("a script named %r exists: not created again", NAME.format(scope=scope))
             missing = [s for s in missing if NAME.format(scope=s) not in names]

@@ -23,40 +23,159 @@ and when: another administrator may assign them later.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import re
+import stat
 import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+log = logging.getLogger("iafd.store")
+
 TARGET_TYPES = ("group", "allDevices", "allUsers")
 INTENTS = ("required", "available")
 NOTIFICATIONS = ("showAll", "showReboot", "hideAll")  # win32LobAppNotification
 DEFAULT_NOTIFICATIONS = "showAll"
-_GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+NAME_LIMIT = 200  # the application name kept with its groups, as the page shows it
+_GUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 class StoreError(ValueError):
     pass
 
 
+# --------------------------------------------------------------------------- files
+
+
+def _load_json(path: Path) -> object:
+    """The content of a store file, or None without a file."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        raise StoreError("error.config_unreadable") from exc
+
+
+def _read_json(path: Path, key: str, list_key: str | None = None) -> dict:
+    """A store file whose ``key`` maps identifiers to objects, and whose ``list_key`` (if
+    any) lists objects; ``{key: {}}`` without a file.
+
+    A file not in the shape the tool writes is unreadable, and left as it is. An entry that
+    is not an object (a file edited by hand) is ignored with a warning, so that it cannot
+    break every page that lists the others; the file is copied first (``_back_up``), since
+    its next write leaves that entry out.
+    """
+    data = _load_json(path)
+    if data is None:
+        return {key: {}}
+    if not isinstance(data, dict):
+        raise StoreError("error.config_unreadable")
+    original = dict(data)  # what a copy keeps, as it was
+    if not isinstance(data.setdefault(key, {}), dict):
+        raise StoreError("error.config_unreadable")
+    entries = data.get(list_key, []) if list_key else []
+    if not isinstance(entries, list):
+        raise StoreError("error.config_unreadable")
+    kept = {name: entry for name, entry in data[key].items() if isinstance(entry, dict)}
+    listed = [entry for entry in entries if isinstance(entry, dict)]
+    dropped = len(data[key]) - len(kept) + len(entries) - len(listed)
+    if dropped:
+        log.warning("%s: %d entries are not objects and are ignored", path.name, dropped)
+        _back_up(path, original)
+    data[key] = kept
+    if list_key and list_key in data:
+        data[list_key] = listed
+    return data
+
+
+def _back_up(path: Path, original: dict) -> None:
+    """Copy a store file to ``<name>.bak`` beside it before a write leaves part of it out.
+
+    Written once for a given content (reads until the next write find it there already);
+    a later file that loses something else replaces it.
+    A copy that cannot be written stops the read, so that no write loses anything unseen.
+    """
+    backup = path.with_name(path.name + ".bak")
+    try:
+        if json.loads(backup.read_text(encoding="utf-8")) == original:
+            return
+    except (OSError, ValueError):
+        pass  # no copy yet, or not this one
+    _write_json(backup, original)
+    log.warning("%s: the file as it was is kept in %s", path.name, backup.name)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    """Replace a store file in one step; every store writes through here.
+
+    The content goes to a temporary file of its own in the same folder (two writes never
+    share one, and nothing left at a fixed name gets in the way), is flushed to the disk,
+    then renamed over the store: a crash leaves the old file or the new one, never part of
+    one. A replaced file keeps its permissions where the folder keeps any (``_copy_mode``);
+    a new one is readable by its owner only.
+    """
+    try:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".tmp")
+        except OSError as exc:
+            raise StoreError("error.config_not_writable") from exc
+        tmp = Path(name)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                file.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+            _copy_mode(path, tmp)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+    except OSError as exc:
+        raise StoreError("error.config_not_writable") from exc
+
+
+def _copy_mode(path: Path, tmp: Path) -> None:
+    """Give the new file the permissions of the one it replaces, when the folder keeps
+    any: a bind mount from CIFS, 9p or vboxsf refuses chmod, and a save must not fail
+    for that."""
+    try:
+        tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+    except FileNotFoundError:
+        pass  # a new file: it keeps the owner-only mode of mkstemp
+    except OSError as exc:
+        log.debug("%s: permissions not copied (%s)", path.name, exc)
+
+
+# --------------------------------------------------------------------------- groups
+
+
 def clean_stage(stage: dict | None) -> dict:
     """Validate one stage (pilot or production) coming from the UI."""
     stage = stage or {}
+    if not isinstance(stage, dict):
+        raise StoreError("error.bad_target")
     intent = stage.get("intent", "required")
     if intent not in INTENTS:
         raise StoreError("error.bad_intent")
+    given = stage.get("targets") or []
+    if not isinstance(given, list):
+        raise StoreError("error.bad_target")
     targets: list[dict] = []
     seen: set[str] = set()
-    for target in stage.get("targets") or []:
-        kind = target.get("type")
+    for target in given:
+        kind = target.get("type") if isinstance(target, dict) else None
         if kind not in TARGET_TYPES:
             raise StoreError("error.bad_target")
         if kind == "group":
             group_id = str(target.get("id", "")).strip().lower()
-            if not _GUID.match(group_id):
+            if not _GUID.fullmatch(group_id):
                 raise StoreError("error.bad_group_id")
             key = group_id
             cleaned = {"type": "group", "id": group_id, "name": str(target.get("name", ""))[:200]}
@@ -93,23 +212,10 @@ class PreferencesStore:
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {"users": {}}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StoreError("error.config_unreadable") from exc
-        data.setdefault("users", {})
-        return data
+        return _read_json(self.path, "users")
 
     def _write(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            raise StoreError("error.config_not_writable") from exc
+        _write_json(self.path, data)
 
     def get(self, user_id: str) -> dict:
         with self._lock:
@@ -144,28 +250,23 @@ class RuleStore:
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {"rules": {}}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StoreError("error.config_unreadable") from exc
-        data.setdefault("rules", {})
-        return data
+        return _read_json(self.path, "rules", "ended")
 
     def _write(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            raise StoreError("error.config_not_writable") from exc
+        _write_json(self.path, data)
 
     def all(self) -> list[dict]:
+        """Removal rules by label, update rules by name; the id settles a tie, so the order
+        never depends on the order in which the rules were saved."""
         with self._lock:
             rules = list(self._read()["rules"].values())
-        return sorted(rules, key=lambda rule: rule.get("label", "").casefold())
+        return sorted(
+            rules,
+            key=lambda rule: (
+                str(rule.get("label") or rule.get("name") or "").casefold(),
+                str(rule.get("id") or ""),
+            ),
+        )
 
     def get(self, rule_id: str) -> dict | None:
         with self._lock:
@@ -284,23 +385,10 @@ class RolloutStore:
         return True
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {"apps": {}}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StoreError("error.config_unreadable") from exc
-        data.setdefault("apps", {})
-        return data
+        return _read_json(self.path, "apps")
 
     def _write(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            raise StoreError("error.config_not_writable") from exc
+        _write_json(self.path, data)
 
     def has(self, app_id: str) -> bool:
         """Were groups ever saved for this app (is it managed by the tool)?"""
@@ -330,7 +418,11 @@ class RolloutStore:
     ) -> dict:
         """Save the groups of an app. ``notifications`` left out keeps the current setting;
         ``saved_by`` (who saved them from the page) left out keeps the current author."""
-        record = {"name": name, "pilot": clean_stage(pilot), "prod": clean_stage(prod)}
+        record = {
+            "name": str(name or "")[:NAME_LIMIT],
+            "pilot": clean_stage(pilot),
+            "prod": clean_stage(prod),
+        }
         wanted = clean_notifications(notifications)
         with self._lock:
             data = self._read()
@@ -354,7 +446,7 @@ class RolloutStore:
             if record is None:
                 return
             if name:
-                record["name"] = name
+                record["name"] = str(name)[:NAME_LIMIT]
             data["apps"][new_id] = record
             self._write(data)
 
@@ -370,6 +462,8 @@ WINDOWS_BUILD_LAG_DAYS = (0, 60)
 WINDOWS_BUILD_GRACE_DAYS = (0, 30)
 WINDOWS_BUILD_MAX_VERSIONS = 10
 WINDOWS_BUILD_HISTORY_LIMIT = 200
+# The settings that decide what an automatic raise writes (the grace period does not).
+WINDOWS_BUILD_RAISE_SETTINGS = ("mode", "lag_days", "versions")
 _BUILD_VERSION = re.compile(r"\d{2}H\d", re.ASCII)
 _BAD_SETTING = "error.windows_build_bad_setting"
 
@@ -436,6 +530,21 @@ def _stored_setting(key: str, value: object) -> object:
         return _BUILD_DEFAULTS[key]
 
 
+_MISSING = object()
+
+
+def _build_file_loses(original: dict, data: dict) -> bool:
+    """Whether the next write of ``windowsbuild.json`` leaves out what the file holds: a
+    setting that is not valid (it falls back to its default) or not known, a history entry."""
+    stored = original.get("settings", {})
+    if not isinstance(stored, dict) or any(
+        data["settings"].get(key, _MISSING) != value for key, value in stored.items()
+    ):
+        return True
+    history = original.get("history", [])
+    return not isinstance(history, list) or len(history) != len(data["history"])
+
+
 class WindowsBuildStore:
     """Settings and history of the Windows build policy, in ``config/windowsbuild.json``.
 
@@ -449,14 +558,11 @@ class WindowsBuildStore:
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = {}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StoreError("error.config_unreadable") from exc
+        data = _load_json(self.path)
+        data = {} if data is None else data
         if not isinstance(data, dict):
             raise StoreError("error.config_unreadable")
+        original = dict(data)
         stored = data.get("settings")
         stored = stored if isinstance(stored, dict) else {}
         data["settings"] = {
@@ -469,31 +575,47 @@ class WindowsBuildStore:
             if isinstance(history, list)
             else []
         )
+        if _build_file_loses(original, data):
+            log.warning(
+                "%s: settings or history entries that are not valid are ignored", self.path.name
+            )
+            _back_up(self.path, original)
         return data
 
     def _write(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            raise StoreError("error.config_not_writable") from exc
+        _write_json(self.path, data)
 
     def settings(self) -> dict:
         with self._lock:
             return self._read()["settings"]
 
-    def update_settings(self, changes: dict) -> dict:
-        """Validate every given key, merge them into the settings and return all of them."""
+    def update_settings(self, changes: dict, by: str | None = None, at: str = "") -> dict:
+        """Validate every given key, merge them into the settings and return all of them.
+
+        ``by`` and ``at`` (who changes them, and when) are kept when the mode, the lag or the
+        versions change: an automatic raise then names who decided what it writes.
+        """
         if not isinstance(changes, dict) or any(key not in _BUILD_CLEANERS for key in changes):
             raise StoreError(_BAD_SETTING)
         cleaned = {key: _BUILD_CLEANERS[key](value) for key, value in changes.items()}
         with self._lock:
             data = self._read()
-            data["settings"] = {**data["settings"], **cleaned}
+            before = data["settings"]
+            data["settings"] = {**before, **cleaned}
+            if by is not None and any(
+                data["settings"][key] != before[key] for key in WINDOWS_BUILD_RAISE_SETTINGS
+            ):
+                data["settings_by"] = {"by": str(by)[:200], "at": str(at)[:40]}
             self._write(data)
             return data["settings"]
+
+    def settings_by(self) -> dict:
+        """Who last changed the mode, the lag or the versions, and when; {} when unknown."""
+        with self._lock:
+            found = self._read().get("settings_by")
+        if not isinstance(found, dict) or not isinstance(found.get("by"), str) or not found["by"]:
+            return {}
+        return {"by": found["by"][:200], "at": str(found.get("at") or "")[:40]}
 
     def history(self) -> list[dict]:
         with self._lock:

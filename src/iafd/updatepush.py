@@ -2,9 +2,10 @@
 
 Each package of a push is handled on its own, one after the other. A package that
 already has an active rule gets its devices added to that rule (and its target raised
-when the new one is higher) instead of a second app. Everything that changes a rule
-runs under a lock per package and scope, so two pushes of the same package cannot make
-two apps, and a rule cannot be ended while it is being extended.
+when the new one is higher and backed by two devices) instead of a second app.
+Everything that changes a rule runs under a lock per package and scope, so two pushes
+of the same package cannot make two apps, and a rule cannot be ended while it is being
+extended.
 """
 
 from __future__ import annotations
@@ -38,13 +39,20 @@ _locks_guard = threading.Lock()
 
 @dataclass(frozen=True)
 class PushItem:
-    """One package of a push; ``devices`` are managed devices (id, deviceName, azureADDeviceId)."""
+    """One package of a push; ``devices`` are managed devices (id, deviceName, azureADDeviceId).
+
+    ``ceiling``: None in the machine scope, whose collector runs as SYSTEM. In the user
+    scope, where a report is the user's own and may be inflated, the highest version that
+    at least two devices reach, or "" when no second device reports the package; the
+    target is never above it. Only a target with a ceiling changes an existing rule.
+    """
 
     package_id: str
     scope: str
     target: str
     name: str
     devices: tuple[dict, ...]
+    ceiling: str | None = None
 
 
 def lock_for(package_id: str, scope: str) -> threading.Lock:
@@ -172,19 +180,40 @@ def _create(
 
 
 def _discard(graph: Graph, store: UpdateStore, app_id: str, group: dict | None) -> None:
-    """Remove a half-made rule so a failed push leaves nothing behind."""
+    """Remove a half-made rule so a failed push leaves nothing behind.
+
+    An application that cannot be deleted keeps its rule: dropped here, it would stay in
+    Intune (perhaps assigned) with nothing to end it. See ``_keep``.
+    """
+    app_gone = True
     try:
         graph.delete_app(app_id)
-    except Exception:  # noqa: BLE001 - the original error matters more
-        log.warning("update app %s of a failed push was not deleted", app_id)
+    except Exception as exc:  # noqa: BLE001 - the original error matters more
+        app_gone = isinstance(exc, GraphError) and exc.status == 404
+        if not app_gone:
+            log.warning("update app %s of a failed push was not deleted: its rule is kept", app_id)
     try:
         devicegroups.delete_group(graph, group, app_id)
     except Exception:  # noqa: BLE001 - the original error matters more
         log.warning("group of the failed update push %s was not deleted", app_id)
     try:
-        store.delete(app_id)
+        if app_gone:
+            store.delete(app_id)
+        else:
+            _keep(store, app_id)
     except Exception:  # noqa: BLE001 - the original error matters more
-        log.warning("update rule %s of a failed push was not removed from the store", app_id)
+        log.warning("update rule %s of a failed push was not changed in the store", app_id)
+
+
+def _keep(store: UpdateStore, app_id: str) -> None:
+    """Keep the rule as a push that stopped half-way leaves it: its application, without a
+    group or a device. It is listed in Updates; a later push of the package completes it (a
+    group, its devices, the assignment), and ending it deletes the application. A rule not
+    saved yet (the push failed before) has an application that targets nobody: only logged.
+    """
+    rule = store.get(app_id)
+    if rule is not None:
+        store.replace(rule, {**rule, "devices": [], "device_group": None})
 
 
 def _extend(
@@ -196,6 +225,9 @@ def _extend(
     step: Step,
 ) -> dict:
     """Add the devices not in the rule yet; raise the target when the new one is higher.
+
+    In the user scope (see PushItem) only with a ceiling, which also brings down a rule
+    whose target is above it: one started from a version only its own device reported.
 
     The devices are saved as soon as they are in the group, so a refused PATCH of the
     target afterwards leaves them recorded.
@@ -232,8 +264,9 @@ def _extend(
         if rule.get("device_group") is None:
             rule = _replace(store, rule, {**rule, "device_group": group})
         graph.assign(rule["app_id"], updaterule.assignments(group))
-    if winget.compare_versions(item.target, rule["target"]) > 0:
-        config = updaterule.clean_config({**rule["config"], "target": item.target})
+    target = _new_target(rule["target"], item)
+    if target != rule["target"]:
+        config = updaterule.clean_config({**rule["config"], "target": target})
         name = item.name or rule.get("name", "")
         graph.patch_app(
             rule["app_id"],
@@ -249,6 +282,17 @@ def _extend(
             {**rule, "target": config["target"], "config": config, "extended_at": _stamp()},
         )
     return {"rule_id": rule["id"], "extended": True, "added": added, "missing": missing}
+
+
+def _new_target(current: str, item: PushItem) -> str:
+    """The target of an extended rule (see _extend)."""
+    if item.ceiling == "":
+        return current  # no second device backs the version: the rule keeps its own
+    if item.ceiling and winget.compare_versions(current, item.ceiling) > 0:
+        current = item.ceiling
+    if winget.compare_versions(item.target, current) > 0:
+        return item.target
+    return current
 
 
 def _replace(store: UpdateStore, expected: dict, rule: dict) -> dict:

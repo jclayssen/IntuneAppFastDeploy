@@ -23,8 +23,8 @@ def devices(intune, count, start=1):
     )
 
 
-def item(found, package_id="Git.Git", scope="machine", target="2.47.1", name="Git"):
-    return updatepush.PushItem(package_id, scope, target, name, tuple(found))
+def item(found, package_id="Git.Git", scope="machine", target="2.47.1", name="Git", ceiling=None):
+    return updatepush.PushItem(package_id, scope, target, name, tuple(found), ceiling)
 
 
 def push(graph, store, tmp_path, pushed, user="admin@x.test"):
@@ -166,6 +166,47 @@ def test_extend_with_higher_target_patches_detection(tmp_path):
     assert rule["extended_at"]
 
 
+def test_uncorroborated_target_does_not_raise_a_rule(tmp_path):
+    """A user-scope version that no second device reports adds the device, not the target."""
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    rule_id = push(graph, store, tmp_path, item(found, scope="user", target="2.0"))["rule_id"]
+    patches = len(intune.patches)
+    alone = devices(intune, 1, start=3)
+    pushed = item(alone, scope="user", target="99999", ceiling="")
+    result = push(graph, store, tmp_path, pushed)
+    assert result == {"rule_id": rule_id, "extended": True, "added": 1, "missing": []}
+    rule = store.get(rule_id)
+    assert rule["target"] == "2.0" and rule["config"]["target"] == "2.0"
+    assert [d["id"] for d in rule["devices"]] == ["dev-1", "dev-2", "dev-3"]
+    assert len(intune.patches) == patches  # Detect and Requirement left as they were
+
+
+def test_corroborated_user_scope_target_raises_a_rule(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    rule_id = push(graph, store, tmp_path, item(found, scope="user", target="2.0"))["rule_id"]
+    push(graph, store, tmp_path, item(found, scope="user", target="2.1", ceiling="2.1"))
+    assert store.get(rule_id)["target"] == "2.1"
+
+
+def test_a_rule_above_what_two_devices_report_is_brought_down(tmp_path):
+    """A rule started from one device's own report gets the version two devices back."""
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    first = devices(intune, 1)
+    lone = item(first, scope="user", target="99999", ceiling="")
+    rule_id = push(graph, store, tmp_path, lone)["rule_id"]
+    more = devices(intune, 2, start=2)
+    push(graph, store, tmp_path, item(more, scope="user", target="2.0", ceiling="2.1"))
+    rule = store.get(rule_id)
+    assert rule["target"] == "2.1" and rule["config"]["target"] == "2.1"
+    assert intune.patches[-1]["displayVersion"] == "2.1"
+    assert [d["id"] for d in rule["devices"]] == ["dev-1", "dev-2", "dev-3"]
+
+
 def test_rule_whose_app_is_gone_is_ended_then_made_again(tmp_path):
     intune, graph = make()
     store = UpdateStore(tmp_path)
@@ -188,6 +229,56 @@ def test_failure_after_create_cleans_up(tmp_path):
     assert update_apps(intune) == []
     assert intune.groups == {}
     assert store.all() == [] and store.ended() == []
+
+
+def test_a_failed_push_whose_app_cannot_be_deleted_keeps_its_rule(tmp_path):
+    """Dropped here, its application (maybe assigned) would stay in Intune with nothing to
+    end it: the rule stays, as a push that stopped half-way leaves it (no group, no device)."""
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    intune.fail_assign = True
+    intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(devices(intune, 2)))
+    [app] = update_apps(intune)
+    rule = store.get(app["id"])
+    assert rule is not None and rule["device_group"] is None and rule["devices"] == []
+    assert intune.groups == {}
+
+    intune.fail_assign = intune.refuse_app_delete = False
+    entry = updatepush.finish_update(graph, store, rule, "boss@x.test", "manual")
+    assert entry is not None
+    assert update_apps(intune) == [] and store.all() == []
+
+
+def test_a_later_push_completes_a_kept_rule(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    intune.fail_assign = intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(found))
+    intune.fail_assign = intune.refuse_app_delete = False
+
+    result = push(graph, store, tmp_path, item(found))
+
+    [app] = update_apps(intune)
+    assert result == {"rule_id": app["id"], "extended": True, "added": 2, "missing": []}
+    [assignment] = intune.assignments[app["id"]]
+    assert assignment["target"]["groupId"] == store.get(app["id"])["device_group"]["id"]
+
+
+def test_a_failed_push_before_its_rule_was_saved_leaves_no_record(tmp_path, caplog):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    intune.fail_commit = True
+    intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(devices(intune, 2)))
+    [app] = update_apps(intune)
+    assert intune.assignments.get(app["id"]) in (None, [])
+    assert store.all() == []
+    assert app["id"] in caplog.text
 
 
 def test_failure_during_extension_keeps_rule(tmp_path):
