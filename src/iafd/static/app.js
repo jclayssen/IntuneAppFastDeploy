@@ -149,21 +149,27 @@ export async function api(method, url, body) {
   } catch {
     throw new ApiError("error.network");
   }
-  let data = {};
+  if (!response.ok) throw await responseError(response);
+  return readJson(response);
+}
+
+async function readJson(response) {
   try {
-    data = await response.json();
+    return await response.json();
   } catch {
-    /* empty body */
+    return {}; /* empty body */
   }
-  if (!response.ok) {
-    const error = data.error || {};
-    if (response.status === 401) {
-      showLogin(error.code === "error.session_expired" ? error.code : null);
-    }
-    const fallback = response.status === 413 ? "error.too_large" : "error.http";
-    throw new ApiError(error.code || fallback, error.detail);
+}
+
+// The error an answer that is not OK stands for, as api() throws it; a 401 opens the sign-in.
+// Also for a call that cannot go through api(), such as a file download.
+export async function responseError(response) {
+  const error = (await readJson(response))?.error || {};
+  if (response.status === 401) {
+    showLogin(error.code === "error.session_expired" ? error.code : null);
   }
-  return data;
+  const fallback = response.status === 413 ? "error.too_large" : "error.http";
+  return new ApiError(error.code || fallback, error.detail);
 }
 
 function bytes(value) {

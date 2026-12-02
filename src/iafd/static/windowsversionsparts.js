@@ -67,13 +67,21 @@ const yesNo = (value) => (value === true ? t("winver.yes") : value === false ? t
 
 // ---------------------------------------------------------------- notes
 
-// Where hotpatch is set, folded: the three places of the admin center and the device, and the report.
+// Where hotpatch is set and reported, folded: the tenant default and the policies of the admin
+// center, Intune's hotpatch report, the device's Settings, and the Windows Update status script.
 export function hotpatchNote() {
   return h(
     "details",
     { class: "ge-more ge-how" },
     h("summary", {}, t("winver.hotpatch_title")),
-    notes(t("winver.hotpatch_why"), t("winver.hotpatch_tenant"), t("winver.hotpatch_policies"), t("winver.hotpatch_device"), t("winver.hotpatch_report")),
+    notes(
+      t("winver.hotpatch_why"),
+      t("winver.hotpatch_tenant"),
+      t("winver.hotpatch_policies"),
+      t("winver.hotpatch_intune_report"),
+      t("winver.hotpatch_device"),
+      t("winver.hotpatch_report"),
+    ),
   );
 }
 

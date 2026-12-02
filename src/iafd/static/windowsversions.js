@@ -3,7 +3,7 @@
 // reads: the device name opens the Intune portal, where Sync and Restart are.
 // Names, users, versions and what the devices reported come from Graph: only ever set as text.
 
-import { api, busy, button, config, currentScreen, drawNav, errorBox, field, h, select, setRoute, show, showLocked, t, when } from "./app.js";
+import { api, busy, button, config, currentScreen, drawNav, errorBox, field, h, responseError, select, setRoute, show, showLocked, t, when } from "./app.js";
 import { flashBox } from "./scripts.js";
 import { subTabs } from "./windowsbuild.js";
 import { STATES, deviceTable, groupLabel, hotpatchNote, scriptsNote, summaryPanel } from "./windowsversionsparts.js";
@@ -89,18 +89,6 @@ async function copyEmails(rows, host) {
   }
 }
 
-// The same error as api() gives for an answer that is not OK.
-async function failure(response) {
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    /* empty body */
-  }
-  const error = data.error || {};
-  return { code: error.code || (response.status === 413 ? "error.too_large" : "error.http"), detail: error.detail || "" };
-}
-
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const link = h("a", { href: url, download: name, hidden: true });
@@ -111,6 +99,7 @@ function download(blob, name) {
 }
 
 // The server writes the CSV of the ids sent, in their order, with the headers of the page's language.
+// A refusal is shown as api() shows it; an expired session opens the sign-in.
 async function exportCsv(rows, host) {
   host.replaceChildren();
   const body = { device_ids: rows.map((row) => row.id), language: document.documentElement.lang };
@@ -118,7 +107,7 @@ async function exportCsv(rows, host) {
   try {
     const response = await fetch(EXPORT_URL, { method: "POST", headers: { "X-IAFD": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!response.ok) {
-      host.replaceChildren(errorBox(await failure(response)));
+      host.replaceChildren(errorBox(await responseError(response)));
       return;
     }
     blob = await response.blob();
