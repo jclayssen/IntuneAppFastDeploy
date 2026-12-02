@@ -29,7 +29,8 @@ MAX_BUSY_JOBS = 8
 MIN_FREE_BYTES = 1024**3
 # The installer, its zip and the encrypted copy can all be on disk while a package is built.
 COPIES_ON_DISK = 3
-BUSY = ("running", "publishing")
+# packaging: a .intunewin is being built for a download (see web.job_intunewin).
+BUSY = ("running", "publishing", "packaging")
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{16}$")
 
 
@@ -71,7 +72,8 @@ class Job:
             "id": self.id,
             "state": self.state,
             "step": self.step,
-            "steps": self.steps,
+            # A copy: the list grows in the job's thread while the answer is being sent.
+            "steps": list(self.steps),
             "done_bytes": self.done_bytes,
             "total_bytes": self.total_bytes,
             "error": self.error,
@@ -217,6 +219,15 @@ class JobManager:
             shutil.rmtree(expired.work_dir, ignore_errors=True)
             return None
         return job
+
+    def remove_idle(self, job: Job) -> bool:
+        """Remove ``job`` unless it is busy, in one step: False when it was busy."""
+        with self._lock:
+            if job.state in BUSY:
+                return False
+            self._jobs.pop(job.id, None)
+        shutil.rmtree(job.work_dir, ignore_errors=True)
+        return True
 
     def remove(self, job: Job) -> None:
         with self._lock:

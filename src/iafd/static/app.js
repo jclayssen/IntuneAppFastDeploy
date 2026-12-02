@@ -1576,13 +1576,21 @@ function showReview(job, appId) {
 
 function showDone(job) {
   const { outcome } = job.result;
+  // A translation key from the server, or a message from Graph as it came.
+  const reason = (value) => (String(value || "").startsWith("error.") ? t(value) : value);
+  // What the reason is about (the applications that need an old version, Graph's message).
+  const detailOf = (item) => (item && item.detail ? h("span", { class: "muted" }, ` (${item.detail})`) : null);
   show(
     h("div", { class: "head" }, h("h1", {}, t("done.title"))),
     stepper(4),
     h("div", { class: "notice ok", role: "status" }, t(`done.${outcome.mode}`, { name: outcome.name })),
+    // The application is in Intune but a step after it failed: said, not sent again.
+    outcome.unfinished
+      ? h("div", { class: "notice error", role: "alert" }, t("done.unfinished", { name: outcome.name, step: t(outcome.unfinished.step) }), " ", reason(outcome.unfinished.code), detailOf(outcome.unfinished))
+      : null,
     outcome.removed?.length ? h("div", { class: "notice" }, t("done.removed", { names: outcome.removed.map((item) => `${item.name} ${item.version}`).join(", ") })) : null,
     outcome.cleanup_failed?.length
-      ? h("div", { class: "notice error" }, t("done.cleanup_failed", { names: outcome.cleanup_failed.map((item) => `${item.name} ${item.version}`).join(", ") }), " ", outcome.cleanup_failed[0].error)
+      ? h("div", { class: "notice error" }, t("done.cleanup_failed", { names: outcome.cleanup_failed.map((item) => `${item.name} ${item.version}`).join(", ") }), " ", reason(outcome.cleanup_failed[0].error), detailOf(outcome.cleanup_failed[0]))
       : null,
     h("p", { class: "muted" }, t("done.delay")),
     h("div", { class: "row" }, button(t("done.open"), () => showApp(outcome.app_id)), button(t("action.back_to_list"), showApps, "ghost")),

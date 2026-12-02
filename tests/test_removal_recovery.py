@@ -525,3 +525,59 @@ def test_a_group_named_like_the_tools_but_not_its_own_is_never_its_device_group(
     new_instance(client)
     [rule] = removals(client)["rules"]
     assert "device_group" not in rule
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("uninstallCommandLine", r"cmd.exe /c C:\Users\Public\other.exe"),
+        ("installCommandLine", r"cmd.exe /c C:\Users\Public\other.exe"),
+        ("setupFilePath", "other.ps1"),
+    ],
+)
+def test_an_application_whose_commands_are_not_the_tools_is_not_adopted(client, field, value):
+    """Its script may read as the tool's, but Intune would run another command."""
+    intune = client.app.state.intune
+    app = removal_app(intune, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+    intune.apps[app["id"]][field] = value
+
+    body = removals(client)
+
+    assert body["rules"] == [] and body["unreadable"] == ["Removal - Zoom Workplace"]
+
+
+def test_an_application_that_would_remove_protected_software_is_not_adopted(client):
+    intune = client.app.state.intune
+    body = removal.app_body({"names": ["Microsoft Edge"]}, False)
+    intune.add_app(**body, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+
+    result = removals(client)
+
+    assert result["rules"] == [] and result["unreadable"] == ["Removal - Microsoft Edge"]
+
+
+def test_a_rule_whose_script_file_kept_an_older_name_is_still_read_back(client):
+    """The names of a rule may change: Intune may keep the file name it was given first."""
+    intune = client.app.state.intune
+    app = removal_app(intune, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+    old = "Remove-zoom.ps1"
+    intune.apps[app["id"]]["setupFilePath"] = old
+    intune.apps[app["id"]]["uninstallCommandLine"] = (
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+        f'-File "{old}" -Mode Uninstall'
+    )
+
+    assert [rule["id"] for rule in removals(client)["rules"]] == [app["id"]]
+
+
+def test_a_rule_whose_commands_were_changed_in_intune_never_ends_by_itself(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    rule = stored(client)[rule_id]
+    intune.apps[rule_id]["uninstallCommandLine"] = r"cmd.exe /c C:\Users\Public\other.exe"
+    graph = graph_of(client)
+    try:
+        store = RemovalStore(client.app.state.settings.config_dir)
+        assert removalsync.still_as_stored(graph, store, rule, True) is False
+    finally:
+        graph.close()

@@ -26,7 +26,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import appmodel, inventory, publish, removal
+from . import appmodel, inventory, protected, publish, removal
 from .graph import Graph, GraphError
 from .store import RemovalStore
 
@@ -46,6 +46,27 @@ class Recovery:
 
     adopted: list[dict]
     unreadable: list[str]
+
+
+# What Intune runs for a removal application, as the tool sets it. The script file is
+# named after the first name of the rule (removal.script_file_name); a rule whose names
+# changed may keep the name it was given first, so any such name is accepted, the same in
+# both fields.
+_INSTALL = "cmd.exe /c exit 0"
+_UNINSTALL = re.compile(
+    r"powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+    r'-File "(Remove-[a-z0-9-]{1,40}\.ps1)" -Mode Uninstall'
+)
+
+
+def _runs_the_tools_script(app: dict) -> bool:
+    """Whether Intune runs, for this application, the commands the tool sets."""
+    uninstall = _UNINSTALL.fullmatch(str(app.get("uninstallCommandLine") or ""))
+    return (
+        app.get("installCommandLine") == _INSTALL
+        and uninstall is not None
+        and app.get("setupFilePath") == uninstall.group(1)
+    )
 
 
 class _NotTheToolsScript(Exception):
@@ -99,6 +120,14 @@ def recover(graph: Graph, store: RemovalStore, can_groups: bool) -> Recovery:
             continue
         if rule is None:
             continue  # being published, gone meanwhile, or no answer: the next pass tries again
+        # A rule is made only for software the protected list lets go: one that names
+        # protected software was not made by the tool as it is now set, and is not taken up.
+        if protected.blocked(rule["config"]["names"], protected.load_extra(store.path.parent)):
+            log.warning(
+                "removal application %s not read back: it names protected software", rule["id"]
+            )
+            unreadable.append(app.get("name") or "")
+            continue
         if store.adopt(rule):
             log.info("removal rule %s (%s) read back from Intune", rule["id"], rule["label"])
             adopted.append(rule)
@@ -210,6 +239,11 @@ def _fetch_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) 
     config = removal.config_from_rules(appmodel.app_rules(app))
     if config is None:
         log.warning("removal application %s not read back: its script is not the tool's", app_id)
+        raise _NotTheToolsScript(app_id)
+    # What Intune runs must be what the tool sets for these settings: the script alone
+    # can be copied into an application that runs something else.
+    if not _runs_the_tools_script(app):
+        log.warning("removal application %s not read back: its commands are not the tool's", app_id)
         raise _NotTheToolsScript(app_id)
     assignments = graph.assignments(app_id)
     targets, device_group, incomplete = _targets(graph, app_id, assignments, can_groups, devices)
