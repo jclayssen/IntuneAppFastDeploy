@@ -375,28 +375,66 @@ function Test-Elevated {
 
 function Get-WriteRisk {
     # Who, besides the trusted accounts, could change this file, or put a file in this
-    # folder (a DLL loaded by the uninstaller): a short reason, or $null when nobody.
-    param([string]$Path, [switch]$Folder, [string[]]$AlsoTrusted = @())
+    # folder (a DLL loaded by the uninstaller), or with -Chain rename or replace this
+    # folder or one it holds (Get-ChainRisk): a short reason, or $null when nobody.
+    param([string]$Path, [switch]$Folder, [switch]$Chain, [string[]]$AlsoTrusted = @())
     $trusted = @(Get-TrustedSids) + @($AlsoTrusted)
     $acl = Get-Acl -LiteralPath $Path
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
     if ($trusted -notcontains $owner) { return ($Path + ' is owned by ' + $owner) }
     $rights = [System.Security.AccessControl.FileSystemRights]
-    if ($Folder) {
+    $verb = ' can change '
+    if ($Chain) {
+        # A folder is renamed or moved away with Delete on it, or DeleteSubdirectoriesAndFiles
+        # on the folder that holds it; ChangePermissions and TakeOwnership let an account
+        # grant itself either. A folder of the same name made in its place would then hold
+        # the program SYSTEM starts (making one is often allowed: every user can create
+        # folders in C:\ and C:\ProgramData, so that right is not required here). Rights that
+        # only create new entries (CreateFiles, CreateDirectories, also given by
+        # GENERIC_WRITE) are not counted: a new entry cannot take the name of one that
+        # exists, so on their own they cannot replace a folder on the way.
+        $mask = [long]($rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
+        # The root of a drive cannot be renamed: Delete on it is not counted (a data drive
+        # formatted by Windows gives Modify on its root to every signed-in account).
+        if (-not [string]::IsNullOrEmpty([System.IO.Path]::GetDirectoryName($Path))) {
+            $mask = $mask -bor [long]$rights::Delete
+        }
+        $mask = $mask -bor 0x10000000 # GENERIC_ALL
+        $verb = ' can rename or replace '
+    }
+    elseif ($Folder) {
         $mask = [long]($rights::WriteData -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
     }
     else {
         $mask = [long]($rights::WriteData -bor $rights::AppendData -bor $rights::Delete -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
     }
-    $mask = $mask -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
+    if (-not $Chain) { $mask = $mask -bor 0x10000000 -bor 0x40000000 } # GENERIC_ALL, GENERIC_WRITE
     $inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne 'Allow') { continue }
         # An entry that only applies to what will be created inside does not apply here.
+        # CREATOR OWNER entries are always of that kind: on what is created, Windows writes
+        # the SID of its owner instead, which is judged like any other.
         if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
         $sid = $rule.IdentityReference.Value
         if ($trusted -contains $sid) { continue }
-        if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return ($sid + ' can change ' + $Path) }
+        if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return ($sid + $verb + $Path) }
+    }
+    return $null
+}
+
+function Get-ChainRisk {
+    # Who, besides the trusted accounts, could rename or replace a folder on the way to the
+    # uninstaller, from its own folder up to the root of its drive: a folder moved away and
+    # replaced by one of theirs would hold the program SYSTEM starts. A short reason, or
+    # $null when nobody. The path is judged as written once . and .. are resolved: a
+    # junction or a link on the way is not followed to where it leads.
+    param([string]$Path)
+    $current = [System.IO.Path]::GetFullPath($Path)
+    while (-not [string]::IsNullOrEmpty($current)) {
+        $risk = Get-WriteRisk -Path $current -Chain
+        if ($null -ne $risk) { return $risk }
+        $current = [System.IO.Path]::GetDirectoryName($current)
     }
     return $null
 }
@@ -500,6 +538,7 @@ function Get-UnsafeUninstaller {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     $risk = Get-WriteRisk -Path $path
     if ($null -eq $risk) { $risk = Get-WriteRisk -Path (Split-Path -Parent $path) -Folder }
+    if ($null -eq $risk) { $risk = Get-ChainRisk -Path (Split-Path -Parent $path) }
     if ($null -eq $risk) { return $null }
     return ('its uninstaller can be changed by a standard account: ' + $risk)
 }

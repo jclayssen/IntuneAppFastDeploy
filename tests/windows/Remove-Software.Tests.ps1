@@ -700,6 +700,17 @@ Describe 'Who can change an uninstaller' {
             param([string]$Path)
             return [pscustomobject]@{ File = $null; Line = '"' + $Path + '" /VERYSILENT' }
         }
+        # An uninstaller in "chain N\app", so the rights of the folders above it can be set.
+        function New-NestedUninstaller {
+            $script:RightsCounter++
+            $top = Join-Path $script:Work ("chain $($script:RightsCounter)")
+            $folder = Join-Path $top 'app'
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            $file = Join-Path $folder 'unins000.exe'
+            Set-Content -LiteralPath $file -Value 'not a program'
+            & icacls.exe $top /setowner '*S-1-5-32-544' /T /Q | Out-Null
+            return [pscustomobject]@{ File = $file; Folder = $folder; Top = $top }
+        }
     }
 
     It 'accepts an uninstaller only administrators and SYSTEM can change' {
@@ -741,6 +752,78 @@ Describe 'Who can change an uninstaller' {
         $file = New-Uninstaller
         & icacls.exe (Split-Path -Parent $file) /grant '*S-1-5-32-545:(CI)(IO)M' /Q | Out-Null
         Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+    }
+
+    It 'refuses an uninstaller whose own folder a standard account can rename' {
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Folder /grant '*S-1-5-32-545:(D)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -Match ('S-1-5-32-545 can rename or replace ' + [regex]::Escape($chain.Folder) + '$')
+    }
+
+    It 'refuses an uninstaller below a folder a standard account can rename, empty, or take over' {
+        # D renames the folder itself, DC what it holds; WDAC and WO let an account grant
+        # itself either; M holds D, F all of them.
+        foreach ($right in @('D', 'DC', 'WDAC', 'WO', 'M', 'F')) {
+            $chain = New-NestedUninstaller
+            & icacls.exe $chain.Top /grant ('*S-1-5-32-545:(' + $right + ')') /Q | Out-Null
+            Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -Match ('S-1-5-32-545 can rename or replace ' + [regex]::Escape($chain.Top) + '$') -Because $right
+        }
+    }
+
+    It 'refuses an uninstaller below a folder a standard account owns' {
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Top /setowner '*S-1-5-32-545' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -Match ([regex]::Escape($chain.Top) + ' is owned by S-1-5-32-545')
+    }
+
+    It 'accepts an uninstaller below a folder where standard accounts can only create entries' {
+        # As in C:\ and C:\ProgramData: a new entry cannot take the name of one that exists.
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Top /grant '*S-1-5-32-545:(WD,AD,WEA,WA)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -BeNullOrEmpty
+    }
+
+    It 'accepts an uninstaller in a locked folder of C:\ProgramData, where every user can create folders' {
+        $top = Join-Path $env:ProgramData ('iafd-test-' + [guid]::NewGuid().ToString('N'))
+        $folder = Join-Path $top 'app'
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        try {
+            $file = Join-Path $folder 'unins000.exe'
+            Set-Content -LiteralPath $file -Value 'not a program'
+            # Only the uninstaller's folder is locked; the one above keeps what C:\ProgramData
+            # gives every user: creating files and folders in it.
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            & icacls.exe $folder /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' ('*' + $me + ':(OI)(CI)F') /Q | Out-Null
+            Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+        }
+        finally { Remove-Item -LiteralPath $top -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'does not count Delete on the root of a drive, which cannot be renamed, but counts DC there' {
+        # A drive letter for a folder of the tests (subst), whose root a standard account can delete.
+        $root = Join-Path $script:Work ('drive ' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $root 'app') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $root 'app\unins000.exe') -Value 'not a program'
+        & icacls.exe $root /setowner '*S-1-5-32-544' /T /Q | Out-Null
+        & icacls.exe $root /grant '*S-1-5-32-545:(D)' /Q | Out-Null
+        $letter = [string](@([char[]](90..68) | Where-Object { -not (Test-Path -LiteralPath ([string]$_ + ':\')) })[0])
+        & subst.exe ($letter + ':') $root
+        $LASTEXITCODE | Should -Be 0
+        try {
+            $file = $letter + ':\app\unins000.exe'
+            Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -BeNullOrEmpty
+            & icacls.exe $root /grant '*S-1-5-32-545:(DC)' /Q | Out-Null
+            Get-UnsafeUninstaller -Plan (New-Plan -Path $file) | Should -Match ('S-1-5-32-545 can rename or replace ' + $letter + ':\\$')
+        }
+        finally { & subst.exe ($letter + ':') /d | Out-Null }
+    }
+
+    It 'judges the folders a path with .. really goes through' {
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Top /grant '*S-1-5-32-545:(DC)' /Q | Out-Null
+        # "missing" is not there: Windows drops it with the .. that follows it.
+        $path = Join-Path $chain.Top 'missing\..\app\unins000.exe'
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $path) | Should -Match ('S-1-5-32-545 can rename or replace ' + [regex]::Escape($chain.Top) + '$')
     }
 
     It 'judges the file a recognised uninstaller starts as it is written, and a command line as cmd expands it' {
