@@ -243,8 +243,9 @@ def state(
         graph.windows_update_catalog() if catalog is None else catalog
     )
     # Windows Server 2025 shares build 26100 with Windows 11 24H2. managed_devices() keeps
-    # operatingSystem 'Windows' but does not $select skuFamily or chassisType, so a server
-    # that reports 'Windows' would be counted here: a real-tenant question.
+    # operatingSystem 'Windows' and now selects skuFamily, which the Windows versions sub-tab
+    # reads to set servers apart; this sub-tab does not use it yet, so a server that reports
+    # 'Windows' is still counted here with its build (leaving it out is a later change).
     devices = graph.managed_devices() if devices is None else devices
     devices = [device for device in devices if isinstance(device, dict)]
     versions, defaulted = _versions(settings, by_version, devices, now)

@@ -1,7 +1,8 @@
 """Intune scripts that run on a schedule: detection only, or detection plus remediation.
 
-Graph calls them ``deviceHealthScripts``. Pure functions here read what Graph returns
-(scripts, per-device results, assignments) and build what is sent back to it.
+Graph calls them ``deviceHealthScripts``. The functions here read what Graph returns
+(scripts, per-device results, assignments) and build what is sent back to it; all are pure
+but ``full_script``, which reads from Graph a script the list gave without its content.
 """
 
 from __future__ import annotations

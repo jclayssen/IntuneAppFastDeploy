@@ -555,7 +555,7 @@ Click a column to sort it: numbers, sizes (`812 MB` < `1.4 GB`) and dates sort b
 
 <img src="docs/screenshots/en/20-remediation-results.png" alt="Results of a remediation script: per device the detection and remediation states, what the detection found before and after, and the error of the remediation" width="780">
 
-**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`) is written as text.
+**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`, a tab or a carriage return) is written as text. An export holds at most 100,000 rows.
 
 The results are read from Intune and kept a few minutes; **Refresh** reads them again. A device answers at its next check-in, following the schedule of the script.
 
@@ -568,6 +568,7 @@ The results are read from Intune and kept a few minutes; **Refresh** reads them 
    - **Installed programs**: name and version of the 64-bit and 32-bit programs of the machine, optionally only those whose name contains one of the parts you type;
    - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`;
    - **Windows Update status**: Windows version and build, the last successful cumulative update (KB and date), days since then, whether a restart is pending, the state of the Windows Update service and the result of the last attempt (read-only).
+     - `LastUpdateMonth`: the month the title of that last successful update starts with (`2026-11` for "2026-11 Security Hotpatch Update for Windows 11…"), a prefix that is the same in every display language; empty when the title has none.
      - `HotpatchEnrolled`: whether the device takes hotpatch updates (the `AllowRebootlessUpdates` policy is 1); `null` when Windows does not say.
      - `VbsRunning`: whether virtualization-based security is running; `null` when Windows does not say.
    What you type in a model is embedded as data (base64-encoded JSON), never as code. The script is shown before it is sent and can be changed.
@@ -769,7 +770,7 @@ The **Windows versions** sub-tab of **Updates** answers one question: **which PC
 
 ### How behind is decided
 
-A device is **behind** when a monthly security update of its Windows version was published at least **N days** ago and its build is below it. N is the **delay of the Windows sub-tab** (setting *Delay (days)*, 14 by default), so both sub-tabs call the same devices late; the page repeats the value in use. The **patch level** is the newest monthly security release of the catalog that the device's build has reached. A device on a later non-security or out-of-band revision keeps the patch level of the security release below it.
+A device is **behind** when a monthly security update of its Windows version was published at least **N days** ago and its build is below it. N is the **delay of the Windows sub-tab** (setting *Delay (days)*, 14 by default): both sub-tabs use the same delay, but the Windows sub-tab compares the build alone, so they can differ on hotpatched PCs, Windows 10 and servers; the page repeats the value in use. The **patch level** is the newest monthly security release of the catalog that the device's build has reached. A device on a later non-security or out-of-band revision keeps the patch level of the security release below it.
 
 The states, in the order the list sorts them (worst first):
 
@@ -778,7 +779,7 @@ The states, in the order the list sorts them (worst first):
 3. **Cannot tell**: the tool does not know, and says why: *no version reported*, *build without revision* (`osVersion` carries no revision), *catalog not read*, *build not in the catalog*, *older than the catalog* (older than the oldest release the catalog holds), or *revision not in the catalog: probably a hotpatch*. A PC is never called up to date when the tool cannot know.
 4. **Up to date**.
 
-Two flags are independent of the state: **Not syncing** (no Intune sync for more than 7 days: a PC that no longer syncs cannot be updated, it is off, lost or off the network) and **Exploited** (above). **Restart pending** comes from the script below.
+Two flags are independent of the state: **Not syncing** (no Intune sync for more than 7 days, or never: a PC that no longer syncs cannot be updated, it is off, lost or off the network) and **Exploited** (above). **Restart pending** comes from the script below.
 
 Windows 10 devices appear in their own group (*Windows 10 22H2*): they are exactly the PCs to find. Their patch level is read the same way when the catalog lists Windows 10 revisions, otherwise they are *Cannot tell*.
 
@@ -787,7 +788,7 @@ Windows 10 devices appear in their own group (*Windows 10 22H2*): they are exact
 Intune turns hotpatch on by default for eligible devices (Windows 11 Enterprise 24H2 or later, with virtualization-based security running). In eight months of twelve they install the security update **without a restart**, and the revision they report may not be the one of the month's cumulative update in the catalog. The tool handles both cases:
 
 - a revision the catalog lists is read as above, whether it comes from a hotpatch or from a cumulative update;
-- a revision the catalog does not list is **never called behind on its build alone**. When the device's **Windows Update status** report (below) is about that exact build and revision, says the last update installed was that build on a known date, and does not say hotpatch is off, the report decides: the patch level is the newest monthly release published on or before that date. Otherwise the device is **Cannot tell**, with the reason *revision not in the catalog: probably a hotpatch*;
+- a revision the catalog does not list is **never called behind on its build alone**. When the device's **Windows Update status** report (below) is about that exact build and revision, says the last update installed was that build, gives the month that update's title starts with (`LastUpdateMonth`: `2026-11` for "2026-11 Security Hotpatch Update…"), and does not say hotpatch is off, the report decides: the patch level is the monthly security release of that build published in that month (the earlier one, should the catalog list two), and every security release published after it is missing. The date of the install plays no part: a PC off over Patch Tuesday installs last month's update in this one. Otherwise (no month, a report from an older copy of the script, or no release of that month in the catalog) the device is **Cannot tell**, with the reason *revision not in the catalog: probably a hotpatch*;
 - devices known to be on hotpatch carry a **Hotpatch** badge.
 
 The page folds a note, **Where to check hotpatch**, with the places to look, using the names of the Intune admin center: the tenant default (**Tenant administration → Windows Autopatch → Tenant management**, tab **Tenant settings**), the quality update policies, which win over that default (**Devices → Windows updates**, tab **Quality updates**), Intune's own **Hotpatch quality updates report** (**Reports → Windows Autopatch → Windows quality updates**), the device itself (**Settings → Windows Update → Advanced options → Configured update policies**) and the per-device detail from the script.
@@ -802,7 +803,7 @@ Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's d
 
 ### The script columns
 
-A pending restart, the state and start type of the Windows Update service, the result of the last cumulative update attempt, the last KB installed and the days since, the date of the report, whether the hotpatch policy is set and whether virtualization-based security is running come from the **Windows Update status** model of the Scripts tab (see [Creating a script](#creating-a-script)). To get them:
+A pending restart, the state and start type of the Windows Update service, the result of the last cumulative update attempt, the last KB installed, its month and the days since, the date of the report, whether the hotpatch policy is set and whether virtualization-based security is running come from the **Windows Update status** model of the Scripts tab (see [Creating a script](#creating-a-script)). To get them:
 
 1. In **Scripts → New script**, start from the **Windows Update status** model and assign it to your PCs, a pilot group first; a device appears after it has run the script, which can take a day.
 2. Nothing else to configure: the sub-tab finds the deployed script **by its content**, whatever it was renamed to. If several copies exist, their reports are merged and the newest report of each device wins. A report older than 3 days is marked *not recent*, with its date.
@@ -814,7 +815,7 @@ Reading the scripts needs the Scripts permission (see below); without it, or whi
 - **Portal link**: the device name opens its page in the Intune portal, where **Sync** and **Restart** are.
 - **Filters**: Windows version, state (out of support, behind, cannot tell, up to date), a text search on device and user, and the boxes *Exploited vulnerability missing*, *Restart pending* and *Not syncing*.
 - **Copy email addresses** copies the addresses of the devices shown (after the filters), each once, separated by semicolons so they can be pasted into the To field of a message; if the browser refuses the clipboard, the addresses are shown in a box to copy from.
-- **Export CSV** saves the rows shown, with every column of the list and of the details (device, user, email, version, build, state and reason, patch month and KB, releases behind, oldest missing, exploited CVEs, severity, end of support, last sync, hotpatch, pending restart, service, last result, last KB, report date, edition, portal link), in the language of the page. Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with `'`, so that a device or user name cannot run as a formula in a spreadsheet.
+- **Export CSV** saves the rows shown (after the filters), in the language of the page, one column each for: device, user, email, Windows version (as the list names it: *Windows 11 24H2*, *Windows Server*, *Version not reported*), build, version reported to Intune, state, reason, patch month and patch KB, releases behind, oldest missing, exploited CVEs, severity, end of support, last sync, not syncing, hotpatch, virtualization-based security, reboot pending, Windows Update service status and start type, last result, last KB, month of the last update, days since the last update, report date, edition and portal link. States, reasons, severities and Yes/No are written as the page shows them; dates and months stay as `2026-11-20T10:00:00Z` and `2026-11`. The separator follows the language, as in the Scripts export (`;` in French, `,` in English). An export takes at most 100,000 devices: filter the list when it shows more. Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with `'`, so that a device or user name cannot run as a formula in a spreadsheet.
 - The catalog, the inventory and the reports are read from Intune and kept a few minutes (the catalog and the inventory are shared with the **Windows** sub-tab); **Reload** reads them again.
 
 ### What you need
@@ -1098,7 +1099,7 @@ Layout:
 | `src/iafd/removalsweep.py`, `removalsync.py` | The daily check that ends finished one-off removal rules; the rules read back from Intune by an instance that does not have them |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py` | Sign-in, HTTP API, background tasks, local configuration |
 | `src/iafd/accesslog.py` | Access log of the server, without query strings |
-| `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes |
+| `src/iafd/scriptoutput.py`, `healthscripts.py`, `scripttemplates.py`, `scriptsweb.py`, `csvexport.py`, `scripts/detections/*.ps1`, `static/scripts.js` | Scripts tab: reading the outputs, Graph payloads, the models and their routes; the CSV files, shared with the Windows versions sub-tab |
 | `src/iafd/winget.py`, `updatesweb.py`, `static/updates.js`, `scripts/winget/Winget-Common.ps1`, `scripts/detections/Get-WingetUpdates.ps1` | Updates tab: winget Ids and versions, the collectors and what they report, the page |
 | `src/iafd/updaterule.py`, `updatepush.py`, `updatesweep.py`, `updaterulesweb.py`, `scripts/Update-WingetPackage.ps1`, `static/updaterules.js` | Pushing winget updates: the rule and its Intune application, the push, the daily end and expiry, their routes, the rule pages |
 | `src/iafd/devicegroups.py`, `dailycheck.py` | Device groups of removal and update rules; the once-a-day check at sign-in |
