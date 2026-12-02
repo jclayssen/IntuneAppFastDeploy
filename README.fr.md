@@ -956,7 +956,7 @@ L'outil permet à la personne connectée de faire exécuter des programmes en SY
     sudo iptables -I DOCKER-USER -i eth0 -p tcp -m conntrack --ctstate NEW -m multiport --dports 80,443 ! -s 10.0.20.0/24 -j DROP
     ```
 
-    Seules les nouvelles connexions sont visées : les réponses aux requêtes de l'outil lui-même (Microsoft Graph, téléchargements) arrivent toujours. Comme toute règle iptables, elle est perdue au redémarrage si elle n'est pas enregistrée (`netfilter-persistent save` sur Debian et Ubuntu). La page de Docker [Packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/) l'explique, avec quoi faire avec `ufw`, `firewalld` ou nftables.
+    Seules les nouvelles connexions sont visées : les réponses aux requêtes de l'outil lui-même (Microsoft Graph, téléchargements) arrivent toujours. Comme toute règle iptables, elle est perdue au redémarrage si elle n'est pas enregistrée (`netfilter-persistent save` sur Debian et Ubuntu). La page de Docker [Packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/) l'explique, avec ce qu'il faut faire pour `ufw`, `firewalld` ou nftables.
 - Derrière Caddy, mettez `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (le réseau Docker) si vous voulez l'adresse réelle de chaque visiteur dans le journal. Jamais `*`.
 - **Jamais sur Internet.** Pour un accès à distance, passez par un VPN ou le proxy d'application Microsoft Entra, avec la stratégie d'accès conditionnel ci-dessus.
 

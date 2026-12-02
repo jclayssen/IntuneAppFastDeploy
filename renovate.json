@@ -61,5 +61,17 @@
       ],
       "groupName": "uv"
     }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions set by hand in the workflows, each marked by a renovate comment on the line above (the uv given to setup-uv)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: \"(?<currentValue>[^\"]+)\""
+      ]
+    }
   ]
 }
