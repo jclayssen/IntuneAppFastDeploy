@@ -60,7 +60,7 @@ Out of scope:
 ## How the project is kept secure
 
 - **Dependencies**: exact versions are recorded in a lock file. [Renovate](https://github.com/apps/renovate) opens a pull request for every update, immediately for a known vulnerability. A person reviews and merges each one; nothing is merged automatically.
-- **Code scanning**: CodeQL analyses the Python code, the interface and the workflows on every change and every week.
+- **Code scanning**: CodeQL analyses the Python code, the interface and the workflows on every change and every week. zizmor, Semgrep, gitleaks, OSV-Scanner and Grype also check the workflows, the code, the whole Git history, the locked dependencies and the image; their results are visible to the maintainers only.
 - **Secrets**: GitHub secret scanning and push protection are enabled on the repository.
 - **Image**: rebuilt on every change and every Monday, so the base system receives its security patches. It runs as an unprivileged user with all Linux capabilities dropped.
 - **No stored secret**: sign-in uses the authorization code flow with PKCE; tokens stay in memory, and every action is made with the rights of the signed-in person.
@@ -151,7 +151,7 @@ Hors périmètre :
 ## Comment le projet est maintenu en sécurité
 
 - **Dépendances** : les versions exactes sont notées dans un fichier de verrouillage. [Renovate](https://github.com/apps/renovate) ouvre une demande de fusion pour chaque mise à jour, immédiatement en cas de vulnérabilité connue. Une personne relit et fusionne chacune ; rien n'est fusionné automatiquement.
-- **Analyse du code** : CodeQL analyse le code Python, l'interface et les workflows à chaque modification et chaque semaine.
+- **Analyse du code** : CodeQL analyse le code Python, l'interface et les workflows à chaque modification et chaque semaine. zizmor, Semgrep, gitleaks, OSV-Scanner et Grype vérifient aussi les workflows, le code, tout l'historique Git, les dépendances verrouillées et l'image ; leurs résultats ne sont visibles que des mainteneurs.
 - **Secrets** : la détection de secrets de GitHub et la protection à l'envoi sont activées sur le dépôt.
 - **Image** : reconstruite à chaque modification et chaque lundi, pour que le système de base reçoive ses correctifs de sécurité. Elle tourne avec un utilisateur non privilégié, toutes les capacités Linux retirées.
 - **Aucun secret stocké** : la connexion utilise le flux par code d'autorisation avec PKCE ; les jetons restent en mémoire, et chaque action est faite avec les droits de la personne connectée.
