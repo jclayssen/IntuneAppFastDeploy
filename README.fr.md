@@ -1026,7 +1026,7 @@ En dehors de `environment:`, trois autres lignes de `docker-compose.yml` peuvent
 - **Aucun mot de passe ni secret n'est stocké.** La connexion utilise le flux par code d'autorisation avec PKCE ; les jetons restent en mémoire.
 - **Le journal du serveur ne contient aucune donnée de connexion.** Chaque requête y est notée avec sa méthode, son chemin et le code de réponse, jamais avec ses paramètres : le code d'autorisation et les identifiants de compte que Microsoft renvoie à la connexion ne sont pas écrits dans `docker compose logs`.
 - **Droits délégués uniquement.** Chaque action est faite au nom de la personne connectée et apparaît à son nom dans les journaux d'audit Intune.
-- **Les installeurs sont téléchargés par le serveur**, depuis des adresses publiques uniquement : un lien ou une redirection vers une adresse privée, locale ou le service de métadonnées cloud est refusé, sauf si son réseau figure dans `DOWNLOAD_ALLOWED_NETWORKS`. Réservez tout de même l'accès aux administrateurs.
+- **Les installeurs sont téléchargés par le serveur**, depuis des adresses publiques uniquement : un lien ou une redirection vers une adresse privée, locale ou le service de métadonnées cloud est refusé, sauf si son réseau figure dans `DOWNLOAD_ALLOWED_NETWORKS`, y compris une adresse IPv6 qui porte une telle IPv4 (mappée, compatible IPv4, NAT64 `64:ff9b::/96`, 6to4). Réservez tout de même l'accès aux administrateurs.
 - Le conteneur tourne avec un utilisateur non privilégié, toutes les capacités Linux retirées.
 
 Pour signaler un problème de sécurité, voyez la [politique de sécurité](SECURITY.md#politique-de-sécurité) : utilisez la page **Security → Report a vulnerability** du dépôt plutôt qu'un ticket public.
