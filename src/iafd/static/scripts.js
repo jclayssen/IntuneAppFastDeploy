@@ -8,6 +8,7 @@ import {
   button,
   config,
   confirmInline,
+  currentScreen,
   drawNav,
   errorBox,
   field,
@@ -224,15 +225,19 @@ function plainTable(headers, rows, labels = headers) {
 export async function showScript(scriptId, flash = null, part = "results") {
   if (!config.scripts) return showLocked("scripts", "scripts");
   setRoute(`#/scripts/${encodeURIComponent(scriptId)}`);
+  // An answer that comes after the person moved on must not bring this screen back.
+  const mine = currentScreen();
   drawNav("scripts");
   show(h("div", { class: "head" }, h("h1", {}, t("scripts.title"))), h("div", { class: "panel" }, h("p", { class: "muted" }, t("apps.loading"))));
   let detail;
   try {
     detail = await api("GET", `/api/scripts/${encodeURIComponent(scriptId)}`);
   } catch (error) {
+    if (mine !== currentScreen()) return;
     show(h("div", { class: "head" }, h("h1", {}, t("scripts.title"))), errorBox(error), button(t("action.back_to_list"), () => showScripts(), "ghost"));
     return;
   }
+  if (mine !== currentScreen()) return;
   const script = detail.script;
   const canWrite = config.scripts_write && !script.read_only;
   const host = h("div");
