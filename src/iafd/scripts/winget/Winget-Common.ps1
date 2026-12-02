@@ -218,6 +218,36 @@ function Test-RunningAsSystem {
     try { return [bool]$identity.IsSystem } finally { $identity.Dispose() }
 }
 
+function New-PrivateFolder {
+    # A new folder with a random name in the temp folder, that only SYSTEM, the
+    # Administrators and the account running this script can open: a standard account can
+    # neither read nor change what is put in it. Returns its path; throws when it cannot be
+    # made so.
+    param([Parameter(Mandatory = $true)][string]$Prefix)
+    $folder = Join-Path ([System.IO.Path]::GetTempPath()) ($Prefix + [guid]::NewGuid().ToString('N'))
+    if ([System.IO.Directory]::Exists($folder)) { throw ('already there: ' + $folder) }
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $allowed = @(@('S-1-5-18', 'S-1-5-32-544', $me) | Select-Object -Unique)
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($sid in $allowed) {
+        $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', $inherit, 'None', 'Allow')
+        $security.AddAccessRule($rule)
+    }
+    $created = [System.IO.Directory]::CreateDirectory($folder, $security)
+    # CreateDirectory also hands back a folder that was already there: check what is there.
+    $acl = $created.GetAccessControl()
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    $strangers = @($rules | Where-Object { $allowed -notcontains $_.IdentityReference.Value })
+    if (-not $acl.AreAccessRulesProtected -or $allowed -notcontains $owner -or $strangers.Count -gt 0) {
+        throw ('not private: ' + $folder)
+    }
+    return $folder
+}
+
 function Invoke-Winget {
     # Runs winget and returns ExitCode (an int32: winget's own codes are negative, e.g.
     # 0x8A150001 is -1978335231), Lines (what it printed, as UTF-8) and TimedOut. Past the
@@ -225,8 +255,11 @@ function Invoke-Winget {
     # Started directly, never through cmd: an argument is passed as it is written.
     # machine, or any scope while running as SYSTEM: with the PATH of Get-WingetSearchPath,
     # in winget's own folder, so no DLL is ever loaded as SYSTEM from a folder a user can
-    # write to. user as the user (who gains nothing): the PATH inherited, in System32.
-    # Throws when winget.exe is missing or cannot be started.
+    # write to, and with a TEMP of its own (New-PrivateFolder), removed afterwards: SYSTEM's
+    # is C:\Windows\Temp, where a standard account could reach what winget downloads there
+    # before it starts it. user as the user (who gains nothing): the PATH and TEMP
+    # inherited, in System32.
+    # Throws when winget.exe is missing or cannot be started, or its TEMP cannot be made.
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [string[]]$Arguments = @(),
@@ -237,7 +270,8 @@ function Invoke-Winget {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Path
     $start.Arguments = Join-WingetArgument -Arguments $Arguments
-    if ($Scope -eq 'machine' -or (Test-RunningAsSystem)) {
+    $restricted = $Scope -eq 'machine' -or (Test-RunningAsSystem)
+    if ($restricted) {
         $start.EnvironmentVariables['PATH'] = Get-WingetSearchPath -WingetPath $Path
         $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Path)
     }
@@ -250,7 +284,19 @@ function Invoke-Winget {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
-    $process = [System.Diagnostics.Process]::Start($start)
+    $temp = $null
+    try {
+        if ($restricted) {
+            $temp = New-PrivateFolder -Prefix 'iafd-winget-temp-'
+            $start.EnvironmentVariables['TEMP'] = $temp
+            $start.EnvironmentVariables['TMP'] = $temp
+        }
+        $process = [System.Diagnostics.Process]::Start($start)
+    }
+    catch {
+        if ($null -ne $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+        throw
+    }
     try {
         # Nothing to answer: a prompt reads the end of its input instead of waiting.
         $process.StandardInput.Close()
@@ -285,7 +331,10 @@ function Invoke-Winget {
             TimedOut = $timedOut
         }
     }
-    finally { $process.Dispose() }
+    finally {
+        $process.Dispose()
+        if ($null -ne $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 function ConvertTo-CleanLine {
@@ -350,6 +399,8 @@ function Test-WingetId {
     # for an Id cut with an ellipsis, a start made of characters an Id may hold.
     param([AllowEmptyString()][string]$Id)
     $text = [string]$Id
+    # winget would read an Id starting with a dash as an option.
+    if ($text.StartsWith('-', [System.StringComparison]::Ordinal)) { return $false }
     if ($text.EndsWith([string][char]0x2026, [System.StringComparison]::Ordinal)) {
         return ($text.Substring(0, $text.Length - 1) -cmatch '^[^\s\\/:*?"<>|\x01-\x1f]+\z')
     }

@@ -45,6 +45,9 @@ def test_real_ids_are_accepted(value: str) -> None:
         "A\\B.C",
         "A.B\\C",
         "A.B\x7f",
+        # winget would read these as options: refused although the schema allows them
+        "-x.y",
+        "--override.Git",
         "",
         None,
         3,

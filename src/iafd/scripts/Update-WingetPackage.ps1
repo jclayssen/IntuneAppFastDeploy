@@ -57,19 +57,55 @@ $MaxLogBytes = 1MB
 
 # @@WINGET-COMMON@@
 
+function Test-OnlyTrustedCanAdd {
+    # Whether only SYSTEM, the Administrators, TrustedInstaller and the account running
+    # this script own this folder and can add files to it, delete them or change its
+    # rights (rights that only apply to what will be created inside do not count).
+    param([string]$Folder)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    $acl = Get-Acl -LiteralPath $Folder
+    if ($trusted -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
+    $rights = [System.Security.AccessControl.FileSystemRights]
+    $mask = [long]($rights::WriteData -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
+    $mask = $mask -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
+    $inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
+        if ($trusted -contains $rule.IdentityReference.Value) { continue }
+        if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return $false }
+    }
+    return $true
+}
+
 function Get-UpdateLogFile {
-    # The log file: as SYSTEM only in the Intune log folder (administrators only), as the
-    # user only in the user's own TEMP; '' when that folder does not exist (no log). Never
-    # C:\Windows\Temp, where a standard account could plant a link SYSTEM would follow.
+    # The log file: as SYSTEM only in the Intune log folder, and only when no standard
+    # account can add a file there and the log is not a link; as the user only in the
+    # user's own TEMP. '' when there is no such folder (no log). Never C:\Windows\Temp,
+    # where a standard account could plant a link SYSTEM would follow.
     param([string]$Slug)
     $folder = $env:TEMP
-    if (Test-RunningAsSystem) {
+    $system = Test-RunningAsSystem
+    if ($system) {
         if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { return '' }
         $folder = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
     }
     if ([string]::IsNullOrWhiteSpace($folder) -or -not [System.IO.Path]::IsPathRooted($folder)) { return '' }
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return '' }
-    return (Join-Path $folder ('IAFD-Update-' + $Slug + '.log'))
+    $file = Join-Path $folder ('IAFD-Update-' + $Slug + '.log')
+    if ($system) {
+        try {
+            if (-not (Test-OnlyTrustedCanAdd -Folder $folder)) { return '' }
+            $reparse = [System.IO.FileAttributes]::ReparsePoint
+            foreach ($path in @($folder, $file)) {
+                $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                if ($null -ne $item -and ($item.Attributes -band $reparse) -eq $reparse) { return '' }
+            }
+        }
+        catch { return '' }   # rights that cannot be read: no log
+    }
+    return $file
 }
 
 function Write-Log {

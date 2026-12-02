@@ -570,6 +570,7 @@ Describe 'Store apps and helpers' {
     }
 
     It 'removes the package for every user and its provisioned copy' {
+        Mock Get-AppxPackage { @() }
         Mock Remove-AppxPackage { }
         Mock Get-AppxProvisionedPackage {
             @(
@@ -591,6 +592,90 @@ Describe 'Store apps and helpers' {
         $entries = @([pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
         $result = @(Remove-StoreSoftware -Entries $entries)
         $result[-1] | Should -Be 1
+    }
+
+    It 'matches a name exactly, ignoring case only: a character Windows skips when it sorts text makes another name' {
+        # Windows PowerShell's -eq and -contains depend on the culture, which skips a
+        # soft hyphen or a variation selector: "Microsoft Edge" + one of them was Edge.
+        Test-NameWanted -Name 'contoso.weather' | Should -BeTrue
+        Test-NameWanted -Name ('Contoso.Weather' + [char]0xFE0F) | Should -BeFalse
+        Test-NameWanted -Name ('Contoso.' + [char]0x00AD + 'Weather') | Should -BeFalse
+        Mock Get-AppxPackage {
+            @([pscustomobject]@{ Name = ('Contoso.Weather' + [char]0x00AD); Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
+        }
+        $found = Get-StoreSoftware
+        $found.Count | Should -Be 0
+    }
+
+    It 'leaves alone a package signed as part of Windows, or one Windows marks as not removable' {
+        Mock Get-AppxPackage {
+            @(
+                [pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'system'; SignatureKind = 'System'; NonRemovable = $false },
+                [pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.3.0.0'; PackageFullName = 'fixed'; SignatureKind = 'Store'; NonRemovable = $true },
+                [pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.4.0.0'; PackageFullName = 'store'; SignatureKind = 'Store'; NonRemovable = $false }
+            )
+        }
+        $found = Get-StoreSoftware
+        $found.Count | Should -Be 1
+        $found[0].PackageFullName | Should -Be 'store'
+    }
+
+    It 'removes a provisioned copy only in the versions chosen in the tool' {
+        Mock Get-AppxPackage { @() }
+        Mock Remove-AppxPackage { }
+        Mock Get-AppxProvisionedPackage {
+            @(
+                [pscustomobject]@{ DisplayName = 'Contoso.Weather'; Version = '4.2.0.0'; PackageName = 'Contoso.Weather_4.2.0.0_neutral_~_abc' },
+                [pscustomobject]@{ DisplayName = 'Contoso.Weather'; Version = '6.0.0.0'; PackageName = 'Contoso.Weather_6.0.0.0_neutral_~_abc' },
+                [pscustomobject]@{ DisplayName = 'Contoso.Weather'; PackageName = 'Contoso.Weather_7.1.0.0_neutral_~_abc' }
+            )
+        }
+        Mock Remove-AppxProvisionedPackage { }
+        $entries = @([pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
+        $result = @(Remove-StoreSoftware -Entries $entries)
+        $result[-1] | Should -Be 0
+        # The version below 5.0 only; without a Version, the one in the package name counts.
+        Should -Invoke Remove-AppxProvisionedPackage -Times 1 -Exactly
+        Should -Invoke Remove-AppxProvisionedPackage -Times 1 -Exactly -ParameterFilter { $PackageName -eq 'Contoso.Weather_4.2.0.0_neutral_~_abc' }
+    }
+
+    It 'reports a failure when a provisioned copy cannot be removed' {
+        Mock Get-AppxPackage { @() }
+        Mock Remove-AppxPackage { }
+        Mock Get-AppxProvisionedPackage {
+            @([pscustomobject]@{ DisplayName = 'Contoso.Weather'; Version = '4.2.0.0'; PackageName = 'Contoso.Weather_4.2.0.0_neutral_~_abc' })
+        }
+        Mock Remove-AppxProvisionedPackage { throw 'access denied' }
+        $entries = @([pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
+        $result = @(Remove-StoreSoftware -Entries $entries)
+        $result[-1] | Should -Be 1
+    }
+
+    It 'reports a failure when the provisioned copies cannot be listed' {
+        Mock Remove-AppxPackage { }
+        Mock Get-AppxProvisionedPackage { throw 'DISM failed' }
+        $entries = @([pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'Contoso.Weather_4.2.0.0_x64__abc' })
+        $result = @(Remove-StoreSoftware -Entries $entries)
+        $result[-1] | Should -Be 1
+    }
+
+    It 'keeps the provisioned copy of a package Windows keeps, even when another copy of that name is removed' {
+        Mock Get-AppxPackage {
+            @(
+                [pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.2.0.0'; PackageFullName = 'system'; SignatureKind = 'System'; NonRemovable = $false },
+                [pscustomobject]@{ Name = 'Contoso.Weather'; Version = '4.4.0.0'; PackageFullName = 'store'; SignatureKind = 'Store'; NonRemovable = $false }
+            )
+        }
+        Mock Remove-AppxPackage { }
+        Mock Get-AppxProvisionedPackage {
+            @([pscustomobject]@{ DisplayName = 'Contoso.Weather'; Version = '4.2.0.0'; PackageName = 'Contoso.Weather_4.2.0.0_neutral_~_abc' })
+        }
+        Mock Remove-AppxProvisionedPackage { }
+        $found = Get-StoreSoftware
+        $result = @(Remove-StoreSoftware -Entries $found)
+        $result[-1] | Should -Be 0
+        Should -Invoke Remove-AppxPackage -Times 1 -Exactly -ParameterFilter { $Package -eq 'store' }
+        Should -Invoke Remove-AppxProvisionedPackage -Times 0 -Exactly
     }
 }
 
@@ -685,10 +770,103 @@ Describe 'Who can change an uninstaller' {
         { Invoke-Plan -Plan ([pscustomobject]@{ Method = 'inno'; File = $file.Substring(0, $file.Length - 4); Line = '/S' }) } | Should -Throw '*not found*'
     }
 
-    It 'leaves alone what it cannot judge: a bare program name, a missing file, nothing' {
+    It 'judges a bare program name as the one in System32, the folder cmd starts in' {
         Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'rundll32.exe x' }) | Should -BeNullOrEmpty
-        Get-UnsafeUninstaller -Plan (New-Plan -Path 'C:\nowhere\unins000.exe') | Should -BeNullOrEmpty
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'rundll32 x' }) | Should -BeNullOrEmpty
+    }
+
+    It 'does not run a line whose program it cannot find as a full path: cmd would look for it elsewhere' {
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'iafd-nowhere.exe /S' }) | Should -Match 'cannot be found'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = 'tools\unins000.exe /S' }) | Should -Match 'cannot be found'
+        Get-UnsafeUninstaller -Plan (New-Plan -Path 'C:\nowhere\unins000.exe') | Should -Match 'cannot be found'
+    }
+
+    It 'judges nothing for an empty line, which starts nothing' {
         Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = '' }) | Should -BeNullOrEmpty
+    }
+
+    It 'judges the program cmd finds for a name without extension, as it completes it with .exe' {
+        $file = New-Uninstaller
+        & icacls.exe $file /grant '*S-1-5-32-545:(M)' /Q | Out-Null
+        $line = '"' + $file.Substring(0, $file.Length - 4) + '" /S'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = $line }) | Should -Match 'S-1-5-32-545 can change'
+    }
+
+    It 'reads an unquoted program as cmd does, up to the first space' {
+        # The folder name holds a space: cmd looks for "...\rights N" cut at "rights".
+        $file = New-Uninstaller
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ File = $null; Line = ($file + ' /S') }) | Should -Match 'cannot be found'
+    }
+
+    It 'does not run a line from the registry that would start more than one program' {
+        $safe = '"' + (New-Uninstaller) + '"'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S & C:\Users\Public\x.exe') }) | Should -Match 'more than one program'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'declared-silent'; File = $null; Line = ($safe + ' /S | more') }) | Should -Match 'more than one program'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S > C:\Users\Public\x.txt') }) | Should -Match 'more than one program'
+        # Between quotes, & is part of an argument.
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S "/LOG=R&D.txt"') }) | Should -BeNullOrEmpty
+        # A command typed in the tool is the administrator's own: only its first program is judged.
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'command'; File = $null; Line = ($safe + ' /S & echo done') }) | Should -BeNullOrEmpty
+    }
+
+    It 'starts cmd in System32, the folder where it judged a bare program name' {
+        $out = Join-Path $script:Work ('cwd-' + [guid]::NewGuid().ToString('N') + '.txt')
+        $code = Invoke-Plan -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ('cd > "' + $out + '"') })
+        $code | Should -Be 0
+        (Get-Content -LiteralPath $out | Select-Object -First 1).Trim() | Should -Be (Join-Path $env:SystemRoot 'System32')
+    }
+
+    It 'starts cmd without NoDefaultCurrentDirectoryInExePath, which would make it skip System32 for a bare name' {
+        $out = Join-Path $script:Work ('nodefault-' + [guid]::NewGuid().ToString('N') + '.txt')
+        $env:NoDefaultCurrentDirectoryInExePath = '1'
+        try { $code = Invoke-Plan -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ('echo [%NoDefaultCurrentDirectoryInExePath%] > "' + $out + '"') }) }
+        finally { Remove-Item -Path Env:\NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue }
+        $code | Should -Be 0
+        (Get-Content -LiteralPath $out | Select-Object -First 1).Trim() | Should -Be '[%NoDefaultCurrentDirectoryInExePath%]'
+    }
+
+    It 'accepts a quoted program whose path holds characters cmd keeps between quotes: ( ) , ; = &' {
+        $folder = Join-Path $script:Work 'Program Files (x86), R&D; a=b'
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $file = Join-Path $folder 'unins000.exe'
+        Set-Content -LiteralPath $file -Value 'not a program'
+        & icacls.exe $folder /setowner '*S-1-5-32-544' /T /Q | Out-Null
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ('"' + $file + '" /S') }) | Should -BeNullOrEmpty
+    }
+
+    It 'reads the program as cmd does when text follows its closing quote, and does not run it' {
+        $file = New-Uninstaller
+        $stem = $file.Substring(0, $file.Length - 4)
+        # cmd starts "...\unins000evil.exe" here, not "...\unins000.exe".
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ('"' + $stem + '"evil.exe /S') }) | Should -Match 'cannot be found'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($file + '"x y" /S') }) | Should -Match 'cannot be found'
+    }
+
+    It 'reads ^ and quotes as cmd does: a ^" does not open quotes' {
+        $safe = '"' + (New-Uninstaller) + '"'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S ^" & C:\Users\Public\x.exe ^"') }) | Should -Match 'more than one program'
+        # ^& outside quotes is a plain &.
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S /NAME=R^&D') }) | Should -BeNullOrEmpty
+    }
+
+    It 'does not run a line cmd alone can expand, or one that holds a line break' {
+        $safe = '"' + (New-Uninstaller) + '"'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + ' /S %IAFD_X:~0,1%') }) | Should -Match 'more than one program'
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ($safe + " /S`nC:\Users\Public\x.exe") }) | Should -Match 'more than one program'
+    }
+
+    It 'judges only a local full path: not a network share, nor an alternate data stream' {
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = '"\\server\share\unins000.exe" /S' }) | Should -Match 'cannot be found'
+        $file = New-Uninstaller
+        Get-UnsafeUninstaller -Plan ([pscustomobject]@{ Method = 'quiet'; File = $null; Line = ('"' + $file + ':s.exe" /S') }) | Should -Match 'cannot be found'
+    }
+
+    It 'checks what the registry puts into a command typed in the tool' {
+        $safe = '"' + (New-Uninstaller) + '"'
+        $plan = [pscustomobject]@{ Method = 'command'; File = $null; Line = ($safe + ' /S & echo done'); Inserted = @('C:\Users\Public & C:\Users\Public\x.exe') }
+        Get-UnsafeUninstaller -Plan $plan | Should -Match 'more than one program'
+        $plan = [pscustomobject]@{ Method = 'command'; File = $null; Line = ($safe + ' /S & echo done'); Inserted = @($safe + ' /S') }
+        Get-UnsafeUninstaller -Plan $plan | Should -BeNullOrEmpty
     }
 }
 

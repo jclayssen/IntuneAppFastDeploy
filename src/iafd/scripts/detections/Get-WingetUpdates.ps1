@@ -213,13 +213,15 @@ function Get-RunFailure {
 
 function Get-WingetExport {
     # What "winget export" lists (read with ConvertFrom-Json), to recover the cut Ids, or
-    # $null. It writes into a new folder with a random name, removed afterwards. Its exit
-    # code is not read: a file that is there and reads as JSON is enough. Optional: when
-    # the folder cannot be made either, the cut Ids are only counted as skipped.
+    # $null. It writes into a new folder with a random name that a standard account cannot
+    # open (New-PrivateFolder: as SYSTEM, the temp folder is C:\Windows\Temp), removed
+    # afterwards. Its exit code is not read: a file that is there and reads as JSON is
+    # enough. Optional: when the folder cannot be made, the cut Ids are only counted as
+    # skipped.
     param([string]$WingetPath, [string]$Scope, [int]$TimeoutSeconds)
-    $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('iafd-winget-' + [guid]::NewGuid().ToString('N'))
+    $folder = $null
     try {
-        [void][System.IO.Directory]::CreateDirectory($folder)
+        $folder = New-PrivateFolder -Prefix 'iafd-winget-'
         $file = Join-Path $folder 'export.json'
         $arguments = @('export', '--output', $file, '--source', 'winget', '--include-versions', '--accept-source-agreements', '--disable-interactivity')
         $null = Invoke-CollectorWinget -Path $WingetPath -Arguments $arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
@@ -227,7 +229,9 @@ function Get-WingetExport {
         return (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)))
     }
     catch { return $null }
-    finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        if ($null -ne $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 function Select-ReportedUpdate {
