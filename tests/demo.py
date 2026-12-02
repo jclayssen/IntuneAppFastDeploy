@@ -573,6 +573,8 @@ VERSION_PCS = [
     ("PC-ENTREPOT-01", "Karim Haddad", "karim.haddad", "Professional", "19045.6575", 0.8),
     # Intune gives the build without its revision; a shared account has no address.
     ("PC-ATELIER-05", "Atelier (compte partagé)", "", "Enterprise", "26100", 0.7),
+    # Older than every release the catalog holds: behind by at least all of them.
+    ("PC-STOCK-01", "Julie Petit", "julie.petit", "Professional", "26100.1742", 0.9),
     ("SRV-FICHIERS-01", "", "", "ServerDatacenter", "26100.7171", 0.1),
 ]
 

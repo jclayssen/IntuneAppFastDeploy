@@ -777,8 +777,8 @@ Un appareil est **en retard** quand une mise à jour de sécurité mensuelle de 
 Les états, dans l'ordre où la liste les trie (du pire au meilleur) :
 
 1. **Hors support** : la fin de support de sa version est passée. Synchroniser ou redémarrer n'y changera rien, il faut une mise à jour de fonctionnalités ; cet état passe avant tous les autres quel que soit le niveau de correctif.
-2. **En retard** : comme ci-dessus ; parmi eux, ceux à qui il manque le plus de mises à jour d'abord.
-3. **Indéterminé** : l'outil ne sait pas, et dit pourquoi : *aucune version remontée*, *build sans révision* (l'`osVersion` ne porte pas de révision), *catalogue non lu*, *build absente du catalogue*, *plus ancienne que le catalogue* (plus ancienne que la plus vieille version que contient le catalogue), ou *révision absente du catalogue : sans doute un hotpatch*. Un PC n'est jamais dit à jour quand l'outil ne peut pas le savoir.
+2. **En retard** : comme ci-dessus ; parmi eux, ceux à qui il manque le plus de mises à jour d'abord. Un PC plus ancien que la plus vieille version que le catalogue contient pour sa build n'a aucune de celles qu'il liste : il est montré en retard d'**au moins** autant (*au moins 3*, avec la raison *plus ancienne que le catalogue*), et passe avant un PC à qui il en manque exactement autant.
+3. **Indéterminé** : l'outil ne sait pas, et dit pourquoi : *aucune version remontée*, *build sans révision* (l'`osVersion` ne porte pas de révision), *catalogue non lu*, *build absente du catalogue*, *plus ancienne que le catalogue* (plus ancienne que toutes les versions que contient le catalogue, dont aucune n'est encore plus ancienne que le délai), ou *révision absente du catalogue : sans doute un hotpatch*. Un PC n'est jamais dit à jour quand l'outil ne peut pas le savoir.
 4. **À jour**.
 
 Deux indicateurs sont indépendants de l'état : **Synchro arrêtée** (aucune synchronisation avec Intune depuis plus de 7 jours, ou jamais : un PC qui ne se synchronise plus ne peut pas être mis à jour, il est éteint, perdu ou hors réseau) et **Exploitée** (ci-dessus). **Redémarrage requis** vient du script ci-dessous.

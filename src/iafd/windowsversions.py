@@ -331,6 +331,21 @@ def _missing_summary(missing: list[CatalogRevision], lag_days: int, now: datetim
     }
 
 
+def _older_than_catalog(
+    revision: int, rows: list[CatalogRevision], lag_days: int, now: datetime
+) -> dict:
+    """A device below every monthly security release the catalog holds for its build lacks
+    at least all of them: behind by at least that many once one is older than the delay
+    (still "cannot tell" before that, never up to date)."""
+    missing = [r for r in rows if r.security and r.revision > revision]
+    return {
+        "reason": "older_than_catalog",
+        "patch": None,
+        "behind_at_least": True,
+        **_missing_summary(missing, lag_days, now),
+    }
+
+
 def _level(
     parsed: tuple[int, int | None] | None,
     rows: list[CatalogRevision],
@@ -339,13 +354,25 @@ def _level(
     lag_days: int,
     now: datetime,
 ) -> dict:
-    """Reason, patch level and what is missing: nothing is read past a reason."""
-    nothing = {"patch": None, "behind": 0, "oldest_missing": "", "exploited": [], "severity": ""}
+    """Reason, patch level and what is missing: nothing is read past a reason, except for a
+    device older than the catalog, which misses every release it lists."""
+    nothing = {
+        "patch": None,
+        "behind": 0,
+        "behind_at_least": False,
+        "oldest_missing": "",
+        "exploited": [],
+        "severity": "",
+    }
     reason = _first_reason(parsed, rows, catalog.available)
+    if reason == "older_than_catalog":
+        return _older_than_catalog(parsed[1], rows, lag_days, now)
     if reason:
         return {"reason": reason, **nothing}
     build, revision = parsed
     patch, settled, reason = _patch_level(build, revision, rows, report)
+    if reason == "older_than_catalog":
+        return _older_than_catalog(revision, rows, lag_days, now)
     if patch is None:
         return {"reason": reason, **nothing}
     missing = [
@@ -355,6 +382,7 @@ def _level(
     ]
     return {
         "reason": "",
+        "behind_at_least": False,
         "patch": {
             "kb": patch.kb,
             "released": _iso(patch.released),
@@ -480,5 +508,13 @@ def fleet(
         for device in (devices if isinstance(devices, list) else [])
         if isinstance(device, dict)
     ]
-    rows.sort(key=lambda r: (STATES.index(r["state"]), -r["behind"], r["name"].casefold(), r["id"]))
+    rows.sort(
+        key=lambda r: (
+            STATES.index(r["state"]),
+            -r["behind"],
+            not r["behind_at_least"],
+            r["name"].casefold(),
+            r["id"],
+        )
+    )
     return {"groups": _groups(rows), "devices": rows}

@@ -349,7 +349,8 @@ def test_what_cannot_be_told_is_never_up_to_date():
             _device(), windowsversions.read_catalog(None), None, LAG, NOW
         ),
         "build_not_in_catalog": _row("10.0.22000.2538"),
-        "older_than_catalog": _row("10.0.26100.100"),
+        # Older than every release the catalog holds, none of them older than the delay.
+        "older_than_catalog": _row("10.0.26100.100", [_release("KB5072033", 7462, 5)]),
     }
     for reason, row in rows.items():
         assert (row["state"], row["reason"]) == ("unknown", reason)
@@ -363,7 +364,38 @@ def test_what_cannot_be_told_is_never_up_to_date():
 def test_a_listed_revision_below_every_monthly_release_is_older_than_the_catalog():
     early = _release("KB5060000", 6000, 70, cadence="outOfBand")
     row = _row("10.0.26100.6000", _items(early))
-    assert (row["state"], row["reason"]) == ("unknown", "older_than_catalog")
+    assert (row["state"], row["reason"]) == ("behind", "older_than_catalog")
+    assert (row["behind"], row["behind_at_least"]) == (2, True)
+    assert row["patch"] is None
+
+
+def test_a_device_older_than_the_catalog_is_behind_by_at_least_its_releases():
+    exploited = _release("KB5070773", 7171, 20, exploited=("CVE-2026-3333",), severity="Critical")
+    items = [_release("KB5072033", 7462, 5), exploited, _release("KB5066835", 6899, 50)]
+    row = _row("10.0.26100.100", items)
+    assert (row["state"], row["reason"]) == ("behind", "older_than_catalog")
+    assert (row["behind"], row["behind_at_least"]) == (2, True)
+    assert row["oldest_missing"] == stamp(NOW, 50)[:7]
+    assert row["patch"] is None
+    assert (row["exploited"], row["severity"]) == (["CVE-2026-3333"], "critical")
+    assert _row("10.0.26100.7171", items)["behind_at_least"] is False
+
+
+def test_a_device_older_than_the_catalog_ranks_with_the_most_behind():
+    items = _items(_release("KB5063878", 6584, 80))
+    devices = [
+        _fleet_device("A-exact", "10.0.26100.6584"),
+        _fleet_device("B-unknown", "10.0.26100"),
+        _fleet_device("C-older", "10.0.26100.100"),
+    ]
+    rows = windowsversions.fleet(devices, windowsversions.read_catalog(items), {}, LAG, NOW)
+    assert [
+        (r["name"], r["state"], r["behind"], r["behind_at_least"]) for r in rows["devices"]
+    ] == [
+        ("C-older", "behind", 3, True),
+        ("A-exact", "behind", 2, False),
+        ("B-unknown", "unknown", 0, False),
+    ]
 
 
 def test_an_empty_catalog_is_unavailable():

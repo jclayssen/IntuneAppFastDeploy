@@ -33,8 +33,8 @@ A new read-only sub-tab **Windows versions** in **Updates**, next to **winget** 
 **States of a PC**, in the order the list sorts them (worst first):
 
 1. **Version out of support**: its version's end of support is past. Sync or Restart will not fix it; it needs a feature update. It ranks above every other state whatever its patch level.
-2. **Behind**: as above; among them, the most releases missing first.
-3. **Cannot tell**: no revision, a version or build the catalog does not list, a build older than the oldest release the catalog holds, an unreadable catalog. The reason is shown.
+2. **Behind**: as above; among them, the most releases missing first. A build older than the oldest release the catalog holds misses every release it lists: behind by **at least** that many (decided by the maintainer after the final review), ranked before a PC missing exactly as many.
+3. **Cannot tell**: no revision, a version or build the catalog does not list, a build older than every release the catalog holds while none of them is older than the delay yet, an unreadable catalog. The reason is shown.
 4. **Up to date**.
 
 Independently of the state, two flags: **not syncing** (last sync older than a few days) and **exploited vulnerability missing**. That flag, and the highest severity, look at **every** security release the device lacks, out-of-band ones and those younger than the delay included: a PC missing a fix for an exploited vulnerability published three days ago is flagged, though not yet counted as behind.

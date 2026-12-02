@@ -775,8 +775,8 @@ A device is **behind** when a monthly security update of its Windows version was
 The states, in the order the list sorts them (worst first):
 
 1. **Out of support**: the end of support of its version has passed. Sync or Restart will not fix it, it needs a feature update; it ranks above every other state whatever its patch level.
-2. **Behind**: as above; among them, the most updates missing first.
-3. **Cannot tell**: the tool does not know, and says why: *no version reported*, *build without revision* (`osVersion` carries no revision), *catalog not read*, *build not in the catalog*, *older than the catalog* (older than the oldest release the catalog holds), or *revision not in the catalog: probably a hotpatch*. A PC is never called up to date when the tool cannot know.
+2. **Behind**: as above; among them, the most updates missing first. A PC older than the oldest release the catalog holds for its build misses every release it lists: it is shown behind by **at least** that many (*at least 3*, with the reason *older than the catalog*), and ranks before a PC missing exactly as many.
+3. **Cannot tell**: the tool does not know, and says why: *no version reported*, *build without revision* (`osVersion` carries no revision), *catalog not read*, *build not in the catalog*, *older than the catalog* (older than every release the catalog holds, none of them older than the delay yet), or *revision not in the catalog: probably a hotpatch*. A PC is never called up to date when the tool cannot know.
 4. **Up to date**.
 
 Two flags are independent of the state: **Not syncing** (no Intune sync for more than 7 days, or never: a PC that no longer syncs cannot be updated, it is off, lost or off the network) and **Exploited** (above). **Restart pending** comes from the script below.

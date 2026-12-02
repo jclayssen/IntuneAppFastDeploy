@@ -161,9 +161,11 @@ function patchCell(row) {
   return h("td", { class: "sc-nowrap" }, monthName(row.patch.month), row.patch.kb ? sub(row.patch.kb) : null);
 }
 
+// A device older than the catalog misses at least every release the catalog lists.
 function behindCell(row) {
-  if (!row.patch) return h("td", {}, "—");
-  return h("td", {}, String(row.behind), row.oldest_missing ? sub(t("winver.since", { month: monthName(row.oldest_missing) })) : null);
+  if (!row.patch && !(row.behind_at_least && row.behind)) return h("td", {}, "—");
+  const count = row.behind_at_least ? t("winver.at_least", { count: row.behind }) : String(row.behind);
+  return h("td", {}, count, row.oldest_missing ? sub(t("winver.since", { month: monthName(row.oldest_missing) })) : null);
 }
 
 function missingCell(row) {
@@ -186,7 +188,8 @@ function syncCell(row) {
 
 function stateCell(row) {
   const key = keyOf(REASONS, row.reason);
-  const reason = row.state === "unknown" && row.reason ? h("span", { class: "muted wv-reason" }, key ? t(key) : row.reason) : null;
+  // A reason explains "cannot tell", and also why a device behind has no patch level.
+  const reason = row.reason && row.state !== "out_of_support" ? h("span", { class: "muted wv-reason" }, key ? t(key) : row.reason) : null;
   const restart = row.report?.reboot_pending === true ? h("div", { class: "up-sub" }, h("span", { class: "badge info" }, t("winver.restart_pending"))) : null;
   return h("td", {}, h("div", { class: "wv-state" }, stateBadge(row.state), reason), restart);
 }

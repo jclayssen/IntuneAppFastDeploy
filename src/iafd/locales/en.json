@@ -981,6 +981,7 @@
   "winver.col_missing": "Missing fixes",
   "winver.col_sync": "Last sync",
   "winver.portal_title": "Open in the Intune portal (new tab)",
+  "winver.at_least": "at least {count}",
   "winver.since": "since {month}",
   "winver.exploited": "Exploited",
   "winver.days_ago": "{days} d ago",

@@ -981,6 +981,7 @@
   "winver.col_missing": "Correctifs manquants",
   "winver.col_sync": "Dernière synchro",
   "winver.portal_title": "Ouvrir dans le portail Intune (nouvel onglet)",
+  "winver.at_least": "au moins {count}",
   "winver.since": "depuis {month}",
   "winver.exploited": "Exploitée",
   "winver.days_ago": "il y a {days} j",
