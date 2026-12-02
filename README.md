@@ -437,12 +437,12 @@ You do not have to say how the program was installed: by default (**Automatic**)
 1. Open **Device inventory**, open the program, click **Remove this software**.
 2. Check the form:
    - **Software**: the exact names. Add another name from the inventory when the same program appears under several names (often because the name contains the version).
-   - **Versions**: all, the ones you tick, or everything older than a version.
+   - **Versions**: all, the ones you tick (100 at most, each of 100 characters at most), or everything older than a version.
    - **Advanced options** (folded): leave **Kind** on *Automatic* except for a program installed in a user's profile, which is then removed in that user's session, so only while they are signed in. **Command** is only needed when the script did not recognise the installer; `{UninstallString}` stands for the uninstaller found on the device, for example `{UninstallString} /S`.
    - **Targets**: existing groups, all devices or all users. Start with a small group. This needs no extra permission.
    - **Devices picked one by one**: with the permissions of [picking devices](#picking-devices-one-by-one), **Show the devices that have this software** lists them; the ones you tick go into a group created for the rule and deleted when it ends. Without those permissions the section is marked **Locked** and existing groups remain the way to aim at devices.
    - **Duration**: *one-off* (closed automatically once the software is gone from the devices it targets, see [One-off rules end themselves](#one-off-rules-end-themselves)) or *permanent* (it is removed again if it comes back).
-3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, then **Publish the removal**.
+3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, then **Publish the removal**. While a program of the list is protected, nothing is offered to type and the removal cannot be published.
 
 ### Following and ending a removal
 

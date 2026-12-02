@@ -97,6 +97,89 @@ def test_administrators_can_protect_more(tmp_path):
     assert protected.load_extra(tmp_path / "missing") == []
 
 
+# The hardware-driver entry as it was first written (searched anywhere in the name): its
+# anchored form must protect at least every name this one protected.
+UNANCHORED_DRIVERS = re.compile(
+    r"(intel|nvidia|amd|realtek|qualcomm|synaptics|mediatek|broadcom)\b.*"
+    r"(driver|pilote|chipset|graphics|audio|bluetooth|wireless|wi-fi|management engine|serial io)",
+    re.IGNORECASE,
+)
+VENDORS = ["Intel(R)", "NVIDIA", "amd", "Realtek", "Qualcomm", "Synaptics", "MediaTek", "Broadcom"]
+PARTS = ["Driver", "pilote", "Chipset", "Graphics", "Audio", "Bluetooth", "Wireless", "Wi-Fi"]
+PARTS += ["Management Engine", "Serial IO"]
+
+
+def driver_names():
+    """Names that put a vendor and a part in many places, some broken on purpose."""
+    fillers = ["", " ", "HP ", "Dell ", " - ", "x", "Intelx ", "\n", "AMD Software "]
+    for vendor in VENDORS:
+        for part in PARTS:
+            for before in fillers:
+                for between in fillers:
+                    yield f"{before}{vendor}{between}{part}"
+                    yield f"{before}{vendor}{between}{part} 1.0"
+                    yield f"{before}{part}{between}{vendor}"
+                    yield f"{vendor}{before}{vendor.lower()}{between}{part}"
+
+
+def test_the_anchored_driver_entry_protects_every_name_the_first_one_did():
+    names = list(driver_names())
+    once = [name for name in names if UNANCHORED_DRIVERS.search(name)]
+    assert len(once) > 1000
+    assert [name for name in once if not protected.is_protected(name)] == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Intel(R) Management Engine Interface",
+        "Intel(R) Serial IO Driver",
+        "HP Realtek Audio Driver",
+        "NVIDIA Graphics Driver 551.23",
+        "AMD Chipset Software",
+        "Qualcomm Atheros Wireless",
+        "Pilote Bluetooth Intel",
+        "Contoso Intel tools, Intel Wi-Fi Driver",
+    ],
+)
+def test_drivers_named_in_many_ways_stay_protected(name):
+    if UNANCHORED_DRIVERS.search(name):
+        assert protected.is_protected(name)
+
+
+def test_the_driver_entry_takes_linear_time_on_names_a_device_could_report():
+    """The first form went back over the rest of the name at every vendor word."""
+    worst = ("amd " * 75)[: protected.MAX_NAME]
+    started = time.perf_counter()
+    for _ in range(200):
+        assert not protected.is_protected(worst)
+    assert (time.perf_counter() - started) / 200 < 0.0005
+
+
+def test_the_list_of_the_administrator_is_read_again_only_when_it_changes(tmp_path, monkeypatch):
+    path = tmp_path / "protected.txt"
+    path.write_text("Contoso ERP\n", "utf-8")
+    reads = []
+    original = type(path).read_text
+
+    def counting(self, *args, **kwargs):
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", counting)
+    first = protected.load_extra(tmp_path)
+    second = protected.load_extra(tmp_path)
+    assert len(reads) == 1 and protected.blocked(["contoso erp"], second) == ["contoso erp"]
+    second.clear()  # a caller changing its copy changes nothing for the next one
+    assert protected.load_extra(tmp_path) == first
+
+    path.write_text("Contoso ERP\nContoso Agent\n", "utf-8")
+    third = protected.load_extra(tmp_path)
+    assert len(reads) == 2 and protected.blocked(["Contoso Agent"], third) == ["Contoso Agent"]
+    path.unlink()
+    assert protected.load_extra(tmp_path) == []
+
+
 # --------------------------------------------------------------------------- pure functions
 
 
@@ -201,6 +284,31 @@ def test_preview_counts_devices_and_flags_protected_software(client):
         "/api/removals/preview", json={"config": {"names": ["Microsoft Edge WebView2 Runtime"]}}
     ).json()
     assert flagged["protected"] == ["Microsoft Edge WebView2 Runtime"]
+
+
+def test_the_preview_asks_to_type_no_name_when_one_is_protected(client):
+    """The publication will be refused: the protected name is not offered as the answer."""
+    preview = client.post(
+        "/api/removals/preview",
+        json={"config": {"names": ["Microsoft Edge WebView2 Runtime", "google chrome"]}},
+    ).json()
+    assert preview["protected"] == ["Microsoft Edge WebView2 Runtime"]
+    assert preview["confirm"] == ""
+
+
+@pytest.mark.parametrize("permanent", ["false", "true", 1, 0, [], {}])
+def test_the_duration_of_a_rule_must_be_a_real_yes_or_no(client, permanent):
+    """bool("false") is True: a text would make a permanent rule."""
+    intune = client.app.state.intune
+    before = len(intune.apps)
+    name = "Java 8 Update 201 (64-bit)"
+    answer = client.post(
+        "/api/removals",
+        json={"config": {"names": [name]}, "confirm": name, "permanent": permanent},
+    )
+    assert answer.status_code == 400
+    assert answer.json()["error"]["code"] == "error.removal_bad_duration"
+    assert len(intune.apps) == before
 
 
 def test_guardrails_are_enforced_by_the_server(client):

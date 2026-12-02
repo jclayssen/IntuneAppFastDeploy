@@ -439,12 +439,12 @@ Vous n'avez pas à dire comment le logiciel a été installé : par défaut (**A
 1. Ouvrez **Inventaire des postes**, ouvrez le logiciel, cliquez sur **Désinstaller ce logiciel**.
 2. Relisez le formulaire :
    - **Logiciel** : les noms exacts. Ajoutez un autre nom depuis l'inventaire quand le même logiciel apparaît sous plusieurs noms (souvent parce que le nom contient la version).
-   - **Versions** : toutes, celles que vous cochez, ou tout ce qui est antérieur à une version.
+   - **Versions** : toutes, celles que vous cochez (100 au plus, de 100 caractères au plus chacune), ou tout ce qui est antérieur à une version.
    - **Options avancées** (repliées) : le **Type** reste sur *Automatique* sauf pour un logiciel installé dans le profil d'un utilisateur, retiré alors dans la session de cet utilisateur, donc seulement quand il est connecté. La **Commande** sert seulement si le script n'a pas reconnu l'installeur ; `{UninstallString}` y désigne le désinstalleur trouvé sur le poste, par exemple `{UninstallString} /S`.
    - **Cibles** : des groupes existants, tous les appareils ou tous les utilisateurs. Commencez par un petit groupe. Cela ne demande aucune autorisation de plus.
    - **Postes choisis un par un** : avec les autorisations de [choix des postes](#choisir-les-postes-un-par-un), **Afficher les postes qui ont ce logiciel** liste les postes concernés ; ceux que vous cochez sont mis dans un groupe créé pour la règle et supprimé quand elle se termine. Sans ces autorisations, la section est marquée **Verrouillé** et les groupes existants restent le moyen de viser des postes.
    - **Durée** : *ponctuelle* (clôturée automatiquement quand le logiciel a disparu des postes visés, voir [Les règles ponctuelles se terminent seules](#les-règles-ponctuelles-se-terminent-seules)) ou *permanente* (il est retiré de nouveau s'il revient).
-3. Le formulaire indique combien d'installations l'inventaire connaît. Retapez le nom du premier logiciel pour confirmer, puis **Publier la désinstallation**.
+3. Le formulaire indique combien d'installations l'inventaire connaît. Retapez le nom du premier logiciel pour confirmer, puis **Publier la désinstallation**. Tant qu'un logiciel de la liste est protégé, rien n'est proposé à retaper et la désinstallation ne peut pas être publiée.
 
 ### Suivre et terminer une désinstallation
 

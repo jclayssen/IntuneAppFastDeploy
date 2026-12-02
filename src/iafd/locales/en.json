@@ -301,6 +301,8 @@
   "error.removal_bad_name": "The list of programs is not valid",
   "error.removal_bad_kind": "Unknown kind of software",
   "error.removal_bad_versions": "The version rule is not valid",
+  "error.removal_too_many_versions": "At most 100 versions can be listed, each of 100 characters at most",
+  "error.removal_bad_duration": "Choose how long the rule lasts: one-off or permanent",
   "error.removal_bad_command": "The uninstall command is not valid: one line, 1000 characters at most",
   "error.removal_bad_mode": "Unknown script mode",
   "error.detection_value": "The detection rule needs a value",

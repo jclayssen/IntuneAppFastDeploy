@@ -50,6 +50,8 @@ def test_accents_survive():
     [
         ({"names": []}, "error.removal_no_name"),
         ({"names": ["  "]}, "error.removal_no_name"),
+        ({"names": "Chrome"}, "error.removal_bad_name"),
+        ({"names": {"Chrome": 1}}, "error.removal_bad_name"),
         ({"names": ["a"] * 1 + [str(i) for i in range(60)]}, "error.removal_bad_name"),
         ({"names": ["a"], "kind": "everything"}, "error.removal_bad_kind"),
         (
@@ -85,6 +87,64 @@ def test_version_rules_and_limits():
     assert (
         removal.clean_config({"names": ["a"], "kind": "store", "command": "x /S"})["command"] == ""
     )
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [
+        "list",
+        ["1.0"],
+        {"mode": "list", "values": "1.0"},
+        {"mode": "list", "values": [{"a": 1}]},
+        {"mode": "below", "value": ["1.0"]},
+    ],
+)
+def test_a_version_rule_of_the_wrong_shape_is_refused(versions):
+    with pytest.raises(removal.RemovalError, match="error.removal_bad_versions"):
+        removal.clean_config({"names": ["a"], "versions": versions})
+
+
+@pytest.mark.parametrize("raw", ["Chrome", ["Chrome"], 1])
+def test_settings_that_are_not_an_object_are_refused(raw):
+    with pytest.raises(removal.RemovalError, match="error.removal_no_name"):
+        removal.clean_config(raw)
+
+
+def test_a_version_list_is_bounded():
+    """The settings travel in the detection script, read back from Intune by its length."""
+    most = [f"1.{i}" for i in range(removal.MAX_VERSIONS)]
+    kept = removal.clean_config({"names": ["a"], "versions": {"mode": "list", "values": most}})
+    assert kept["versions"]["values"] == most
+    for values in (
+        [*most, "2.0"],
+        ["1." + "0" * removal.MAX_VERSION_LENGTH],
+    ):
+        with pytest.raises(removal.RemovalError, match="error.removal_too_many_versions"):
+            removal.clean_config({"names": ["a"], "versions": {"mode": "list", "values": values}})
+
+
+def test_the_longest_settings_still_fit_the_line_read_back_from_intune():
+    """Every name, version and the command at their limit, in four-byte characters."""
+    wide = "\U0001f600"  # four bytes in UTF-8
+    config = {
+        "names": [wide * 298 + f"{i:02d}" for i in range(removal.MAX_NAMES)],
+        "versions": {
+            "mode": "list",
+            "values": [
+                wide * (removal.MAX_VERSION_LENGTH - 3) + f"{i:03d}"
+                for i in range(removal.MAX_VERSIONS)
+            ],
+        },
+        "command": wide * 1000,
+    }
+    rule = removal.detection_rule(config)
+    assert removal.config_from_rules([rule]) == removal.clean_config(config)
+
+
+@pytest.mark.parametrize("number", [float("inf"), float("-inf"), float("nan"), 10**400])
+def test_a_number_out_of_range_falls_back_to_the_default(number):
+    cleaned = removal.clean_config({"names": ["a"], "timeout_seconds": number})
+    assert cleaned["timeout_seconds"] in (1800, 7200)
 
 
 def test_unknown_mode_is_refused():

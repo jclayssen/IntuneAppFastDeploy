@@ -301,6 +301,8 @@
   "error.removal_bad_name": "La liste des logiciels n'est pas valide",
   "error.removal_bad_kind": "Type de logiciel inconnu",
   "error.removal_bad_versions": "La règle de version n'est pas valide",
+  "error.removal_too_many_versions": "Au plus 100 versions peuvent être listées, chacune de 100 caractères au plus",
+  "error.removal_bad_duration": "Choisissez la durée de la règle : ponctuelle ou permanente",
   "error.removal_bad_command": "La commande de désinstallation n'est pas valide : une seule ligne, 1000 caractères au plus",
   "error.removal_bad_mode": "Mode de script inconnu",
   "error.detection_value": "La règle de détection a besoin d'une valeur",

@@ -765,14 +765,14 @@ def create_app(
     def removal_preview(session: Session, raw: dict) -> dict:
         config = removal.clean_config(raw)
         rows = removal.matching_installs(detected_groups(session), config)
+        refused = protected.blocked(config["names"], protected.load_extra(settings.config_dir))
         return {
             "config": config,
             "matches": rows,
             "installs": sum(row["devices"] for row in rows),
-            "protected": protected.blocked(
-                config["names"], protected.load_extra(settings.config_dir)
-            ),
-            "confirm": config["names"][0],
+            "protected": refused,
+            # Nothing to type while a name is protected: the publication would be refused.
+            "confirm": "" if refused else config["names"][0],
         }
 
     @app.post("/api/removals/preview")
@@ -830,6 +830,12 @@ def create_app(
         # Validate everything before the job starts, so mistakes show at once.
         config = publish.check_removal(raw, settings.config_dir)
         targets = publish.removal_targets(body.get("targets"))
+        # Read strictly: bool("false") is True, and a permanent rule stays until ended.
+        permanent = body.get("permanent", False)
+        if permanent is None:
+            permanent = False
+        if not isinstance(permanent, bool):
+            raise RemovalError("error.removal_bad_duration")
         if str(body.get("confirm", "")).strip().casefold() != config["names"][0].casefold():
             raise RemovalError("error.removal_confirm")
         picked = {identifier(str(value)) for value in body.get("device_ids") or []}
@@ -853,7 +859,7 @@ def create_app(
                     removals,
                     raw,
                     targets,
-                    bool(body.get("permanent")),
+                    permanent,
                     session.login,
                     job.work_dir,
                     settings.config_dir,
