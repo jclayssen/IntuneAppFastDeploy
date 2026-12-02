@@ -34,6 +34,7 @@ NOT_MARKED = "error.windows_build_not_marked"
 CHANGED = "error.windows_build_changed"
 BAD_SETTING = "error.windows_build_bad_setting"
 UNKNOWN_ASSIGNMENT = "error.windows_build_unknown_assignment"
+UNKNOWN_VERSION = "error.windows_build_unknown_version"
 # A version is offered by default when the catalog has a release of it this recent.
 RECENT_DAYS = 90
 # Builds of the Windows 11 versions released so far, for a version the catalog no longer
@@ -473,9 +474,24 @@ def apply(
             "ranges_after": _plain(planned["after"]),
             "releases": planned["releases"],
         }
+        if automatic:
+            entry.update(_raise_note(store, st, planned))
         store.add_history(entry)
     log.info("Windows build ranges of policy %s changed by %s", policy_id, user)
     return entry
+
+
+def _raise_note(store: WindowsBuildStore, st: dict, planned: dict) -> dict:
+    """What the history adds to an automatic raise, which has no preview: who last set the
+    mode, lag or versions it follows (the sign-in only starts it), and how many devices of
+    the raised versions are below their new minimum (they become non-compliant). Logged."""
+    below = sum(row["below"] for row in st["rows"] if row["version"] in planned["releases"])
+    log.info(
+        "automatic apply: %d device(s) below the new minimum of policy %s",
+        below,
+        st["policy"]["id"],
+    )
+    return {"settings_by": store.settings_by().get("by", ""), "below": below}
 
 
 def create(
@@ -550,9 +566,21 @@ def change_settings(store: WindowsBuildStore, user: str, now: datetime, changes:
     if not isinstance(changes, dict) or "policy_id" in changes:
         raise FormError(BAD_SETTING)
     before = store.settings()
-    settings = store.update_settings(changes)
+    settings = store.update_settings(changes, by=user, at=_iso(now))
     changed = {key: settings[key] for key in changes if settings[key] != before.get(key)}
     if changed:
         entry = {**_entry(now, user, False, "settings", settings["policy_id"]), "settings": changed}
         store.add_history(entry)
     return settings
+
+
+def check_versions(store: WindowsBuildStore, catalog: list[dict], versions: object) -> None:
+    """Refuse an allowed version that is neither in the catalog, nor one the tool knows,
+    nor one already allowed (a version the catalog dropped can be saved again). A value
+    that is not a version is left to the store, which refuses it."""
+    if not isinstance(versions, list):
+        return
+    known = set(windowsbuild.releases(catalog)) | set(KNOWN_BUILDS)
+    known |= set(store.settings()["versions"] or [])
+    if any(isinstance(version, str) and version not in known for version in versions):
+        raise FormError(UNKNOWN_VERSION)

@@ -3,7 +3,8 @@
 Every route needs the ``windows_build`` section (``DeviceManagementConfiguration.ReadWrite.All``
 and the device inventory). The work itself is in ``windowsbuildflow``, shared with the daily
 check; the update catalog and the inventory are kept a few minutes per session. Changing the
-settings makes no Graph call of its own, so it first proves an Intune role (``intunerole``).
+settings writes nothing to Intune (it reads at most the catalog, to check the versions), so it
+first proves an Intune role (``intunerole``).
 """
 
 from __future__ import annotations
@@ -153,6 +154,16 @@ def register(
         # Only stored here, then applied by the daily check with the token of whichever
         # administrator signs in next: Intune must first know the caller.
         require_intune_role(session, make_graph, "windows_build")
+        if isinstance(body, dict) and isinstance(body.get("versions"), list):
+            # A version the catalog does not list would only make an empty row.
+            catalog = with_graph(
+                make_graph,
+                session,
+                lambda graph: sessioncache.cached(
+                    session, CATALOG_KEY, False, graph.windows_update_catalog
+                ),
+            )
+            flow.check_versions(store, catalog["items"], body["versions"])
         now = datetime.now(UTC)
         return {"settings": flow.change_settings(store, session.login, now, body)}
 

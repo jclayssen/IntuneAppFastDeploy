@@ -172,19 +172,40 @@ def _create(
 
 
 def _discard(graph: Graph, store: UpdateStore, app_id: str, group: dict | None) -> None:
-    """Remove a half-made rule so a failed push leaves nothing behind."""
+    """Remove a half-made rule so a failed push leaves nothing behind.
+
+    An application that cannot be deleted keeps its rule: dropped here, it would stay in
+    Intune (perhaps assigned) with nothing to end it. See ``_keep``.
+    """
+    app_gone = True
     try:
         graph.delete_app(app_id)
-    except Exception:  # noqa: BLE001 - the original error matters more
-        log.warning("update app %s of a failed push was not deleted", app_id)
+    except Exception as exc:  # noqa: BLE001 - the original error matters more
+        app_gone = isinstance(exc, GraphError) and exc.status == 404
+        if not app_gone:
+            log.warning("update app %s of a failed push was not deleted: its rule is kept", app_id)
     try:
         devicegroups.delete_group(graph, group, app_id)
     except Exception:  # noqa: BLE001 - the original error matters more
         log.warning("group of the failed update push %s was not deleted", app_id)
     try:
-        store.delete(app_id)
+        if app_gone:
+            store.delete(app_id)
+        else:
+            _keep(store, app_id)
     except Exception:  # noqa: BLE001 - the original error matters more
-        log.warning("update rule %s of a failed push was not removed from the store", app_id)
+        log.warning("update rule %s of a failed push was not changed in the store", app_id)
+
+
+def _keep(store: UpdateStore, app_id: str) -> None:
+    """Keep the rule as a push that stopped half-way leaves it: its application, without a
+    group or a device. It is listed in Updates; a later push of the package completes it (a
+    group, its devices, the assignment), and ending it deletes the application. A rule not
+    saved yet (the push failed before) has an application that targets nobody: only logged.
+    """
+    rule = store.get(app_id)
+    if rule is not None:
+        store.replace(rule, {**rule, "devices": [], "device_group": None})
 
 
 def _extend(

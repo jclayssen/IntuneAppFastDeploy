@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +25,7 @@ app_log = logging.getLogger("iafd.apps")
 
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]
+RULE_CHANGED = "error.removal_rule_changed"
 
 
 def _initial_assignments(
@@ -113,8 +114,14 @@ def publish_supersede(
     step: Step,
     progress: Progress,
     keep_versions: int = 2,
+    *,
+    reviewed: Collection[str] = (),
 ) -> dict:
-    """Create a new app that supersedes ``current`` and keep at most two versions."""
+    """Create a new app that supersedes ``current`` and keep at most two versions.
+
+    ``reviewed``: the older versions the review screen listed, the only ones that may be
+    deleted (if they are still older versions of ``current``); none by default.
+    """
     current_id = current["id"]
     body = appmodel.clone_app_body(current, form, analysis)
     check_rollout(form, new_app=False)
@@ -186,7 +193,13 @@ def publish_supersede(
     removed: list[dict] = []
     failed: list[dict] = []
     if form.get("cleanup_old", True) and keep_versions <= 2:
+        # Only what the review listed and is still an older version (read when this
+        # publication started): one superseded since the review stays as it is.
         older = appmodel.older_versions(current_relationships)
+        kept = [item for item in older if item.get("targetId") not in reviewed]
+        if kept:
+            app_log.info("publication: %d older version(s) not shown at the review kept", len(kept))
+        older = [item for item in older if item.get("targetId") in reviewed]
         if older:
             step("step.cleanup")
             removed, failed = _clean_older(graph, store, current_id, current_relationships, older)
@@ -599,9 +612,17 @@ def update_removal(
     # The description keeps saying how long the rule lasts (unknown stays unknown).
     patch.update(removal.content_fields(config, rule.get("permanent")))
     graph.patch_app(rule["app_id"], patch)
-    return store.save(
-        {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}
-    )
+    updated = {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}
+    # Saved only over the copy this change started from: a rule ended meanwhile is not
+    # brought back, and a change made meanwhile (targets, devices) is not lost.
+    if not store.replace(rule, updated):
+        log.warning(
+            "removal rule %s changed while its script was replaced: its application has the "
+            "new script, its record here keeps the other change; save the settings again",
+            rule["id"],
+        )
+        raise removal.RemovalError(RULE_CHANGED)
+    return updated
 
 
 def retarget_removal(graph: Graph, store: RemovalStore, rule: dict, targets: list | None) -> dict:

@@ -205,6 +205,8 @@ def create_app(
             status = 401
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
+        elif error["code"] in ("error.removal_rule_changed", "error.updates_rule_changed"):
+            status = 409  # the rule changed since it was read: nothing was saved over it
         return JSONResponse({"error": error}, status_code=status)
 
     def known_error(_: Request, exc: Exception) -> JSONResponse:
@@ -1036,6 +1038,8 @@ def create_app(
                 publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
             ]
         job.data["existing"] = existing
+        # The publication deletes no older version but these, the ones the person saw.
+        job.data["older"] = [item["id"] for item in older]
         return {
             "form": appmodel.propose_form(job.data["analysis"], existing),
             "existing": appmodel.summarize(existing) if existing else None,
@@ -1292,6 +1296,11 @@ def create_app(
             package = publish_package(job, form)
             graph = make_graph(session)
             try:
+                current = existing
+                if mode != "new":
+                    # The review may be hours old: act on the application as it is now.
+                    current = graph.get_app(existing["id"])
+                    publish.refuse_rule_app(current, removals, updates)
                 if mode == "new":
                     outcome = publish.publish_new(
                         graph,
@@ -1310,14 +1319,15 @@ def create_app(
                         package,
                         analysis,
                         form,
-                        existing,
+                        current,
                         job.set_step,
                         job.set_progress,
                         settings.keep_versions,
+                        reviewed=job.data.get("older", []),
                     )
                 else:
                     outcome = publish.publish_inplace(
-                        graph, package, analysis, form, existing, job.set_step, job.set_progress
+                        graph, package, analysis, form, current, job.set_step, job.set_progress
                     )
             finally:
                 graph.close()

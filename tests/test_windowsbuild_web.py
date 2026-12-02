@@ -312,6 +312,25 @@ def test_settings_are_saved_and_recorded(client):
     assert page(client)["settings"]["policy_id"] == ""
 
 
+def test_only_a_version_the_catalog_or_the_tool_knows_can_be_allowed(client):
+    refused = client.put("/api/windows-build/settings", json={"versions": ["24H2", "29H2"]})
+    assert refused.status_code == 400
+    assert error_of(refused) == "error.windows_build_unknown_version"
+    assert page(client)["settings"]["versions"] is None
+    # In the catalog, known to the tool though the catalog no longer lists it, or none.
+    for known in (["24H2", "25H2"], ["21H2"], []):
+        answer = client.put("/api/windows-build/settings", json={"versions": known})
+        assert answer.status_code == 200, answer.text
+
+
+def test_a_version_already_allowed_can_be_saved_again(client):
+    """One the catalog dropped, and the tool does not know, is not refused on a re-save."""
+    WindowsBuildStore(client.app.state.settings.config_dir).update_settings({"versions": ["29H2"]})
+    answer = client.put("/api/windows-build/settings", json={"versions": ["29H2", "24H2"]})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["settings"]["versions"] == ["29H2", "24H2"]
+
+
 def test_unreadable_assignments_leave_the_rest_of_the_page(client):
     policy_with(intune_of(client), {26100: 6899})
     intune_of(client).refuse_compliance_assignments = True

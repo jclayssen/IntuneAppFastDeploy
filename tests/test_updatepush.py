@@ -190,6 +190,56 @@ def test_failure_after_create_cleans_up(tmp_path):
     assert store.all() == [] and store.ended() == []
 
 
+def test_a_failed_push_whose_app_cannot_be_deleted_keeps_its_rule(tmp_path):
+    """Dropped here, its application (maybe assigned) would stay in Intune with nothing to
+    end it: the rule stays, as a push that stopped half-way leaves it (no group, no device)."""
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    intune.fail_assign = True
+    intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(devices(intune, 2)))
+    [app] = update_apps(intune)
+    rule = store.get(app["id"])
+    assert rule is not None and rule["device_group"] is None and rule["devices"] == []
+    assert intune.groups == {}
+
+    intune.fail_assign = intune.refuse_app_delete = False
+    entry = updatepush.finish_update(graph, store, rule, "boss@x.test", "manual")
+    assert entry is not None
+    assert update_apps(intune) == [] and store.all() == []
+
+
+def test_a_later_push_completes_a_kept_rule(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    intune.fail_assign = intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(found))
+    intune.fail_assign = intune.refuse_app_delete = False
+
+    result = push(graph, store, tmp_path, item(found))
+
+    [app] = update_apps(intune)
+    assert result == {"rule_id": app["id"], "extended": True, "added": 2, "missing": []}
+    [assignment] = intune.assignments[app["id"]]
+    assert assignment["target"]["groupId"] == store.get(app["id"])["device_group"]["id"]
+
+
+def test_a_failed_push_before_its_rule_was_saved_leaves_no_record(tmp_path, caplog):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    intune.fail_commit = True
+    intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(devices(intune, 2)))
+    [app] = update_apps(intune)
+    assert intune.assignments.get(app["id"]) in (None, [])
+    assert store.all() == []
+    assert app["id"] in caplog.text
+
+
 def test_failure_during_extension_keeps_rule(tmp_path):
     intune, graph = make()
     store = UpdateStore(tmp_path)
