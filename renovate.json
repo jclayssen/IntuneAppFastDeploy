@@ -45,6 +45,21 @@
         "github-actions"
       ],
       "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Base images of the Dockerfile stay pinned to a digest, so a rebuilt base image goes through the pull request checks before it is published. docker-compose.yml keeps its tags: each installation keeps its own copy of that file, and a digest there would hold it on the images of the day it was copied.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "The same uv in CI (setup-uv) and in the Dockerfile, moved forward in one pull request",
+      "matchPackageNames": [
+        "astral-sh/uv",
+        "ghcr.io/astral-sh/uv"
+      ],
+      "groupName": "uv"
     }
   ]
 }

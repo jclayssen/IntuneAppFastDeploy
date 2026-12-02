@@ -8,4 +8,6 @@ __pycache__/
 dist/
 data/
 certs/
+# Local state bind-mounted by docker-compose.yml (rules, groups, protected list)
+config/
 tests/.samples/

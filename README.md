@@ -967,7 +967,7 @@ Add your critical software to `protected.txt` (antivirus or EDR, VPN client, man
 
 ### Keeping watch
 
-- Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): the image is rebuilt every week with the fixes of its base system.
+- Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): each new image carries the security fixes of its base system merged until then.
 - Look at `docker compose logs app` now and then, and at the **Intune and Entra audit logs**: new applications, assignments, changes to groups. Every action of the tool appears there under the name of the person who made it.
 - Restarting the container signs everyone out and drops every token. It is meant to: do it if you suspect a problem.
 
@@ -984,8 +984,9 @@ You can schedule it (Windows Task Scheduler, cron) if you want it to happen with
 How new images are produced, for whoever maintains the repository (or a fork):
 
 - Dependencies are declared as minimum versions in `pyproject.toml`. The exact versions that passed the tests are recorded in `uv.lock`, a generated file nobody edits by hand.
-- **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
-- Each merge into `main` publishes a new image. The image is also rebuilt every Monday so the base system receives its security patches even when nothing else changed.
+- **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version, when a base image of the `Dockerfile` (pinned to a digest) is rebuilt with security patches, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
+- Each merge into `main` publishes a new image. The base images are pinned to a digest, so the security patches of the base system reach the image through those Renovate pull requests, after the tests. The image is also rebuilt from scratch every Monday, on the same pinned base images.
+- Each published image carries, in the registry, its build provenance (the commit, each build step, the digest of each base image) and the list of the packages it contains (SBOM). To read them: `docker buildx imagetools inspect ghcr.io/jclayssen/intuneappfastdeploy:latest --format '{{ json .Provenance }}'` (or `.SBOM`). They are not signed.
 - **CodeQL** scans the tool's own code on each change.
 - The **Security scans** workflow adds free scanners, on each change and every Monday: zizmor (mistakes in the workflow files), Semgrep (risky code patterns), gitleaks (a secret committed at any time in the history), OSV-Scanner (a dependency in `uv.lock` with a known flaw) and Grype (a package of the image with a known flaw that a newer version fixes). Their results go to **Security → Code scanning**, which only the maintainers see; none of them blocks a pull request.
 - The HTTPS front door uses the official `caddy:2-alpine` image, which follows Caddy 2.x: each new release reaches the servers with `docker compose pull`, without a pull request. The **HTTPS front door** workflow starts `docker-compose.yml` with the `https` profile on each pull request and every Monday, and goes through Caddy to the tool (certificate from Caddy's authority, HSTS header, redirect from HTTP): a Caddy release that breaks it shows there.

@@ -22,7 +22,9 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.9"]
 
 [build-system]
-requires = ["hatchling"]
+# A range, as for the dependencies: a new major version of the build backend comes
+# through a Renovate pull request, not unseen in a build.
+requires = ["hatchling>=1.33,<2"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
