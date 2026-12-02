@@ -449,11 +449,8 @@ async function followPush(host, jobId, chosen) {
   }
 }
 
-// The version the server pushes, as updaterulesweb._target picks it: the highest in the
-// machine scope; in the user scope the most common among the pushed devices, the higher on
-// a tie (versions compared as winget.compare_versions does).
-function pushTarget(pkg, versions) {
-  if (pkg.scope !== "user" || !versions.length) return pkg.available;
+// Versions compared as winget.compare_versions does: -1, 0 or 1.
+function compareVersions(a, b) {
   const parse = (text) => {
     let rest = String(text).trim();
     const digit = rest.search(/[0-9]/);
@@ -467,19 +464,29 @@ function pushTarget(pkg, versions) {
     while (parts.length && parts.at(-1)[0] === 0n && !parts.at(-1)[1]) parts.pop();
     return parts;
   };
-  const compare = (a, b) => {
-    const [pa, pb] = [parse(a), parse(b)];
-    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-      const [x, y] = [pa[i] || [0n, ""], pb[i] || [0n, ""]];
-      if (x[0] !== y[0]) return x[0] < y[0] ? -1 : 1;
-      if (x[1] !== y[1]) return !x[1] ? 1 : !y[1] ? -1 : x[1] < y[1] ? -1 : 1;
-    }
-    return 0;
-  };
+  const [pa, pb] = [parse(a), parse(b)];
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const [x, y] = [pa[i] || [0n, ""], pb[i] || [0n, ""]];
+    if (x[0] !== y[0]) return x[0] < y[0] ? -1 : 1;
+    if (x[1] !== y[1]) return !x[1] ? 1 : !y[1] ? -1 : x[1] < y[1] ? -1 : 1;
+  }
+  return 0;
+}
+
+// The version the server pushes, as updaterulesweb._target picks it, and whether two
+// devices back it. Machine scope: the highest reported. User scope: the most common among
+// the pushed devices (the lower on a tie), never above what a second device of the whole
+// list reports; with no second device, the target does not raise an existing rule.
+function pushTarget(pkg, pushed, all) {
+  if (pkg.scope !== "user" || !pushed.length) return { version: pkg.available, corroborated: true };
   const counts = new Map();
-  versions.forEach((version) => counts.set(version, (counts.get(version) || 0) + 1));
+  pushed.forEach((version) => counts.set(version, (counts.get(version) || 0) + 1));
   const most = Math.max(...counts.values());
-  return [...counts].filter(([, count]) => count === most).map(([version]) => version).reduce((best, version) => (compare(version, best) > 0 ? version : best));
+  let version = [...counts].filter(([, count]) => count === most).map(([found]) => found).reduce((low, found) => (compareVersions(found, low) < 0 ? found : low));
+  const confirmed = [...all].sort((a, b) => compareVersions(b, a))[1];
+  if (confirmed === undefined) return { version, corroborated: false };
+  if (compareVersions(version, confirmed) > 0) version = confirmed;
+  return { version, corroborated: true };
 }
 
 function confirmContent(chosen, selection, targets) {
@@ -487,8 +494,8 @@ function confirmContent(chosen, selection, targets) {
     h(
       "li",
       {},
-      t("updates.confirm_line", { name: pkg.name, scope: scopeLabel(pkg.scope), version: targets.get(pkg.key) || "—", count: deviceCount(pkg, selection.get(pkg.key)) }),
-      pkg.rule ? ` — ${t("updates.confirm_extend")}` : "",
+      t("updates.confirm_line", { name: pkg.name, scope: scopeLabel(pkg.scope), version: targets.get(pkg.key)?.version || "—", count: deviceCount(pkg, selection.get(pkg.key)) }),
+      pkg.rule ? ` — ${t(targets.get(pkg.key)?.corroborated === false ? "updates.confirm_extend_kept" : "updates.confirm_extend")}` : "",
     ),
   );
   return h("div", {}, h("p", {}, t("updates.confirm_intro")), h("ul", {}, items), h("p", {}, t("updates.confirm_hint")));
@@ -521,10 +528,11 @@ function pushBar(ctx, getPackages, onPushed) {
   };
   // The version each package goes to; the user scope needs what its picked devices reported.
   const targetOf = async (pkg) => {
-    if (pkg.scope !== "user") return pkg.available;
+    if (pkg.scope !== "user") return { version: pkg.available, corroborated: true };
     const picked = new Set((await deviceIds(pkg)).map((id) => String(id).toLowerCase()));
     const devices = await devicesOf(pkg, ctx.memory);
-    return pushTarget(pkg, devices.filter((device) => picked.has(String(device.device_id).toLowerCase())).map((device) => String(device.available || "")));
+    const available = (device) => String(device.available || "");
+    return pushTarget(pkg, devices.filter((device) => picked.has(String(device.device_id).toLowerCase())).map(available), devices.map(available));
   };
   const ask = async () => {
     const chosen = getPackages().filter((pkg) => ctx.selection.get(pkg.key));

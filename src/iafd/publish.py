@@ -21,6 +21,11 @@ from .store import (
 )
 
 log = logging.getLogger("iafd.removals")
+
+# Versions of one removal whose devices are read from Graph, one request each. A device
+# user can make the inventory list many versions of a name; past this the devices are
+# not known, so nothing is judged on them (the daily check keeps the rule).
+MAX_VERSION_READS = 100
 app_log = logging.getLogger("iafd.apps")
 
 Step = Callable[[str], None]
@@ -617,21 +622,27 @@ def removal_devices(
 
     ``groups`` is the software list of the inventory; ``owners`` maps its version
     identifiers to their devices when the list was built from the devices themselves.
+    More than MAX_VERSION_READS versions to read from Graph is refused before the first
+    read (RemovalError).
     """
     wanted = {name.casefold() for name in config["names"]}
     owners = owners or {}
+    entries = [
+        entry
+        for group in groups
+        if group["name"].casefold() in wanted
+        for entry in group["versions"]
+        if removal.version_wanted(config["versions"], entry["version"])
+    ]
+    if sum(1 for entry in entries if entry["id"] not in owners) > MAX_VERSION_READS:
+        raise removal.RemovalError("error.removal_too_many_versions")
     found: dict[str, dict] = {}
-    for group in groups:
-        if group["name"].casefold() not in wanted:
-            continue
-        for entry in group["versions"]:
-            if not removal.version_wanted(config["versions"], entry["version"]):
-                continue
-            devices = owners.get(entry["id"])
-            if devices is None:
-                devices = graph.detected_app_devices(entry["id"])
-            for device in devices:
-                found.setdefault(device["id"], {**device, "_version": entry["version"]})
+    for entry in entries:
+        devices = owners.get(entry["id"])
+        if devices is None:
+            devices = graph.detected_app_devices(entry["id"])
+        for device in devices:
+            found.setdefault(device["id"], {**device, "_version": entry["version"]})
     return found
 
 

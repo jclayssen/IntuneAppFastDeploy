@@ -209,9 +209,28 @@ def test_user_scope_target_is_the_most_common_version_of_the_pushed_devices():
     items = _aggregate("user", reports)
     [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1", "dev-2", "dev-3"])])
     assert plan["target"] == "2.0"
-    # A tie goes to the higher version; devices not pushed do not count.
+    # A tie goes to the lower version; devices not pushed do not count.
     [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1", "dev-4"])])
-    assert plan["target"] == "3.0"
+    assert plan["target"] == "2.0"
+
+
+def test_user_scope_target_stays_within_what_two_devices_report():
+    """One device pushed alone with an inflated version gets what a second device confirms."""
+    from iafd import updaterulesweb
+
+    items = _aggregate("user", [("dev-1", "2.0"), ("dev-2", "99999"), ("dev-3", "2.1")])
+    [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-2"])])
+    assert plan["target"] == "2.1"
+    assert plan["corroborated"] is True
+
+
+def test_user_scope_target_of_a_lone_report_is_not_corroborated():
+    from iafd import updaterulesweb
+
+    items = _aggregate("user", [("dev-1", "99999")])
+    [plan] = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1"])])
+    assert plan["target"] == "99999"
+    assert plan["corroborated"] is False
 
 
 def test_machine_scope_target_stays_the_highest_reported():
@@ -220,6 +239,8 @@ def test_machine_scope_target_stays_the_highest_reported():
     items = _aggregate("machine", [("dev-1", "2.0"), ("dev-2", "2.0"), ("dev-3", "99.0")])
     [plan] = updaterulesweb._planned(items, [("Git.Git", "machine", ["dev-1", "dev-2"])])
     assert plan["target"] == "99.0"
+    # The machine-scope collector runs as SYSTEM: its report is not the user's to forge.
+    assert plan["corroborated"] is True
 
 
 def test_the_push_sends_the_planned_target(monkeypatch):
@@ -248,4 +269,4 @@ def test_the_push_sends_the_planned_target(monkeypatch):
     items = _aggregate("user", [("dev-1", "2.0")])
     planned = updaterulesweb._planned(items, [("Git.Git", "user", ["dev-1"])])
     updaterulesweb._push(FakeGraph(), None, planned, "admin", FakeJob())
-    assert [item.target for item in sent] == ["2.0"]
+    assert [(item.target, item.corroborated) for item in sent] == [("2.0", False)]
