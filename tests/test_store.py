@@ -1,9 +1,11 @@
 """The local JSON stores of the config folder: what they accept, read and write."""
 
+import errno
 import json
 import logging
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -226,3 +228,105 @@ def test_a_store_file_keeps_the_permissions_it_had(tmp_path):
     store.set("app", "Again", None, None)
 
     assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+def test_a_folder_that_keeps_no_permissions_does_not_stop_a_save(tmp_path, monkeypatch):
+    """A bind mount from CIFS, 9p or vboxsf refuses chmod: copying the permissions is only
+    a bonus, a save never fails because of it."""
+    store = RolloutStore(tmp_path)
+    store.set("app", "Before", None, None)
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+
+    store.set("app", "After", None, None)
+
+    assert RolloutStore(tmp_path).get("app")["name"] == "After"
+    assert [item.name for item in tmp_path.iterdir()] == ["rollout.json"]
+
+
+# --------------------------------------------------------------------------- a copy first
+
+
+def backup_writes(monkeypatch) -> list[str]:
+    written: list[str] = []
+    real = store_module._write_json
+
+    def counting(path, data):
+        if path.name.endswith(".bak"):
+            written.append(path.name)
+        real(path, data)
+
+    monkeypatch.setattr(store_module, "_write_json", counting)
+    return written
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "change"),
+    [
+        (
+            "rollout.json",
+            {"apps": {"bad": "x", "good": {"name": "7-Zip"}}},
+            lambda config: RolloutStore(config).set("other", "Other", None, None),
+        ),
+        (
+            "removals.json",
+            {"rules": {"good": {"id": "good"}}, "ended": ["x", {"id": "old"}]},
+            lambda config: RemovalStore(config).save({"id": "new"}),
+        ),
+        (
+            "preferences.json",
+            {"users": {"u": "dark"}},
+            lambda config: PreferencesStore(config).set_theme("v", "dark"),
+        ),
+        (
+            "windowsbuild.json",
+            {"settings": {"lag_days": 3}, "history": ["x", {"n": 1}]},
+            lambda config: WindowsBuildStore(config).add_history({"n": 2}),
+        ),
+        (
+            "windowsbuild.json",
+            {"settings": {"lag_days": "three"}, "history": []},
+            lambda config: WindowsBuildStore(config).add_history({"n": 2}),
+        ),
+    ],
+)
+def test_a_file_is_copied_once_before_a_write_leaves_part_of_it_out(
+    tmp_path, monkeypatch, caplog, name, content, change
+):
+    write(tmp_path / name, content)
+    written = backup_writes(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger="iafd.store"):
+        change(tmp_path)
+        change(tmp_path)
+
+    assert json.loads((tmp_path / f"{name}.bak").read_text(encoding="utf-8")) == content
+    assert written == [f"{name}.bak"]
+    assert f"{name}.bak" in caplog.text
+
+
+def test_a_file_in_the_shape_written_is_not_copied(tmp_path):
+    write(tmp_path / "windowsbuild.json", {"settings": {"lag_days": 3}, "history": [{"n": 1}]})
+    write(tmp_path / "removals.json", {"rules": {"r": {"id": "r"}}, "ended": [{"id": "e"}]})
+
+    WindowsBuildStore(tmp_path).add_history({"n": 2})
+    RemovalStore(tmp_path).save({"id": "new"})
+
+    assert sorted(item.name for item in tmp_path.iterdir()) == [
+        "removals.json",
+        "windowsbuild.json",
+    ]
+
+
+def test_a_copy_that_cannot_be_written_stops_the_write_that_would_lose_entries(tmp_path):
+    write(tmp_path / "rollout.json", {"apps": {"bad": "x"}})
+    (tmp_path / "rollout.json.bak").mkdir()  # nothing can be written at that name
+
+    with pytest.raises(StoreError, match="error.config_not_writable"):
+        RolloutStore(tmp_path).set("other", "Other", None, None)
+    assert json.loads((tmp_path / "rollout.json").read_text(encoding="utf-8")) == {
+        "apps": {"bad": "x"}
+    }

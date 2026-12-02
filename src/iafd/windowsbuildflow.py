@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from . import healthscripts, windowsbuild
@@ -574,13 +575,17 @@ def change_settings(store: WindowsBuildStore, user: str, now: datetime, changes:
     return settings
 
 
-def check_versions(store: WindowsBuildStore, catalog: list[dict], versions: object) -> None:
-    """Refuse an allowed version that is neither in the catalog, nor one the tool knows,
-    nor one already allowed (a version the catalog dropped can be saved again). A value
-    that is not a version is left to the store, which refuses it."""
+def check_versions(
+    store: WindowsBuildStore, versions: object, catalog: Callable[[], list[dict]]
+) -> None:
+    """Refuse an allowed version that is neither one already allowed, nor one the tool
+    knows, nor in the catalog (a version the catalog dropped can be saved again). The form
+    always sends the versions: ``catalog`` is read only for a version new to the tool, so
+    saving the other settings never needs Graph. A value that is not a version is left to
+    the store, which refuses it."""
     if not isinstance(versions, list):
         return
-    known = set(windowsbuild.releases(catalog)) | set(KNOWN_BUILDS)
-    known |= set(store.settings()["versions"] or [])
-    if any(isinstance(version, str) and version not in known for version in versions):
+    known = set(KNOWN_BUILDS) | set(store.settings()["versions"] or [])
+    new = {version for version in versions if isinstance(version, str) and version not in known}
+    if new and not new <= set(windowsbuild.releases(catalog())):
         raise FormError(UNKNOWN_VERSION)

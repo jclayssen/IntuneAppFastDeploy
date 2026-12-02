@@ -192,13 +192,18 @@ def publish_supersede(
 
     removed: list[dict] = []
     failed: list[dict] = []
+    not_reviewed: list[dict] = []
     if form.get("cleanup_old", True) and keep_versions <= 2:
         # Only what the review listed and is still an older version (read when this
-        # publication started): one superseded since the review stays as it is.
+        # publication started): one superseded since the review stays, superseded by the
+        # current version, and is named in the outcome (the chain of versions grows).
         older = appmodel.older_versions(current_relationships)
-        kept = [item for item in older if item.get("targetId") not in reviewed]
-        if kept:
-            app_log.info("publication: %d older version(s) not shown at the review kept", len(kept))
+        unlisted = [item for item in older if item.get("targetId") not in reviewed]
+        not_reviewed = [_old(item) for item in unlisted]
+        if unlisted:
+            app_log.info(
+                "publication: older version(s) not shown at the review kept: %s", _names(unlisted)
+            )
         older = [item for item in older if item.get("targetId") in reviewed]
         if older:
             step("step.cleanup")
@@ -208,6 +213,7 @@ def publish_supersede(
         "name": body["displayName"],
         "removed": removed,
         "cleanup_failed": failed,
+        "kept_not_reviewed": not_reviewed,
     }
 
 

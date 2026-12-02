@@ -51,31 +51,63 @@ class StoreError(ValueError):
 # --------------------------------------------------------------------------- files
 
 
-def _read_json(path: Path, key: str) -> dict:
-    """A store file whose ``key`` maps identifiers to objects; ``{key: {}}`` without a file.
+def _load_json(path: Path) -> object:
+    """The content of a store file, or None without a file."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        raise StoreError("error.config_unreadable") from exc
+
+
+def _read_json(path: Path, key: str, list_key: str | None = None) -> dict:
+    """A store file whose ``key`` maps identifiers to objects, and whose ``list_key`` (if
+    any) lists objects; ``{key: {}}`` without a file.
 
     A file not in the shape the tool writes is unreadable, and left as it is. An entry that
     is not an object (a file edited by hand) is ignored with a warning, so that it cannot
-    break every page that lists the others; it is left out of the file at its next write.
+    break every page that lists the others; the file is copied first (``_back_up``), since
+    its next write leaves that entry out.
     """
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    data = _load_json(path)
+    if data is None:
         return {key: {}}
-    except (OSError, json.JSONDecodeError) as exc:
-        raise StoreError("error.config_unreadable") from exc
-    if not isinstance(data, dict) or not isinstance(data.setdefault(key, {}), dict):
+    if not isinstance(data, dict):
+        raise StoreError("error.config_unreadable")
+    original = dict(data)  # what a copy keeps, as it was
+    if not isinstance(data.setdefault(key, {}), dict):
+        raise StoreError("error.config_unreadable")
+    entries = data.get(list_key, []) if list_key else []
+    if not isinstance(entries, list):
         raise StoreError("error.config_unreadable")
     kept = {name: entry for name, entry in data[key].items() if isinstance(entry, dict)}
-    if len(kept) != len(data[key]):
-        log.warning(
-            "%s: %d entries of %r are not objects and are ignored",
-            path.name,
-            len(data[key]) - len(kept),
-            key,
-        )
+    listed = [entry for entry in entries if isinstance(entry, dict)]
+    dropped = len(data[key]) - len(kept) + len(entries) - len(listed)
+    if dropped:
+        log.warning("%s: %d entries are not objects and are ignored", path.name, dropped)
+        _back_up(path, original)
     data[key] = kept
+    if list_key and list_key in data:
+        data[list_key] = listed
     return data
+
+
+def _back_up(path: Path, original: dict) -> None:
+    """Copy a store file to ``<name>.bak`` beside it before a write leaves part of it out.
+
+    Written once for a given content (reads until the next write find it there already);
+    a later file that loses something else replaces it.
+    A copy that cannot be written stops the read, so that no write loses anything unseen.
+    """
+    backup = path.with_name(path.name + ".bak")
+    try:
+        if json.loads(backup.read_text(encoding="utf-8")) == original:
+            return
+    except (OSError, ValueError):
+        pass  # no copy yet, or not this one
+    _write_json(backup, original)
+    log.warning("%s: the file as it was is kept in %s", path.name, backup.name)
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -84,7 +116,8 @@ def _write_json(path: Path, data: dict) -> None:
     The content goes to a temporary file of its own in the same folder (two writes never
     share one, and nothing left at a fixed name gets in the way), is flushed to the disk,
     then renamed over the store: a crash leaves the old file or the new one, never part of
-    one. An existing file keeps its permissions; a new one is readable by its owner only.
+    one. A replaced file keeps its permissions where the folder keeps any (``_copy_mode``);
+    a new one is readable by its owner only.
     """
     try:
         try:
@@ -98,8 +131,7 @@ def _write_json(path: Path, data: dict) -> None:
                 file.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
                 file.flush()
                 os.fsync(file.fileno())
-            with contextlib.suppress(FileNotFoundError):
-                tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+            _copy_mode(path, tmp)
             os.replace(tmp, path)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -107,6 +139,18 @@ def _write_json(path: Path, data: dict) -> None:
             raise
     except OSError as exc:
         raise StoreError("error.config_not_writable") from exc
+
+
+def _copy_mode(path: Path, tmp: Path) -> None:
+    """Give the new file the permissions of the one it replaces, when the folder keeps
+    any: a bind mount from CIFS, 9p or vboxsf refuses chmod, and a save must not fail
+    for that."""
+    try:
+        tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+    except FileNotFoundError:
+        pass  # a new file: it keeps the owner-only mode of mkstemp
+    except OSError as exc:
+        log.debug("%s: permissions not copied (%s)", path.name, exc)
 
 
 # --------------------------------------------------------------------------- groups
@@ -206,15 +250,7 @@ class RuleStore:
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
-        data = _read_json(self.path, "rules")
-        ended = data.get("ended", [])
-        if not isinstance(ended, list):
-            raise StoreError("error.config_unreadable")
-        if "ended" in data:
-            data["ended"] = [entry for entry in ended if isinstance(entry, dict)]
-            if len(data["ended"]) != len(ended):
-                log.warning("%s: ended entries that are not objects are ignored", self.path.name)
-        return data
+        return _read_json(self.path, "rules", "ended")
 
     def _write(self, data: dict) -> None:
         _write_json(self.path, data)
@@ -494,6 +530,21 @@ def _stored_setting(key: str, value: object) -> object:
         return _BUILD_DEFAULTS[key]
 
 
+_MISSING = object()
+
+
+def _build_file_loses(original: dict, data: dict) -> bool:
+    """Whether the next write of ``windowsbuild.json`` leaves out what the file holds: a
+    setting that is not valid (it falls back to its default) or not known, a history entry."""
+    stored = original.get("settings", {})
+    if not isinstance(stored, dict) or any(
+        data["settings"].get(key, _MISSING) != value for key, value in stored.items()
+    ):
+        return True
+    history = original.get("history", [])
+    return not isinstance(history, list) or len(history) != len(data["history"])
+
+
 class WindowsBuildStore:
     """Settings and history of the Windows build policy, in ``config/windowsbuild.json``.
 
@@ -507,14 +558,11 @@ class WindowsBuildStore:
         self._lock = threading.Lock()
 
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = {}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StoreError("error.config_unreadable") from exc
+        data = _load_json(self.path)
+        data = {} if data is None else data
         if not isinstance(data, dict):
             raise StoreError("error.config_unreadable")
+        original = dict(data)
         stored = data.get("settings")
         stored = stored if isinstance(stored, dict) else {}
         data["settings"] = {
@@ -527,6 +575,11 @@ class WindowsBuildStore:
             if isinstance(history, list)
             else []
         )
+        if _build_file_loses(original, data):
+            log.warning(
+                "%s: settings or history entries that are not valid are ignored", self.path.name
+            )
+            _back_up(self.path, original)
         return data
 
     def _write(self, data: dict) -> None:

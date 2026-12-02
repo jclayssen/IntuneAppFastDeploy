@@ -88,6 +88,7 @@ def test_only_the_older_versions_shown_at_the_review_are_deleted(client):
 
     assert done["state"] == "done", done
     assert [item["id"] for item in done["result"]["outcome"]["removed"]] == [shown["id"]]
+    assert [item["id"] for item in done["result"]["outcome"]["kept_not_reviewed"]] == [later["id"]]
     assert shown["id"] not in intune.apps and later["id"] in intune.apps
     # Not deleted, it stays superseded by the version it was.
     assert [link["targetId"] for link in intune.relationships["app-3"]] == [later["id"]]

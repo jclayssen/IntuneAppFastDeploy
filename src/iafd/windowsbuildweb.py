@@ -3,8 +3,8 @@
 Every route needs the ``windows_build`` section (``DeviceManagementConfiguration.ReadWrite.All``
 and the device inventory). The work itself is in ``windowsbuildflow``, shared with the daily
 check; the update catalog and the inventory are kept a few minutes per session. Changing the
-settings writes nothing to Intune (it reads at most the catalog, to check the versions), so it
-first proves an Intune role (``intunerole``).
+settings writes nothing to Intune (it reads the catalog only to check a version new to the
+tool), so it first proves an Intune role (``intunerole``).
 """
 
 from __future__ import annotations
@@ -118,6 +118,16 @@ def register(
 
         return with_graph(make_graph, session, run)
 
+    def catalog_of(session: Session) -> list[dict]:
+        """The update catalog kept for the session, read from Graph when it is not."""
+        return with_graph(
+            make_graph,
+            session,
+            lambda graph: sessioncache.cached(
+                session, CATALOG_KEY, False, graph.windows_update_catalog
+            ),
+        )["items"]
+
     def cached_sources(session: Session, graph: Graph) -> dict:
         catalog, devices = _sources(session, graph, False)
         return {"catalog": catalog["items"], "devices": devices["items"]}
@@ -154,16 +164,9 @@ def register(
         # Only stored here, then applied by the daily check with the token of whichever
         # administrator signs in next: Intune must first know the caller.
         require_intune_role(session, make_graph, "windows_build")
-        if isinstance(body, dict) and isinstance(body.get("versions"), list):
+        if isinstance(body, dict):
             # A version the catalog does not list would only make an empty row.
-            catalog = with_graph(
-                make_graph,
-                session,
-                lambda graph: sessioncache.cached(
-                    session, CATALOG_KEY, False, graph.windows_update_catalog
-                ),
-            )
-            flow.check_versions(store, catalog["items"], body["versions"])
+            flow.check_versions(store, body.get("versions"), lambda: catalog_of(session))
         now = datetime.now(UTC)
         return {"settings": flow.change_settings(store, session.login, now, body)}
 

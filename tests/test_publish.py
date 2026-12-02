@@ -1011,6 +1011,10 @@ def test_an_old_version_not_shown_at_the_review_is_kept_superseded(intune, graph
     assert [item["id"] for item in outcome["removed"]] == [oldest["id"]]
     assert later["id"] in intune.apps
     assert intune.relationships[current["id"]] == [later_link]
+    # Said, so the end screen can name it: the chain of versions grows by one.
+    assert outcome["kept_not_reviewed"] == [
+        {"id": later["id"], "name": "App 0.8", "version": "0.8"}
+    ]
 
 
 def test_an_old_version_intune_refuses_to_delete_keeps_its_supersedence(
