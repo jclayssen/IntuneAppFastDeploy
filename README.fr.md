@@ -623,7 +623,7 @@ L'onglet **Mises à jour** liste, par application, les mises à jour que **winge
 Intune seul ne montre pas ce que winget voit sur un poste : ce sont donc les postes qui le rapportent. Deux scripts de détection (les *Remédiations* d'Intune, sans script de remédiation) s'exécutent une fois par jour :
 
 - un **pour l'appareil**, exécuté en SYSTEM : les paquets installés pour tous les utilisateurs (portée appareil) ;
-- un **pour l'utilisateur connecté**, exécuté sous son compte : les paquets installés dans le profil de l'utilisateur (portée utilisateur).
+- un **pour l'utilisateur connecté**, exécuté sous son compte : les paquets installés dans le profil de l'utilisateur (portée utilisateur). S'il se trouve exécuté en SYSTEM, il ne lance rien et le signale : winget listerait les paquets de SYSTEM, pas ceux de l'utilisateur.
 
 Chacun lance `winget upgrade --source winget --scope <portée>` et écrit le résultat en **une seule ligne de JSON** ; l'outil la lit dans Intune (`deviceRunStates`), la regroupe par application (Id winget et portée) et l'affiche. Les scripts ne font que rapporter : ils ne trouvent aucun problème, n'installent rien et n'écrivent rien dans un journal du poste (ils impriment leur ligne, rien d'autre). Les deux apparaissent dans l'onglet **Scripts** comme n'importe quel script de détection, où l'on peut lire leurs sorties brutes.
 
@@ -631,7 +631,7 @@ Si la collecte n'est pas en place, la page le dit et propose **Mettre la collect
 
 ### Lire la page
 
-Le panneau **Collecte** montre, pour chaque portée, le ou les scripts de détection trouvés, s'ils sont affectés et la date du dernier rapport, puis le nombre d'appareils ayant répondu, ceux qui ont des mises à jour, ceux qui attendent une première exécution, ceux sans rapport récent (de plus de 3 jours), ceux qu'Intune liste sans aucune sortie (*Sans sortie*, par exemple un poste où le script ne s'applique pas) et les erreurs données par winget (absent, trop ancien, en échec, trop lent, réponse incomprise), chacune suivie du code que la plupart des appareils ont donné quand il y en a un (un code de sortie de winget ou une erreur Windows, en `0x…`). Il signale aussi :
+Le panneau **Collecte** montre, pour chaque portée, le ou les scripts de détection trouvés, s'ils sont affectés et la date du dernier rapport, puis le nombre d'appareils ayant répondu, ceux qui ont des mises à jour, ceux qui attendent une première exécution, ceux sans rapport récent (de plus de 3 jours), ceux qu'Intune liste sans aucune sortie (*Sans sortie*, par exemple un poste où le script ne s'applique pas) et les erreurs données par winget (absent, trop ancien, en échec, trop lent, réponse incomprise, portée utilisateur lancée en SYSTEM), chacune suivie du code que la plupart des appareils ont donné quand il y en a un (un code de sortie de winget ou une erreur Windows, en `0x…`). Il signale aussi :
 
 - **Non affecté** : le script existe mais ne s'exécute nulle part ; **Affectation inconnue** quand Intune n'a pas laissé l'outil lire ses affectations ;
 - **Mal configuré** : le compte sous lequel le script s'exécute ne correspond pas à ses réglages (un script *appareil* exécuté en utilisateur, ou l'inverse). L'outil l'ignore, car il ne peut pas se fier à la portée qu'il rapporte. Supprimez-le dans l'onglet **Scripts**, puis utilisez **Mettre la collecte en place** ici ;

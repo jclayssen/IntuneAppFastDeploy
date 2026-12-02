@@ -38,6 +38,7 @@ const ERROR_KEYS = {
   winget_failed: "updates.error_winget_failed",
   timeout: "updates.error_timeout",
   parse_failed: "updates.error_parse_failed",
+  run_as_system: "updates.error_run_as_system",
   script_error: "updates.error_script_error",
 };
 const OTHER_ERROR = "updates.error_other";

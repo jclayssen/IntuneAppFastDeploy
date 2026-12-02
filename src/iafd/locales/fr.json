@@ -717,6 +717,7 @@
   "updates.error_winget_failed": "winget a échoué : {count} appareil(s)",
   "updates.error_timeout": "winget a mis trop de temps : {count} appareil(s)",
   "updates.error_parse_failed": "Réponse de winget incomprise : {count} appareil(s)",
+  "updates.error_run_as_system": "Portée utilisateur lancée en SYSTEM, rien n'est lancé : {count} appareil(s)",
   "updates.error_script_error": "Le script a échoué : {count} appareil(s)",
   "updates.error_other": "Autre erreur : {count} appareil(s)",
   "updates.error_code": "code le plus fréquent : {code}",

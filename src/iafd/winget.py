@@ -98,7 +98,15 @@ def max_version(versions: Iterable[str]) -> str:
 # --- The collector's report -------------------------------------------------
 
 REPORT_VERSION = 1
-ERRORS = ("no_winget", "winget_too_old", "winget_failed", "timeout", "parse_failed")
+ERRORS = (
+    "no_winget",
+    "winget_too_old",
+    "winget_failed",
+    "timeout",
+    "parse_failed",
+    # A user-scope collector that found itself running as SYSTEM, and ran nothing.
+    "run_as_system",
+)
 
 _BAD_ID = "error.updates_bad_id"
 # Copied from the PackageIdentifier of winget's manifest schema (checked, identical).

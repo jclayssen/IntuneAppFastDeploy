@@ -717,6 +717,7 @@
   "updates.error_winget_failed": "winget failed: {count} device(s)",
   "updates.error_timeout": "winget took too long: {count} device(s)",
   "updates.error_parse_failed": "winget answer not understood: {count} device(s)",
+  "updates.error_run_as_system": "User scope run as SYSTEM, nothing run: {count} device(s)",
   "updates.error_script_error": "The script failed: {count} device(s)",
   "updates.error_other": "Other error: {count} device(s)",
   "updates.error_code": "most common code: {code}",

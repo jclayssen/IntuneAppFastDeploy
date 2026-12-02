@@ -621,7 +621,7 @@ The **Updates** tab lists, per application, the updates that **winget** says are
 The tool cannot see winget's view of a device from Intune alone, so the devices report it themselves. Two detection scripts (Intune *Remediations*, without a remediation script) run once a day:
 
 - one **for the device**, run as SYSTEM: the packages installed for all users (machine scope);
-- one **for the signed-in user**, run as that user: the packages installed in the user's profile (user scope).
+- one **for the signed-in user**, run as that user: the packages installed in the user's profile (user scope). If it finds itself running as SYSTEM, it runs nothing and reports so: winget would list SYSTEM's own packages, not the user's.
 
 Each one runs `winget upgrade --source winget --scope <scope>` and writes the result as **one line of JSON**; the tool reads it through Intune (`deviceRunStates`), groups it by application (winget Id and scope) and shows it. The scripts only report: they find no issue, install nothing and log nothing on the device (they print their line, nothing else). Both appear in the **Scripts** tab like any other detection script, where their raw outputs can be read.
 
@@ -629,7 +629,7 @@ If the collection is not set up, the page says so and offers **Set up the collec
 
 ### Reading the page
 
-The **Collection** panel shows, for each scope, the detection script(s) found, whether it is assigned and the date of the last report, then the number of devices that reported, those with updates, those still waiting for a first run, those without a recent report (more than 3 days), those Intune lists without any output (*Without an output*, for instance a device where the script is not applicable) and the errors winget gave (not installed, too old, failed, too slow, answer not understood), each followed by the code most devices gave for it when there is one (an exit code of winget or a Windows error, as `0x…`). It also says:
+The **Collection** panel shows, for each scope, the detection script(s) found, whether it is assigned and the date of the last report, then the number of devices that reported, those with updates, those still waiting for a first run, those without a recent report (more than 3 days), those Intune lists without any output (*Without an output*, for instance a device where the script is not applicable) and the errors winget gave (not installed, too old, failed, too slow, answer not understood, user scope run as SYSTEM), each followed by the code most devices gave for it when there is one (an exit code of winget or a Windows error, as `0x…`). It also says:
 
 - **Not assigned**: the script exists but runs nowhere; **Assignment unknown** when Intune did not let the tool read its assignments;
 - **Misconfigured**: the account the script runs as does not match its settings (a *machine* script run as the user, or the opposite). The tool ignores it, because it cannot trust what scope it reports. Delete it in the **Scripts** tab, then use **Set up the collection** here;
