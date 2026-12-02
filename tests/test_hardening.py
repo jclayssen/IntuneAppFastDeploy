@@ -145,6 +145,22 @@ def test_looking_at_a_job_keeps_it(tmp_path):
     assert manager.get(job.id, "oid-2") is None  # somebody else never sees it
 
 
+def test_a_job_looked_at_without_end_still_goes_after_a_day(tmp_path):
+    """A tab left polling a review must not keep its installer on disk for good."""
+    manager = JobManager(tmp_path / "work")
+    job = manager.create("oid-1")
+    job.state = "ready"
+    job.created -= jobs_module.MAX_JOB_AGE + 1
+
+    assert manager.get(job.id, "oid-1") is None
+    assert not job.work_dir.exists()
+
+    busy = manager.create("oid-2")
+    busy.created -= jobs_module.MAX_JOB_AGE + 1  # still running: never removed
+    manager.purge()
+    assert manager.get(busy.id, "oid-2") is busy
+
+
 def test_the_work_folder_is_created_private(tmp_path, monkeypatch):
     made = {}
     original = type(tmp_path).mkdir

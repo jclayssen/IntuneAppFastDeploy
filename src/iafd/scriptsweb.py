@@ -104,9 +104,9 @@ def register(
         return sessioncache.cached(session, key, refresh, lambda: with_graph(session, load))
 
     def forget(session: Session, script_id: str | None = None) -> None:
-        session.data.pop("scripts", None)
+        sessioncache.forget(session, "scripts")
         if script_id:
-            session.data.pop(f"script:{script_id}", None)
+            sessioncache.forget(session, f"script:{script_id}")
 
     def results_key(session: Session, script_id: str) -> str:
         """Only the results of the last scripts opened stay in memory."""

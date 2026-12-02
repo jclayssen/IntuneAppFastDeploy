@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
 
-from . import inventory, updatepush, updaterule, updatesweb, winget
+from . import inventory, sessioncache, updatepush, updaterule, updatesweb, winget
 from .auth import Session
 from .graph import Graph, GraphError
 from .jobs import Job, JobManager
@@ -194,7 +194,7 @@ def register(
                 job.result = {"packages": _push(graph, rules, planned, session.login, job)}
             finally:
                 graph.close()
-                session.data.pop(updatesweb.CACHE_KEY, None)
+                sessioncache.forget(session, updatesweb.CACHE_KEY)
 
         jobs.run(job, work, final_state="done", busy_state="running")
         return job.public()
@@ -229,7 +229,7 @@ def register(
                 lambda graph: updatepush.finish_update(graph, rules, rule, session.login, "manual"),
             )
         finally:
-            session.data.pop(updatesweb.CACHE_KEY, None)
+            sessioncache.forget(session, updatesweb.CACHE_KEY)
         if ended is None:
             if rules.get(rule["id"]) is None:
                 raise HTTPException(404, {"code": "error.updates_rule_not_found", "detail": ""})

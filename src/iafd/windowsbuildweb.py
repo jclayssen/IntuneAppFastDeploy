@@ -43,8 +43,7 @@ def _sources(session: Session, graph: Graph, refresh: bool) -> tuple[dict, dict]
 
 
 def _forget(session: Session) -> None:
-    session.data.pop(CATALOG_KEY, None)
-    session.data.pop(DEVICES_KEY, None)
+    sessioncache.forget(session, CATALOG_KEY, DEVICES_KEY)
 
 
 def _assignments(session: Session, graph: Graph, policy_id: str) -> list[dict] | None:

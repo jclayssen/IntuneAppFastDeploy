@@ -684,8 +684,9 @@ def create_app(
     @app.get("/api/inventory/apps/{detected_id}/devices")
     def inventory_app_devices(request: Request, detected_id: str) -> dict:
         session = inventory_session(request)
-        # The list the person sees, as it is (not read again): its ids are the ones asked.
-        owners = (session.data.get("detected") or {}).get("owners") or {}
+        # The list the person sees, read again once its five minutes are over: built from
+        # the devices, its own ids are unknown to Intune's tenant-wide list.
+        owners = detected(session)["owners"] or {}
         if identifier(detected_id) in owners:
             rows = [inventory.summarize_device(device) for device in owners[detected_id]]
             return {"devices": rows}

@@ -9,12 +9,30 @@ from .auth import Session
 CACHE_TTL = 300
 # Where a person's locks are kept, one per key: in the session, so they go with it.
 _LOCKS = "_cache_locks"
+# When each key was last forgotten (``forget``), on the clock of ``time.perf_counter``.
+_FORGOTTEN = "_cache_forgotten"
 _locks_guard = threading.Lock()
 
 
 def _lock(session: Session, key: str) -> threading.Lock:
     with _locks_guard:
         return session.data.setdefault(_LOCKS, {}).setdefault(key, threading.Lock())
+
+
+def forget(session: Session, *keys: str) -> None:
+    """Drop the entries of ``keys`` after a change. A read already under way does not put
+    back what it found: it may have read Intune before the change."""
+    now = time.perf_counter()
+    with _locks_guard:
+        marks = session.data.setdefault(_FORGOTTEN, {})
+        for key in keys:
+            marks[key] = now
+            session.data.pop(key, None)
+
+
+def _forgotten_since(session: Session, key: str, moment: float) -> bool:
+    with _locks_guard:
+        return session.data.get(_FORGOTTEN, {}).get(key, 0.0) >= moment
 
 
 def cached(
@@ -51,8 +69,10 @@ def cached_entry(
         fresh = entry is not None and time.time() - entry["at"] <= ttl
         if fresh and (not refresh or entry.get("done", 0) > asked):
             return entry
-        started = time.time()
+        began, started = time.perf_counter(), time.time()
         entry = {**load(), "at": started, "done": time.perf_counter(), "ttl": ttl}
+        if _forgotten_since(session, key, began):
+            return entry  # for this request only: the next one reads again
         session.data[key] = entry
     _sweep(session)
     return entry

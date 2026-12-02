@@ -21,8 +21,10 @@ from .removal import RemovalError
 from .store import StoreError
 from .updaterule import UpdateError
 
-# Seconds a job is kept once it last did something or its owner last looked at it.
+# Seconds a job is kept once it last did something or its owner last looked at it, and
+# at most since it was created (a page left polling a review must not keep it for good).
 JOB_TTL = 6 * 3600
+MAX_JOB_AGE = 24 * 3600
 # Each job can hold several copies of an installer on disk (see COPIES_ON_DISK).
 MAX_JOBS_PER_USER = 3
 # Downloads and publications running at once, all people together (MAX_BUSY_JOBS).
@@ -110,6 +112,12 @@ def describe_graph_error(exc: GraphError) -> dict:
     """A Graph failure: its translation key, and the code and message Graph gave."""
     code = "error.graph_forbidden" if exc.status in (401, 403) else "error.graph"
     return {"code": code, "detail": f"{exc.code}: {exc.message}"}
+
+
+def _expired(job: Job, now: float) -> bool:
+    """Nothing done or looked at for JOB_TTL, or created MAX_JOB_AGE ago; never while busy."""
+    too_old = job.active < now - JOB_TTL or job.created < now - MAX_JOB_AGE
+    return too_old and job.state not in BUSY
 
 
 def _disk_used(path: Path) -> int:
@@ -216,12 +224,7 @@ class JobManager:
         expired = None
         with self._lock:
             job = self._jobs.get(job_id)
-            if (
-                job
-                and job.owner == owner
-                and job.active < time.time() - JOB_TTL
-                and job.state not in BUSY
-            ):
+            if job and job.owner == owner and _expired(job, time.time()):
                 expired = self._jobs.pop(job.id)
             elif not job or job.owner != owner:
                 return None
@@ -247,11 +250,9 @@ class JobManager:
         shutil.rmtree(job.work_dir, ignore_errors=True)
 
     def purge(self) -> None:
-        limit = time.time() - JOB_TTL
+        now = time.time()
         with self._lock:
-            old = [
-                job for job in self._jobs.values() if job.active < limit and job.state not in BUSY
-            ]
+            old = [job for job in self._jobs.values() if _expired(job, now)]
             for job in old:
                 self._jobs.pop(job.id, None)
         for job in old:

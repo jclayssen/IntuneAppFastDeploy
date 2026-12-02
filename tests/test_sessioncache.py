@@ -82,3 +82,29 @@ def test_an_entry_can_carry_more_than_its_items():
     )
     assert entry["items"] == [1] and entry["owners"] == {"a": []}
     assert sessioncache.cached_entry(person, "k", False, lambda: {"items": [2]}) is entry
+
+
+def test_a_read_under_way_when_its_entry_is_forgotten_does_not_put_it_back():
+    """After a change the entry is forgotten: what a read started before the change found
+    must not come back as the entry, for this request or the next ones."""
+    person = session()
+    started, release = threading.Event(), threading.Event()
+    reads = []
+
+    def load():
+        reads.append(1)
+        if len(reads) == 1:
+            started.set()
+            release.wait(5)
+            return ["before the change"]
+        return ["after the change"]
+
+    under_way = threading.Thread(target=lambda: sessioncache.cached(person, "k", False, load))
+    under_way.start()
+    started.wait(5)
+    sessioncache.forget(person, "k")  # the change is made and the entry forgotten
+    release.set()
+    under_way.join(5)
+
+    assert "k" not in person.data
+    assert sessioncache.cached(person, "k", False, load)["items"] == ["after the change"]
