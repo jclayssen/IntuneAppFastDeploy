@@ -877,6 +877,51 @@ def test_an_old_version_whose_identifier_is_not_one_is_left_alone(intune, graph,
     assert not any("bad id" in path for _, path in intune.calls)
 
 
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [
+        ("removal", "error.app_is_removal"),
+        ("update", "error.app_is_update"),
+        ("stored removal", "error.app_is_removal"),
+        ("stored update", "error.app_is_update"),
+    ],
+)
+def test_an_old_version_that_is_the_application_of_a_rule_is_left_to_its_rule(
+    intune, graph, store, package, tmp_path, kind, code
+):
+    """Linked by hand in the portal to the application of a rule: its rule ends it."""
+    from iafd import removal, updaterule
+    from iafd.store import RemovalStore, UpdateStore
+
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+    removals = RemovalStore(tmp_path / "config")
+    updates = UpdateStore(tmp_path / "config")
+    if kind == "removal":
+        intune.apps[oldest["id"]].update(displayName="Removal - App", publisher=removal.PUBLISHER)
+    elif kind == "update":
+        intune.apps[oldest["id"]].update(
+            displayName="Update - App.App (machine)", publisher=updaterule.PUBLISHER
+        )
+    else:
+        # Renamed in the portal: only the stored rule says whose it is.
+        rules = removals if kind == "stored removal" else updates
+        rules.save({"id": oldest["id"], "app_id": oldest["id"], "label": "App"})
+    seen, step, progress = steps()
+    # Without the stores, the name alone tells.
+    stores = {"removals": removals, "updates": updates} if kind.startswith("stored") else {}
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress, **stores
+    )
+
+    assert oldest["id"] in intune.apps
+    assert [item["id"] for item in outcome["cleanup_failed"]] == [oldest["id"]]
+    assert outcome["cleanup_failed"][0]["error"] == code
+    assert outcome["removed"] == []
+    # Still superseded by the version it was: its link is not lost.
+    assert intune.relationships[current["id"]] == [link]
+
+
 # ------------------------------------------- a removal rule and its record
 
 
@@ -975,3 +1020,47 @@ def test_a_new_version_whose_groups_cannot_follow_it_says_so_and_deletes_nothing
 
     assert outcome["unfinished"]["step"] == "step.groups"
     assert oldest["id"] in intune.apps and outcome["removed"] == []
+
+
+# ------------------------------------------- removing the older version first
+
+
+def publish_in_mode(mode, graph, store, package, analysis, form, current, config_dir):
+    seen, step, progress = steps()
+    if mode == "new":
+        return publish.publish_new(
+            graph, store, package, analysis, form, step, progress, config_dir=config_dir
+        )
+    if mode == "supersede":
+        return publish.publish_supersede(
+            graph, store, package, analysis, form, current, step, progress, config_dir=config_dir
+        )
+    return publish.publish_inplace(
+        graph, package, analysis, form, current, step, progress, config_dir=config_dir
+    )
+
+
+@pytest.mark.parametrize("mode", ["new", "supersede", "inplace"])
+def test_removing_protected_software_first_is_refused_whoever_publishes(
+    intune, graph, store, package, tmp_path, mode
+):
+    """The wrapper uninstalls before it installs: the protected list holds here too."""
+    from iafd import removal
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "protected.txt").write_text("Contoso ERP\n", "utf-8")
+    current = existing_app(intune) if mode != "new" else None
+    analysis = msi_analysis()
+    # Built-in entries hold even without the folder; the added ones come from it.
+    for name, folder in (("Microsoft Defender", None), ("Contoso ERP", config_dir)):
+        form = appmodel.propose_form(analysis, current)
+        form.update(
+            mode=mode,
+            rollout="none",
+            replace={"enabled": True, "names": [name], "mode": "reinstall"},
+        )
+        calls = len(intune.calls)
+        with pytest.raises(removal.RemovalError, match="error.removal_protected"):
+            publish_in_mode(mode, graph, store, package, analysis, form, current, folder)
+        assert len(intune.calls) == calls  # refused before anything is sent to Intune

@@ -10,7 +10,8 @@ account that created it:
 - how long it lasts, at the start of its description (unknown for applications
   published before the tool wrote it there);
 - its targets, from its Uninstall assignments;
-- the group of the devices picked one by one, recognised by its mail nickname and name.
+- the group of the devices picked one by one, recognised by its mail nickname, name,
+  description and kind of group (see is_device_group in removal.py), never one of two alike.
 
 A rule read back counts as changed at that moment: the tool cannot tell when its
 targets last changed, so a one-off rule waits a full day before it may end by itself.
@@ -32,8 +33,6 @@ from .store import RemovalStore
 
 log = logging.getLogger("iafd.removals")
 
-GROUP_NICKNAME = "iafd-removal-"  # start of the mail nickname of the tool's device groups
-GROUP_NAME = "IntuneAppFastDeploy removal - "  # start of their display name
 # An application younger than this may be in the middle of its publication: the
 # instance publishing it stores the rule once it is assigned, or deletes it on failure.
 SETTLING_SECONDS = 10 * 60
@@ -157,6 +156,9 @@ def _complete(graph: Graph, store: RemovalStore, devices: _Devices) -> None:
             "created_by": stored.get("created_by", ""),
             "recovered_at": stored.get("recovered_at", fresh["recovered_at"]),
         }
+        group = _kept_device_group(stored, fresh)
+        if group is not None:
+            fresh = {**fresh, "device_group": group}
         if store.replace(stored, fresh):
             log.info("removal rule %s: its groups were read from Intune", stored["id"])
 
@@ -194,11 +196,37 @@ def still_as_stored(graph: Graph, store: RemovalStore, rule: dict, can_groups: b
     }
     if fresh["permanent"] is not None:
         updated["permanent"] = fresh["permanent"]
-    if fresh.get("device_group") is not None:
-        updated["device_group"] = fresh["device_group"]
+    group = _kept_device_group(rule, fresh)
+    if group is not None:
+        updated["device_group"] = group
     if store.replace(rule, updated):
         log.info("removal rule %s was changed in Intune since it was stored: kept", rule["id"])
     return False
+
+
+def _kept_device_group(stored: dict, fresh: dict) -> dict | None:
+    """The device group a stored rule keeps once read again from Intune.
+
+    The one read back when it is the stored one (with its members as they are now), or
+    when the rule stored none. A stored group the read-back no longer recognises (changed
+    in Entra ID, or another group now looks like it) stays on the rule: ending the rule
+    reads it again, and leaves it named in the history if it is still not the tool's.
+    Dropping it would leave it targeted, never deleted and named nowhere.
+    """
+    kept = stored.get("device_group")
+    found = fresh.get("device_group")
+    if not kept:
+        return found
+    if found and str(found.get("id") or "").casefold() == str(kept.get("id") or "").casefold():
+        return found
+    log.warning(
+        "removal rule %s: its device group %s is no longer recognised in Intune (changed "
+        "in Entra ID, or another group looks like it): kept on the rule, and read again "
+        "before it is deleted",
+        stored["id"],
+        kept.get("id"),
+    )
+    return kept
 
 
 def _read_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) -> dict | None:
@@ -273,7 +301,7 @@ def _targets(
     """Targets of the Uninstall assignments, the tool's device group, and whether a
     group could not be read."""
     targets: list[dict] = []
-    device_group: dict | None = None
+    lookalikes: list[dict] = []  # targets that are groups the tool made for this rule
     incomplete = False
     for assignment in assignments:
         if assignment.get("intent") != "uninstall":
@@ -297,22 +325,22 @@ def _targets(
             incomplete = incomplete or exc.status != 404
             continue
         target["name"] = str(details.get("displayName") or "")[:200]
-        if device_group is None and _is_device_group(details, app_id):
-            try:
-                device_group = _device_group(graph, group_id, target["name"], devices)
-            except GraphError:
-                incomplete = True
+        if removal.is_device_group(details, app_id):
+            lookalikes.append(target)
+    device_group: dict | None = None
+    if len(lookalikes) > 1:
+        # The tool makes one per rule: which one it made cannot be told, so none is taken
+        # up (and none is deleted when the rule ends).
+        log.warning(
+            "removal application %s: several groups look like its device group: none taken",
+            app_id,
+        )
+    elif lookalikes:
+        try:
+            device_group = _device_group(graph, lookalikes[0]["id"], lookalikes[0]["name"], devices)
+        except GraphError:
+            incomplete = True
     return publish.removal_targets(targets), device_group, incomplete
-
-
-def _is_device_group(details: dict, app_id: str) -> bool:
-    """The group ``publish.target_devices`` created for this application."""
-    nickname = str(details.get("mailNickname") or "").casefold()
-    return (
-        nickname.startswith(GROUP_NICKNAME)
-        and nickname.endswith("-" + app_id[:8].casefold())
-        and str(details.get("displayName") or "").startswith(GROUP_NAME)
-    )
 
 
 def _device_group(graph: Graph, group_id: str, name: str, devices: _Devices) -> dict:

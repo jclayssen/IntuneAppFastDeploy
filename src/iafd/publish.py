@@ -23,6 +23,11 @@ from .store import (
 log = logging.getLogger("iafd.removals")
 app_log = logging.getLogger("iafd.apps")
 
+# Versions of one removal whose devices are read from Graph, one request each. A device
+# user can make the inventory list many versions of a name; past this the devices are
+# not known, so nothing is judged on them (the daily check keeps the rule).
+MAX_VERSION_READS = 100
+
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]
 
@@ -65,9 +70,11 @@ def publish_new(
     step: Step,
     progress: Progress,
     saved_by: str | None = None,
+    config_dir: Path | None = None,
 ) -> dict:
     body = appmodel.new_app_body(form, analysis)
     check_rollout(form, new_app=True)
+    check_replace(form, config_dir)
     step("step.create")
     app = graph.create_app(body)
     app_id = app["id"]
@@ -113,11 +120,19 @@ def publish_supersede(
     step: Step,
     progress: Progress,
     keep_versions: int = 2,
+    removals: RemovalStore | None = None,
+    updates: UpdateStore | None = None,
+    config_dir: Path | None = None,
 ) -> dict:
-    """Create a new app that supersedes ``current`` and keep at most two versions."""
+    """Create a new app that supersedes ``current`` and keep at most two versions.
+
+    ``removals`` and ``updates``: the stored rules, whose applications are never deleted
+    as an older version (without them, an application is known by its name only).
+    """
     current_id = current["id"]
     body = appmodel.clone_app_body(current, form, analysis)
     check_rollout(form, new_app=False)
+    check_replace(form, config_dir)
     current_relationships = graph.relationships(current_id)
     step("step.create")
     app = graph.create_app(body)
@@ -189,7 +204,9 @@ def publish_supersede(
         older = appmodel.older_versions(current_relationships)
         if older:
             step("step.cleanup")
-            removed, failed = _clean_older(graph, store, current_id, current_relationships, older)
+            removed, failed = _clean_older(
+                graph, store, current_id, current_relationships, older, removals, updates
+            )
     return {
         "app_id": app_id,
         "name": body["displayName"],
@@ -206,11 +223,13 @@ def publish_inplace(
     current: dict,
     step: Step,
     progress: Progress,
+    config_dir: Path | None = None,
 ) -> dict:
     """Replace the installer of the existing app. Assignments are untouched."""
     app_id = current["id"]
     # Validate the form before sending a single byte.
     appmodel.inplace_patch(current, form, analysis, "pending")
+    check_replace(form, config_dir)
     step("step.upload")
     version = graph.upload_content(app_id, package, progress)
     step("step.commit")
@@ -332,19 +351,19 @@ def delete_app(
     return {"deleted": app_id, "name": name, "unlinked": [_old(item) for item in newer]}
 
 
-def is_rule_app(app: dict, removals: RemovalStore) -> bool:
+def is_rule_app(app: dict, removals: RemovalStore | None) -> bool:
     """Whether an Intune app belongs to a removal rule, by its name or by a stored rule."""
     return removal.is_removal_app(appmodel.summarize(app)) or any(
-        rule.get("app_id") == app.get("id") for rule in removals.all()
+        rule.get("app_id") == app.get("id") for rule in (removals.all() if removals else [])
     )
 
 
-def refuse_rule_app(app: dict, removals: RemovalStore, updates: UpdateStore | None) -> None:
+def refuse_rule_app(app: dict, removals: RemovalStore | None, updates: UpdateStore | None) -> None:
     """Refuse to change the application of a removal or winget update rule from its page:
     the rule assigns it and ends it (from Removals, from Updates)."""
     if is_rule_app(app, removals):
         raise appmodel.FormError("error.app_is_removal")
-    if updates is not None and update_rule_of(app, updates) is not None:
+    if update_rule_of(app, updates) is not None:
         raise appmodel.FormError("error.app_is_update")
 
 
@@ -360,13 +379,14 @@ def check_app_removal(app: dict, typed: object, config_dir: Path) -> None:
         raise error
 
 
-def update_rule_of(app: dict, updates: UpdateStore) -> dict | None:
+def update_rule_of(app: dict, updates: UpdateStore | None) -> dict | None:
     """The winget update rule an Intune app belongs to, or None for any other app.
 
     ``{"id": rule id}`` when a stored rule names the app (renamed in the portal or not),
     ``{"id": None}`` when only its publisher and name say so (a rule this instance lacks).
     """
-    stored = next((rule for rule in updates.all() if rule.get("app_id") == app.get("id")), None)
+    rules = updates.all() if updates is not None else []
+    stored = next((rule for rule in rules if rule.get("app_id") == app.get("id")), None)
     if stored is not None:
         return {"id": stored.get("id")}
     return {"id": None} if updaterule.is_update_app(appmodel.summarize(app)) else None
@@ -411,12 +431,15 @@ def _clean_older(
     current_id: str,
     current_relationships: list[dict],
     older: list[dict],
+    removals: RemovalStore | None = None,
+    updates: UpdateStore | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Delete the versions ``current_id`` supersedes; returns (removed, failed).
 
     Their identifiers come from Graph and go back into Graph URLs: one that does not look
-    like one is left alone. One another app depends on is kept (Intune refuses it). The
-    supersedence of a version that is not deleted is put back on the current one.
+    like one is left alone. One another app depends on is kept (Intune refuses it), and so
+    is the application of a removal or update rule (its rule ends it). The supersedence of
+    a version that is not deleted is put back on the current one.
     """
     removed: list[dict] = []
     failed: list[dict] = []
@@ -444,7 +467,7 @@ def _clean_older(
             needed_by = _incoming(graph.relationships(item["targetId"]), appmodel.DEPENDENCY)
             if needed_by:
                 raise appmodel.FormError("error.app_needed_by", _names(needed_by))
-            _delete_unlinked(graph, item["targetId"])
+            _delete_unlinked(graph, item["targetId"], removals, updates)
             store.delete(item["targetId"])
             removed.append(_old(item))
         except (GraphError, appmodel.FormError) as exc:
@@ -469,12 +492,19 @@ def _unfinished(step: str, exc: Exception) -> dict:
     return {"step": step, "code": error["code"], "detail": error["detail"]}
 
 
-def _delete_unlinked(graph: Graph, app_id: str) -> None:
+def _delete_unlinked(
+    graph: Graph,
+    app_id: str,
+    removals: RemovalStore | None = None,
+    updates: UpdateStore | None = None,
+) -> None:
     """Delete an app once its own links are dropped: Intune deletes no app that has some.
 
     Its own links are the apps it supersedes or depends on; they are put back when the
-    deletion is refused.
+    deletion is refused. The application of a removal or update rule is refused first: a
+    supersedence set by hand in the portal must not take it from its rule.
     """
+    refuse_rule_app(graph.get_app(app_id), removals, updates)
     own = appmodel.outgoing_relationships(graph.relationships(app_id))
     changed = [(app_id, own)] if own else []
     try:
@@ -521,12 +551,31 @@ def _removal_package(config: dict, work_dir: Path) -> intunewin.Package:
 def check_removal(raw: dict, config_dir: Path) -> dict:
     """Validated settings; refuses protected software."""
     config = removal.clean_config(raw)
-    refused = protected.blocked(config["names"], protected.load_extra(config_dir))
+    _refuse_protected(config["names"], config_dir)
+    return config
+
+
+def check_replace(form: dict, config_dir: Path | None) -> dict | None:
+    """Settings of "remove the older version first", validated, or None when it is not used.
+
+    The ``reinstall`` wrapper uninstalls software before the install: the protected list
+    applies, checked here for every caller and not only by the web layer. Without
+    ``config_dir`` only the built-in entries are known. ``upgrade`` removes nothing.
+    """
+    replace = removal.clean_replace(form.get("replace"), str(form.get("version") or ""))
+    if replace is None or replace["mode"] != "reinstall":
+        return None
+    _refuse_protected(replace["config"]["names"], config_dir)
+    return replace
+
+
+def _refuse_protected(names: list[str], config_dir: Path | None) -> None:
+    extra = protected.load_extra(config_dir) if config_dir is not None else []
+    refused = protected.blocked(names, extra)
     if refused:
         error = removal.RemovalError("error.removal_protected")
         error.detail = ", ".join(refused)
         raise error
-    return config
 
 
 def publish_removal(
@@ -604,8 +653,16 @@ def update_removal(
     )
 
 
-def retarget_removal(graph: Graph, store: RemovalStore, rule: dict, targets: list | None) -> dict:
+def retarget_removal(
+    graph: Graph, store: RemovalStore, rule: dict, targets: list | None, config_dir: Path
+) -> dict:
+    """Aim a rule at other targets.
+
+    Its software may have joined the protected list since the rule was made: such a rule
+    is aimed nowhere new (it can still be ended).
+    """
     wanted = removal_targets(targets)
+    _refuse_protected(rule["config"]["names"], config_dir)
     graph.assign(rule["app_id"], appmodel.uninstall_assignments(wanted))
     return store.save({**rule, "targets": wanted, "changed_at": _stamp()})
 
@@ -617,26 +674,32 @@ def removal_devices(
 
     ``groups`` is the software list of the inventory; ``owners`` maps its version
     identifiers to their devices when the list was built from the devices themselves.
+    More than MAX_VERSION_READS versions to read from Graph is refused before the first
+    read (RemovalError).
     """
     wanted = {name.casefold() for name in config["names"]}
     owners = owners or {}
+    entries = [
+        entry
+        for group in groups
+        if group["name"].casefold() in wanted
+        for entry in group["versions"]
+        if removal.version_wanted(config["versions"], entry["version"])
+    ]
+    if sum(1 for entry in entries if entry["id"] not in owners) > MAX_VERSION_READS:
+        raise removal.RemovalError("error.removal_too_many_versions")
     found: dict[str, dict] = {}
-    for group in groups:
-        if group["name"].casefold() not in wanted:
-            continue
-        for entry in group["versions"]:
-            if not removal.version_wanted(config["versions"], entry["version"]):
-                continue
-            devices = owners.get(entry["id"])
-            if devices is None:
-                devices = graph.detected_app_devices(entry["id"])
-            for device in devices:
-                found.setdefault(device["id"], {**device, "_version": entry["version"]})
+    for entry in entries:
+        devices = owners.get(entry["id"])
+        if devices is None:
+            devices = graph.detected_app_devices(entry["id"])
+        for device in devices:
+            found.setdefault(device["id"], {**device, "_version": entry["version"]})
     return found
 
 
 def target_devices(
-    graph: Graph, store: RemovalStore, rule: dict, devices: list[dict]
+    graph: Graph, store: RemovalStore, rule: dict, devices: list[dict], config_dir: Path
 ) -> tuple[dict, list[str]]:
     """Aim a removal at devices picked one by one.
 
@@ -645,23 +708,38 @@ def target_devices(
     returns them. Returns the rule and the names of devices that have no Entra
     object (they cannot be put in a group).
     """
+    # Before the group changes: software protected since the rule was made goes nowhere new.
+    _refuse_protected(rule["config"]["names"], config_dir)
     group = devicegroups.ensure_group(
         graph,
         rule.get("device_group"),
-        ("IntuneAppFastDeploy removal - " + rule["label"])[:120],
-        "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
-        "deleted when the removal rule ends.",
-        "iafd-removal-" + removal.slug(rule["label"])[:30] + "-" + rule["id"][:8],
+        (removal.GROUP_NAME + rule["label"])[:120],
+        removal.GROUP_DESCRIPTION,
+        removal.group_nickname(rule["label"], rule["id"]),
     )
     # One request per device: removals keep the Graph calls they always made.
     group, missing = devicegroups.add_devices(
         graph, group, devices, devicegroups.ObjectIds(graph), batch_size=1
     )
+    # Read again: the rule may have been ended meanwhile (from another page, or by the
+    # daily check), and saving the copy read before would bring it back.
+    current = store.get(rule["id"])
+    if current is None:
+        if rule.get("device_group") is None:
+            # Made for this rule a moment ago: nothing else uses it.
+            devicegroups.delete_group(graph, group, rule["id"])
+        raise removal.RemovalError("error.removal_not_found")
     # Stamped here too: the group has its new members even if the assignment below fails.
-    rule = store.save({**rule, "device_group": group, "changed_at": _stamp()})
+    rule = store.save({**current, "device_group": group, "changed_at": _stamp()})
     targets = [t for t in rule["targets"] if t.get("id") != group["id"]]
     targets.append({"type": "group", "id": group["id"], "name": group["name"]})
-    return retarget_removal(graph, store, rule, targets), missing
+    return retarget_removal(graph, store, rule, targets, config_dir), missing
+
+
+def ends_device_group(rule: dict) -> bool:
+    """Whether ending this rule deletes a device group (``finish_removal``): an on-demand
+    rule left by an older version has nothing in Intune or Entra ID to clean."""
+    return bool(rule.get("device_group")) and rule.get("mechanism") != "remediation"
 
 
 def finish_removal(
@@ -681,7 +759,7 @@ def finish_removal(
     # script, if any, is deleted in the portal under Devices > Scripts and remediations).
     if rule.get("mechanism") != "remediation":
         app_gone = _delete_removal_app(graph, rule)
-        group_left = devicegroups.delete_group(graph, rule.get("device_group"), rule["id"])
+        group_left = _delete_device_group(graph, rule)
     entry = {
         "id": rule["id"],
         "label": rule.get("label", ""),
@@ -714,6 +792,41 @@ def _delete_removal_app(graph: Graph, rule: dict) -> bool:
         _put_assignments_back(graph, rule)
         raise
     return False
+
+
+def _delete_device_group(graph: Graph, rule: dict) -> str:
+    """Delete the rule's device group; ``""`` when it is gone (or there was none), else its
+    name, noted in the history.
+
+    It is read again first: a group renamed or turned into another kind of group in Entra
+    ID since is no longer the tool's, and one that cannot be read is not deleted on a
+    guess. Either is left where it is.
+    """
+    group = rule.get("device_group")
+    if not group:
+        return ""
+    left = group.get("name") or group["id"]
+    try:
+        details = graph.group_details(group["id"])
+    except GraphError as exc:
+        if exc.status == 404:
+            return ""
+        log.warning(
+            "group %s of the ended removal rule %s was not read again (HTTP %s): not deleted",
+            group["id"],
+            rule["id"],
+            exc.status,
+        )
+        return left
+    if not removal.is_device_group(details, rule["app_id"]):
+        log.warning(
+            "group %s of the ended removal rule %s is no longer the one the tool created "
+            "for it (changed in Entra ID): not deleted",
+            group["id"],
+            rule["id"],
+        )
+        return left
+    return devicegroups.delete_group(graph, group, rule["id"])
 
 
 def _put_assignments_back(graph: Graph, rule: dict) -> None:
