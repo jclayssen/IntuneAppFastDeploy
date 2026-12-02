@@ -72,3 +72,21 @@ def test_detection_xml_carries_msi_information(tmp_path, setup_file):
     assert root.findtext("MsiInfo/MsiProductCode") == "{A-B}"
     assert root.findtext("MsiInfo/MsiPublisher") == "A&B"
     assert root.findtext("MsiInfo/MsiExecutionContext") == "System"
+
+
+def test_detection_xml_leaves_out_characters_xml_cannot_hold(tmp_path, setup_file):
+    """An installer's text may hold control characters: Detection.xml must still parse."""
+    package = intunewin.build_package(setup_file, tmp_path / "work")
+    xml = intunewin.detection_xml(
+        package,
+        {
+            "product_code": "{A-B}",
+            "version": "1.2\x00\x1b.3",
+            "package_type": "perMachine",
+            "publisher": "Acme\x01\x08\x0b\x0c\x1f\ufffe Corp\tLtd",
+            "upgrade_code": "",
+        },
+    )
+    root = ET.fromstring(xml)
+    assert root.findtext("MsiInfo/MsiProductVersion") == "1.2.3"
+    assert root.findtext("MsiInfo/MsiPublisher") == "Acme Corp\tLtd"

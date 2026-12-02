@@ -114,6 +114,36 @@ def test_the_properties_of_an_msi_are_clipped_and_its_upgrade_code_checked(tmp_p
     assert result.msi["upgrade_code"] == ""
 
 
+def test_the_text_of_an_exe_loses_its_control_characters(tmp_path, monkeypatch):
+    """Shown on the review screen and sent to Intune: no escape sequence or line break."""
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ")
+    info = exe.ExeInfo(
+        product_name="Tool\x1b[31m\r\nInjected\x7f",
+        publisher="Ac\x00me\x85",
+        version="1.2\x0b.3",
+    )
+    monkeypatch.setattr(exe, "read_exe", lambda _: info)
+
+    result = analyze(DownloadResult(path, "setup.exe", 2, "0" * 64, "t"))
+
+    assert result.product_name == "Tool[31mInjected"
+    assert result.publisher == "Acme"
+    assert result.version == "1.2.3"
+
+
+def test_the_text_of_an_msi_loses_its_control_characters_before_it_is_cut(tmp_path, monkeypatch):
+    path = tmp_path / "ctl.msi"
+    path.write_bytes(b"MSI")
+    properties = {"Manufacturer": "\x01" * 5000 + "Acme", "ProductVersion": " 2.0\x00 "}
+    monkeypatch.setattr(msi, "read_properties", lambda _: properties)
+
+    result = analyze(DownloadResult(path, "ctl.msi", 3, "0" * 64, "t"))
+
+    assert result.publisher == "Acme"
+    assert result.version == "2.0"
+
+
 def test_a_guid_upgrade_code_is_kept(tmp_path, monkeypatch):
     path = tmp_path / "ok.msi"
     path.write_bytes(b"MSI")

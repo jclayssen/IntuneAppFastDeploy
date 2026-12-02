@@ -19,6 +19,9 @@ from .graph import Graph, GraphError
 log = logging.getLogger("iafd.sameapp")
 
 MAX_MATCHES = 10  # matches whose relationships are read; the others are ignored
+# Longer than any real version number. The version of an Intune app is whatever was typed
+# there: one of thousands of digits would make int() slow, then refuse it.
+MAX_VERSION = 64
 
 _VERSION_IN_NAME = re.compile(r"(?<![\w.])v?\d+(?:\.\d+)+(?![\w.])", re.IGNORECASE)
 
@@ -30,7 +33,10 @@ def software_key(name: str) -> str:
 
 
 def _numeric_parts(version: str) -> list[int] | None:
-    parts = (version or "").strip().split(".")
+    text = (version or "").strip()
+    if len(text) > MAX_VERSION:
+        return None
+    parts = text.split(".")
     if not all(p.isascii() and p.isdigit() for p in parts):
         return None
     numbers = [int(p) for p in parts]
@@ -69,6 +75,11 @@ def same_software(app: dict, analysis: dict) -> bool:
     key = software_key(app.get("displayName") or "")
     if not key or key != software_key(appmodel.default_name(analysis)):
         return False
+    return _same_publisher(app, analysis)
+
+
+def _same_publisher(app: dict, analysis: dict) -> bool:
+    """Publishers agree, or one of them is not given."""
     app_publisher = (app.get("publisher") or "").strip().casefold()
     new_publisher = (analysis.get("publisher") or "").strip().casefold()
     return not (app_publisher and new_publisher) or app_publisher == new_publisher
@@ -105,7 +116,9 @@ def find(graph: Graph, analysis: dict) -> dict:
     """Intune apps of the same software, newest of each supersedence chain.
 
     "candidates" are older (or not comparable) and could be superseded; "already" are equal or
-    newer. "chosen" is the id to preselect: the only candidate, and only when it is surely older.
+    newer. "chosen" is the id to preselect: the only candidate, and only when it is surely older
+    and its publisher agrees (an upgrade code is chosen by whoever builds the MSI: it matches
+    the software, but proves nothing alone).
     """
     empty: dict = {"candidates": [], "already": [], "chosen": None}
     try:
@@ -115,14 +128,14 @@ def find(graph: Graph, analysis: dict) -> dict:
     except (GraphError, httpx.HTTPError) as exc:
         log.warning("Could not look for the same software in Intune: %s", exc)
         return empty
-    candidates, already, surely_older = [], [], []
+    candidates, already, preselectable = [], [], []
     for app in heads:
         order = compare_versions(analysis.get("version") or "", appmodel.app_version(app))
         if order is None or order > 0:
             candidates.append(appmodel.summarize(app))
-            surely_older.append(order is not None)
+            preselectable.append(order is not None and _same_publisher(app, analysis))
         else:
             already.append(appmodel.summarize(app))
-    only_one = len(candidates) == 1 and surely_older[0] and not already
+    only_one = len(candidates) == 1 and preselectable[0] and not already
     chosen = candidates[0]["id"] if only_one else None
     return {"candidates": candidates, "already": already, "chosen": chosen}

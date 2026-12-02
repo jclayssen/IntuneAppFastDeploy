@@ -63,6 +63,14 @@ def test_compare_versions(a, b, result):
     assert sameapp.compare_versions(a, b) == result
 
 
+def test_a_version_too_long_to_be_one_is_not_compared():
+    """Intune holds whatever was typed: a number of thousands of digits is no version."""
+    huge = "1" * 5000
+    assert sameapp.compare_versions(huge, "1.0") is None
+    assert sameapp.compare_versions("1." + huge, "1.0") is None
+    assert sameapp.compare_versions("1.2.3", "1.2") == 1
+
+
 def test_an_installer_for_another_architecture_is_not_the_same_software():
     installer = {**analysis(), "architecture": "x64"}
     assert not sameapp.same_software({**app(), "applicableArchitectures": "x86"}, installer)
@@ -206,6 +214,38 @@ def test_find_drops_an_app_whose_id_cannot_go_in_a_url(intune, graph):
         intune.relationships[bad] = []
     found = sameapp.find(graph, analysis())
     assert [c["id"] for c in found["candidates"]] == [good["id"]]
+
+
+def test_find_survives_an_app_whose_version_is_too_long(intune, graph):
+    odd = add_zip(intune, "9" * 5000, "7-Zip (x64 edition)")
+    found = sameapp.find(graph, analysis())
+    assert [c["id"] for c in found["candidates"]] == [odd["id"]]
+    assert found["chosen"] is None
+
+
+def test_find_lists_but_does_not_preselect_the_same_upgrade_code_of_another_publisher(
+    intune, graph
+):
+    """The upgrade code is chosen by whoever builds the MSI: it proves nothing alone."""
+    other = intune.add_app(
+        displayName="Something Else",
+        displayVersion="1.0",
+        publisher="Someone Else",
+        msiInformation={"upgradeCode": UPGRADE_APP},
+    )
+    found = sameapp.find(graph, analysis(upgrade_code=UPGRADE))
+    assert [c["id"] for c in found["candidates"]] == [other["id"]]
+    assert found["chosen"] is None
+
+
+def test_find_preselects_the_same_upgrade_code_of_the_same_publisher(intune, graph):
+    same = intune.add_app(
+        displayName="7-Zip 23.01 (x64 edition)",
+        displayVersion="23.01",
+        publisher="Igor Pavlov",
+        msiInformation={"upgradeCode": UPGRADE_APP},
+    )
+    assert sameapp.find(graph, analysis(upgrade_code=UPGRADE))["chosen"] == same["id"]
 
 
 def test_find_ignores_other_software(intune, graph):

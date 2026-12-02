@@ -258,7 +258,7 @@ Only the newest application of its supersedence chain counts (an application tha
 - **One application found**: the review screen opens as an update of that application, with the method *New application that replaces the current one* already chosen. A banner says *"<name> <version> is already in Intune: this version will supersede it."* and the button **Publish as a separate app** goes back to a new, independent application. After that choice, the banner offers **Supersede it** to come back.
   Because you did not choose the update yourself, the safer values start selected: the target is the pilot groups when the application has some, otherwise *Nobody for now*, and the cleanup of the oldest version starts unticked. You can pick *Production directly* or tick the cleanup before **Publish**.
 - **Several applications found**: a list asks *"Several applications of this software are in Intune. Which one does this version supersede?"*. Pick one and click **Supersede it**, or choose *None: a separate app*.
-- **A version that cannot be compared** with the file's: the application is offered but not chosen for you.
+- **A version that cannot be compared** with the file's, or **another publisher** (an application found by its upgrade code alone, whose publisher differs from the file's): the application is offered but not chosen for you.
 - **The same version, or a newer one, is already in Intune**: a warning only (*"Already in Intune at this version or a newer one: …"*). Nothing switches and the file is published as a new application.
 - **Intune cannot be read for this search**: the new application is published as before; this search never blocks a publication.
 
