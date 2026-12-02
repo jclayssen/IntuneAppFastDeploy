@@ -72,11 +72,11 @@ class AddressGuard:
         self._resolve = resolve or socket.getaddrinfo
 
     def refused(self, address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-            address = address.ipv4_mapped
-        if any(address in network for network in self.allowed):
+        inner = _inner_ipv4(address)
+        # An allowed network may name the address as it is, or the IPv4 inside it.
+        if any(item in network for item in (address, inner) for network in self.allowed):
             return False
-        return not address.is_global or address.is_multicast
+        return not inner.is_global or inner.is_multicast
 
     def pick(self, host: str, port: int) -> str:
         """The address to connect to, or :class:`DownloadError` if it is not allowed."""
@@ -96,6 +96,28 @@ class AddressGuard:
         return str(addresses[0])
 
 
+# NAT64 (RFC 6052): a gateway on the way turns these into the IPv4 in their last 32 bits.
+# Python counts the prefix as global, whatever the IPv4 inside.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _inner_ipv4(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The IPv4 an IPv6 address carries to (mapped, NAT64, 6to4), else the address itself."""
+    if not isinstance(address, ipaddress.IPv6Address):
+        return address
+    if int(address) >> 32 == 0:  # IPv4-compatible ::a.b.c.d (deprecated), :: and ::1 too
+        return ipaddress.IPv4Address(int(address))
+    if address.ipv4_mapped:
+        return address.ipv4_mapped
+    if address in _NAT64:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address.sixtofour:
+        return address.sixtofour
+    return address
+
+
 class _GuardedBackend(httpcore.SyncBackend):
     """Connects only to an address the guard accepted; TLS still checks the host name."""
 
@@ -113,7 +135,12 @@ def guarded_transport(
     """An HTTP transport whose every connection goes through :class:`AddressGuard`."""
     transport = httpx.HTTPTransport()
     # httpx has no public hook for this; tests/test_download.py proves it is in effect.
-    transport._pool._network_backend = _GuardedBackend(AddressGuard(allowed, resolve))
+    # A new httpx without this attribute must stop the downloads, not let them through
+    # unguarded: pyproject.toml pins httpx and httpcore below their next major version.
+    pool = getattr(transport, "_pool", None)
+    if pool is None or not hasattr(pool, "_network_backend"):
+        raise RuntimeError("the download guard cannot be set on this version of httpx")
+    pool._network_backend = _GuardedBackend(AddressGuard(allowed, resolve))
     return transport
 
 
