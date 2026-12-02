@@ -193,7 +193,9 @@ def download(
             httpx.Client(
                 follow_redirects=True,
                 timeout=httpx.Timeout(30, read=120),
-                headers={"User-Agent": USER_AGENT},
+                # Not compressed: a few KB read could otherwise unpack into a piece of
+                # many MB before the size checks below see it. Installers gain nothing.
+                headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
                 transport=transport or guarded_transport(allowed_networks),
                 # A proxy from the environment would make the request, unchecked.
                 trust_env=False,

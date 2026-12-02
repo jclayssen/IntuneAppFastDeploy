@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import mmap
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,9 +62,12 @@ _SIGNATURES: list[tuple[str, tuple[bytes, ...]]] = [
 
 
 # Every signature in one expression: the file is read once, not once per needle.
-_SCAN = re.compile(b"|".join(re.escape(needle) for _, needles in _SIGNATURES for needle in needles))
-_KIND_OF = {needle: key for key, needles in _SIGNATURES for needle in needles}
-_ORDER = [key for key, _ in _SIGNATURES]
+# Where the signatures are looked for: the start of the file (the setup program, its
+# resources, the data it unpacks first) and its end. Every byte of an installer of
+# several GB, once per signature, held the server for a long time; outside these two
+# parts the type is left unknown, which only means no silent switch is proposed.
+HEAD_BYTES = 64 * 1024**2
+TAIL_BYTES = 16 * 1024**2
 
 
 @dataclass
@@ -84,16 +86,19 @@ def _clean_version(value: str) -> str:
 def _detect_type(path: Path, pe: pefile.PE) -> str | None:
     if any(section.Name.rstrip(b"\x00") == b".wixburn" for section in pe.sections):
         return "burn"
-    if path.stat().st_size == 0:
+    size = path.stat().st_size
+    if size == 0:
         return None
-    found: set[str] = set()
+    parts = [(0, min(size, HEAD_BYTES))]
+    if size > HEAD_BYTES:
+        parts.append((max(HEAD_BYTES, size - TAIL_BYTES), size))
     with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        for match in _SCAN.finditer(data):
-            found.add(_KIND_OF[match.group()])
-            if _ORDER[0] in found:
-                break  # nothing comes before it
-    # The order of _SIGNATURES decides, not the place in the file.
-    return next((key for key in _ORDER if key in found), None)
+        # The order of _SIGNATURES decides, not the place in the file.
+        for key, needles in _SIGNATURES:
+            for needle in needles:
+                if any(data.find(needle, start, end) != -1 for start, end in parts):
+                    return key
+    return None
 
 
 def read_exe(path: Path) -> ExeInfo:

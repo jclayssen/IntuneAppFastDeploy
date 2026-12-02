@@ -2,6 +2,8 @@
 
 import os
 import struct
+import subprocess
+import sys
 import time
 
 import httpx
@@ -65,14 +67,32 @@ def test_reading_an_msi_has_a_time_limit(tmp_path, monkeypatch):
         msi.read_properties(path)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
-def test_reading_an_msi_has_a_memory_limit(tmp_path, monkeypatch):
-    path = tmp_path / "big.msi"
+def test_the_child_process_is_given_the_memory_limit(tmp_path, monkeypatch):
+    path = tmp_path / "any.msi"
     path.write_bytes(minimal_ole())
-    monkeypatch.setattr(msi, "PARSE_MEMORY_BYTES", 16 * 1024**2)
+    started = []
 
-    with pytest.raises(msi.MsiError):
-        msi.read_properties(path)
+    def run(command, **kwargs):
+        started.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout=b'{"ProductName": "X"}', stderr=b"")
+
+    monkeypatch.setattr(msi.subprocess, "run", run)
+
+    assert msi.read_properties(path) == {"ProductName": "X"}
+    command, kwargs = started[0]
+    assert command[1:4] == ["-I", "-m", "iafd.msi"]
+    assert command[-2:] == [str(path), str(msi.PARSE_MEMORY_BYTES)]
+    assert kwargs["timeout"] == msi.PARSE_SECONDS
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
+def test_the_memory_limit_stops_an_allocation_past_it():
+    """Reading a small MSI fits in what Python holds already: a large allocation shows it."""
+    code = "from iafd import msi; msi._limit_memory(256 * 1024**2); bytearray(1024**3)"
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, check=False)
+
+    assert done.returncode != 0
+    assert b"MemoryError" in done.stderr
 
 
 def test_the_properties_of_an_msi_are_clipped_and_its_upgrade_code_checked(tmp_path, monkeypatch):
@@ -106,31 +126,20 @@ def test_a_guid_upgrade_code_is_kept(tmp_path, monkeypatch):
 # ------------------------------------------- EXE
 
 
-class _Counted(bytes):
-    finds = 0
-
-    def find(self, *args):  # noqa: D102
-        type(self).finds += 1
-        return super().find(*args)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-def test_the_type_of_an_exe_is_found_in_one_pass(tmp_path, monkeypatch):
-    """Eight passes over an installer of several GB held the server for a long time."""
+def test_the_type_of_an_exe_is_looked_for_at_its_start_and_its_end_only(tmp_path, monkeypatch):
+    """Every byte of an installer of several GB, once per signature, held the server."""
+    monkeypatch.setattr(exe, "HEAD_BYTES", 1024)
+    monkeypatch.setattr(exe, "TAIL_BYTES", 1024)
+    pe = type("PE", (), {"sections": []})()
     path = tmp_path / "setup.exe"
-    path.write_bytes(b"MZ" + b"\x00" * 100 + b"NullsoftInst" + b"\x00" * 100)
-    _Counted.finds = 0
-    monkeypatch.setattr(exe.mmap, "mmap", lambda *args, **kwargs: _Counted(path.read_bytes()))
+    filler = b"\x00" * 5000
 
-    found = exe._detect_type(path, type("PE", (), {"sections": []})())
-
-    assert found == "nsis"
-    assert _Counted.finds <= 1
+    path.write_bytes(b"MZ" + b"NullsoftInst" + filler)
+    assert exe._detect_type(path, pe) == "nsis"
+    path.write_bytes(b"MZ" + filler + b"NullsoftInst")
+    assert exe._detect_type(path, pe) == "nsis"
+    path.write_bytes(b"MZ" + filler + b"NullsoftInst" + filler)
+    assert exe._detect_type(path, pe) is None
 
 
 def test_the_type_of_an_exe_keeps_its_order_whatever_comes_first_in_the_file(tmp_path):
@@ -221,6 +230,16 @@ def test_an_upload_the_disk_has_no_room_for_is_refused_before_its_body_is_read(c
     assert response.status_code == 507
     assert response.json()["error"]["code"] == "error.disk_full"
     assert read == []
+
+
+def test_an_upload_gives_its_place_back_when_it_is_done(client, monkeypatch):
+    monkeypatch.setattr("iafd.web.UPLOADS_AT_ONCE", 1)
+
+    for _ in range(3):
+        response = client.post(
+            "/api/analyze/upload", files={"file": ("setup.exe", b"MZ" + b"\x00" * 64)}, data={}
+        )
+        assert response.status_code == 200, response.text
 
 
 def test_uploads_beyond_those_at_once_are_refused_before_their_body_is_read(client, monkeypatch):

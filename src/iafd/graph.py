@@ -33,7 +33,8 @@ STORAGE_SUFFIXES = (
 # Asking again is safe for these: the server did nothing, or doing it twice changes nothing.
 IDEMPOTENT = {"GET", "HEAD", "PUT", "DELETE"}
 # Pages of one list read at most: a nextLink that never ends must not hold a request.
-MAX_PAGES = 1000
+# Well above the largest tenant's device inventory at Graph's page sizes.
+MAX_PAGES = 5000
 MAX_WAIT = 60
 
 

@@ -72,7 +72,9 @@ LOCALES = HERE / "locales"
 CSRF_HEADER = "x-iafd"
 UPLOAD_PATH = "/api/analyze/upload"
 # Uploads received at once. Each body is spooled to the temp folder before the route
-# runs, outside the quotas of the jobs: too many at once could fill the disk.
+# runs, outside the quotas of the jobs: too many at once could fill the disk. A slot is
+# held until the route has copied the file into its job; the analysis runs afterwards,
+# in the job's thread.
 UPLOADS_AT_ONCE = 2
 
 

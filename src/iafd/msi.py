@@ -186,13 +186,17 @@ def package_type(all_users: str | None) -> str:
     return "perUser"
 
 
-def _child(arguments: list[str]) -> int:
-    """``python -m iafd.msi <path> <memory bytes>``: print the properties as JSON."""
+def _limit_memory(limit: int) -> None:
+    """Cap the address space of this process (Linux, where the tool runs)."""
     if os.name == "posix":
         import resource
 
-        limit = int(arguments[1])
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+def _child(arguments: list[str]) -> int:
+    """``python -m iafd.msi <path> <memory bytes>``: print the properties as JSON."""
+    _limit_memory(int(arguments[1]))
     try:
         properties = _read_properties_here(Path(arguments[0]))
     except MsiError as exc:
