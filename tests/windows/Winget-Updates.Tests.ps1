@@ -349,6 +349,20 @@ Describe 'Collecting the updates' {
         Should -Invoke Invoke-Winget -Times 1 -Exactly -ParameterFilter { $Arguments[0] -eq 'upgrade' }
     }
 
+    It 'refuses the user scope while running as SYSTEM, and runs nothing' {
+        Mock Test-RunningAsSystem { $true }
+        Mock Invoke-Winget { throw 'winget must not run' }
+        $line = Invoke-Collector -WingetPath $script:Fake -Scope user -TimeoutSeconds 30
+        # No user: as SYSTEM, USERNAME is the device's own account.
+        $line | Should -Be '{"v":1,"e":"run_as_system","d":""}'
+        (Read-ServerReport -Line $line).error | Should -Be 'run_as_system'
+        $user = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes('{"scope":"user"}'))
+        Invoke-CollectorRun -Encoded $user | Should -Be '{"v":1,"e":"run_as_system","d":""}'
+        Should -Invoke Invoke-Winget -Times 0 -Exactly
+        # The machine scope is meant to run as SYSTEM.
+        Invoke-Collector -WingetPath '' -Scope machine -TimeoutSeconds 5 | Should -Be '{"v":1,"e":"no_winget","d":""}'
+    }
+
     It 'adds the user in user mode' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-en.txt') -Version 'v1.29.380'
         $line = Invoke-Collector -WingetPath $script:Fake -Scope user -TimeoutSeconds 30

@@ -162,6 +162,21 @@ Describe 'Folder size' {
         }
     }
 
+    It 'does not follow a folder given in the settings that is itself a junction, and says link' {
+        $junction = Join-Path $script:Work 'root-link'
+        & cmd.exe /c mklink /J "$junction" "$script:Folder" | Out-Null
+        try {
+            Test-Path -LiteralPath $junction -PathType Container | Should -BeTrue
+            # With or without a closing backslash, as a person may type it.
+            $report = Get-FolderReport -Paths @($junction, ($junction + '\'), $script:Folder)
+            $report[$junction] | Should -Be 'link'
+            $report[$junction + '\'] | Should -Be 'link'
+            $report[$script:Folder] | Should -Be '2.0 KB'
+        } finally {
+            & cmd.exe /c rmdir "$junction" | Out-Null
+        }
+    }
+
     It 'says absent for a missing folder, skips empty lines and expands variables' {
         $env:IAFD_TEST_FOLDER = $script:Folder
         $report = Get-FolderReport -Paths @('%IAFD_TEST_FOLDER%', '', 'Z:\does\not\exist')
