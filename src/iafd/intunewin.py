@@ -120,7 +120,7 @@ def build_package(
 # What XML 1.0 cannot hold, even escaped: C0 controls other than tab, line feed and
 # carriage return, lone surrogates, U+FFFE and U+FFFF. Text read from an installer may
 # carry them, and Detection.xml would then no longer parse.
-_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _xml_text(value: str) -> str:
