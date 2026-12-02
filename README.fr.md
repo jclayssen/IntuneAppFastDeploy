@@ -31,6 +31,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Confidentialité et sécurité](#confidentialité-et-sécurité)
 - [Dépannage](#dépannage)
 - [Limites](#limites)
+- [Technologies utilisées](#technologies-utilisées)
 - [Développement](#développement)
 - [Ajouter une langue](#ajouter-une-langue)
 
@@ -1066,6 +1067,49 @@ docker compose logs -f app
 - Les règles de détection par script sont recopiées telles quelles.
 - Les règles de prérequis (script, fichier, registre), les dépendances et les codes de retour ne sont pas modifiés par l'outil : une mise à jour recopie ceux qui existent. Voir [Paramètres avancés](#paramètres-avancés) pour ce qui peut être réglé.
 - La version la plus ancienne est supprimée d'Intune quand une troisième est publiée (sauf si vous décochez la case).
+
+## Technologies utilisées
+
+L'outil est une petite application web dans un conteneur Docker. Chaque brique a été choisie pour qu'il tourne sur n'importe quelle machine équipée de Docker, sans serveur Windows, et dépende du moins de composants tiers possible.
+
+### L'application
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [Python](https://www.python.org/) 3.12 ou plus récent (3.15 dans l'image) | Tout le serveur | Les bibliothèques qui lisent les fichiers MSI et EXE et fabriquent le `.intunewin` existent en Python et fonctionnent sous Linux : aucune machine Windows n'est nécessaire pour empaqueter une application. |
+| [FastAPI](https://fastapi.tiangolo.com/) et [Uvicorn](https://www.uvicorn.org/) | L'API HTTP, et la mise à disposition des fichiers de l'interface | Un framework web léger et très répandu, où chaque route déclare ce qu'elle accepte ; Uvicorn est le serveur qui le fait tourner. |
+| [python-multipart](https://github.com/Kludex/python-multipart) | La réception d'un installeur envoyé avec **choisir un fichier** | Ce que FastAPI utilise pour lire un fichier envoyé. |
+| [httpx](https://www.python-httpx.org/) | Tous les appels à Microsoft Graph, l'envoi vers le stockage Azure désigné par Intune, le téléchargement des installeurs | Des délais d'attente explicites, et des téléchargements en flux : un gros installeur est écrit sur le disque au fur et à mesure au lieu d'être gardé en mémoire. |
+| [MSAL pour Python](https://learn.microsoft.com/fr-fr/entra/msal/python/) | La connexion Microsoft (flux par code d'autorisation avec PKCE) | La bibliothèque de Microsoft pour Entra ID : la connexion, les jetons et leur renouvellement ne sont pas écrits à la main. |
+| [olefile](https://github.com/decalage2/olefile) | La lecture d'un MSI | Un MSI est un fichier composé OLE. olefile lit sa table `Property` (nom, version, code produit, code de mise à niveau) sans `msiexec`, qui n'existe que sous Windows. |
+| [pefile](https://github.com/erocarrera/pefile) | La lecture d'un EXE | Lit les informations de version d'un exécutable Windows et repère les traces laissées par Inno Setup, NSIS, WiX Burn, InstallShield, Advanced Installer ou Squirrel, pour proposer le commutateur silencieux. |
+| [cryptography](https://cryptography.io/) | La fabrication du `.intunewin` | Le paquet est chiffré en AES-256-CBC et signé en HMAC-SHA256, comme Intune l'attend. Cela remplace l'outil *IntuneWinAppUtil* de Microsoft, qui ne fonctionne que sous Windows. |
+| [Microsoft Graph](https://learn.microsoft.com/fr-fr/graph/overview), point de terminaison beta | Tout ce que l'outil lit ou modifie dans Intune et Entra ID | La seule API d'Intune. Le point de terminaison beta est celui qu'utilise le centre d'administration Intune lui-même, et certaines ressources dont l'outil a besoin, comme les scripts de détection et de remédiation, n'existent que là. Chaque appel est vérifié sur sa page de référence (voir [Référence Microsoft Graph](#référence-microsoft-graph)). |
+| HTML, CSS et JavaScript, sans framework | L'interface | Pas d'étape de compilation ni de paquet npm : le navigateur exécute tels quels les fichiers de `src/iafd/static/`. Rien à compiler, moins de dépendances tierces, et une politique de sécurité du contenu stricte (`default-src 'self'`), puisque rien n'est chargé d'ailleurs. |
+| Fichiers JSON | Les textes de l'interface (`src/iafd/locales/`) et l'état local (`config/`) | Lisibles, sauvegardés comme n'importe quel fichier, sans base de données à installer. Une langue tient en un fichier. |
+| Windows PowerShell 5.1 | Les scripts qu'Intune exécute sur les postes (désinstallations, modèles de scripts) | La version présente sur tous les postes Windows 10 et 11 : rien à installer sur les postes. |
+
+### Empaquetage et exécution
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [Docker](https://www.docker.com/) et Docker Compose | L'exécution de l'outil | Un seul fichier `docker-compose.yml` constitue toute l'installation, identique sous Windows, macOS et Linux. Le conteneur tourne avec un utilisateur sans privilèges et sans aucune capacité Linux. |
+| `python:3.15-slim` | La base de l'image | Une petite image Debian officielle : moins de paquets, donc moins de failles à corriger. |
+| [GitHub Container Registry](https://docs.github.com/fr/packages/working-with-a-github-packages-registry/working-with-the-container-registry) (`ghcr.io`) | L'hébergement de l'image publiée | À côté du code, gratuit pour un dépôt public, et `docker compose pull` la récupère sans compte. |
+| [Caddy](https://caddyserver.com/) (`caddy:2-alpine`), facultatif | Le [frontal HTTPS](#sur-un-serveur-en-https) | Obtient et renouvelle ses certificats tout seul (sa propre autorité, ou Let's Encrypt) à partir d'une configuration de quelques lignes, écrite dans `docker-compose.yml`. Ni téléchargé ni démarré sans le profil `https`. |
+
+### Développement et qualité
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [uv](https://docs.astral.sh/uv/) | L'installation des dépendances, en local et dans l'image | Rapide, et il enregistre dans `uv.lock` la version exacte testée de chaque dépendance : l'image installe exactement ce qui a passé les tests (`uv sync --frozen`). |
+| [Ruff](https://docs.astral.sh/ruff/) | L'analyse et la mise en forme du code Python | Un seul outil rapide au lieu de plusieurs ; il applique aussi les règles de sécurité de Bandit (`S`). |
+| [pytest](https://docs.pytest.org/) | Les tests Python | Avec un Intune simulé en mémoire (`tests/fake_intune.py`) : les tests et la démo tournent sans locataire. |
+| [Pester](https://pester.dev/) et [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Les tests des scripts des postes | Ils tournent sur un vrai Windows dans la CI, sous Windows PowerShell 5.1, avec de faux logiciels et de vrais installeurs : des scripts qui s'exécutent en SYSTEM sur les postes sont testés là où ils s'exécutent. |
+| [Playwright](https://playwright.dev/) (Node.js) | Les captures d'écran de ce README | Prises sur la démo, qui repart toujours des mêmes données : les images peuvent être refaites après toute modification d'un écran. |
+| [GitHub Actions](https://docs.github.com/fr/actions) | Tests, construction de l'image, publication | Chaque pull request est testée, et son image est construite et démarrée ; chaque fusion dans `main`, et chaque lundi, publie l'image. |
+| [CodeQL](https://codeql.github.com/), [Semgrep](https://semgrep.dev/), [gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [Grype](https://github.com/anchore/grype), [zizmor](https://docs.zizmor.sh/) | Analyses de sécurité | Des analyseurs gratuits, chacun pour un risque différent : le code (CodeQL, Semgrep), les secrets ajoutés à n'importe quel moment de l'historique (gitleaks), les dépendances ayant une faille connue (OSV-Scanner), les paquets de l'image publiée (Grype), les fichiers de workflow (zizmor). |
+| [Renovate](https://docs.renovatebot.com/) | Le maintien à jour des dépendances | Ouvre une pull request pour chaque nouvelle version d'une dépendance, de l'image de base ou d'une Action, immédiatement pour un correctif de sécurité. Il ne fusionne jamais : une personne relit chacune. |
 
 ## Développement
 
