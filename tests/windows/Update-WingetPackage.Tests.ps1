@@ -576,6 +576,29 @@ Describe 'Logging' {
         Read-Log | Should -BeNullOrEmpty
     }
 
+    It 'writes nothing as SYSTEM in an Intune log folder where a standard account can add files' {
+        Mock Test-RunningAsSystem { $true }
+        $open = Join-Path $script:Work 'OpenProgramData'
+        $logs = Join-Path $open 'Microsoft\IntuneManagementExtension\Logs'
+        New-Item -ItemType Directory -Path $logs -Force | Out-Null
+        & icacls.exe $logs /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+        $env:ProgramData = $open
+        Get-UpdateLogFile -Slug 'git-git' | Should -Be ''
+    }
+
+    It 'writes nothing as SYSTEM to a log file that is a link' {
+        Mock Test-RunningAsSystem { $true }
+        $linked = Join-Path $script:Work 'LinkProgramData'
+        $logs = Join-Path $linked 'Microsoft\IntuneManagementExtension\Logs'
+        New-Item -ItemType Directory -Path $logs -Force | Out-Null
+        $target = Join-Path $script:Work 'elsewhere.txt'
+        Set-Content -LiteralPath $target -Value ''
+        try { New-Item -ItemType SymbolicLink -Path (Join-Path $logs 'IAFD-Update-git-git.log') -Target $target -ErrorAction Stop | Out-Null }
+        catch { Set-ItResult -Skipped -Because 'a symbolic link needs administrator rights or developer mode'; return }
+        $env:ProgramData = $linked
+        Get-UpdateLogFile -Slug 'git-git' | Should -Be ''
+    }
+
     It 'writes nothing as SYSTEM without the Intune log folder' {
         Mock Test-RunningAsSystem { $true }
         $env:ProgramData = Join-Path $script:Work 'NoProgramData'

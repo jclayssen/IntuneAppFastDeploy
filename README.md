@@ -667,9 +667,9 @@ Each rule is a Win32 application in Intune named *Update - \<winget Id\> (\<scop
 - **Detection**: the update is installed when winget lists a version equal to or higher than the target.
 - **Uninstall** does nothing (`cmd.exe /c exit 0`): removing an update would not bring the old version back.
 - A user-scope script that finds itself running as SYSTEM refuses to act: winget would update SYSTEM's own profile, not the user's.
-- As for the collection, winget is only taken from its installation folder, never from the `PATH`, and as SYSTEM it is always started with a `PATH` limited to what it needs (see [What you need](#what-you-need-1)).
+- As for the collection, winget is only taken from its installation folder, never from the `PATH`, and as SYSTEM it is always started with a `PATH` limited to what it needs (see [What you need](#what-you-need-1)) and a `TEMP` of its own for each run, a new folder only SYSTEM and the administrators can open, removed afterwards: the installers it downloads never sit in `C:\Windows\Temp`.
 
-On a device, the script writes `IAFD-Update-<id>.log` (the winget Id in lower case, other characters than letters and digits as `-`, for example `IAFD-Update-google-chrome.log`) in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`, retrieved by *Collect diagnostics*) when it runs as SYSTEM, and in the user's temp folder in the user scope; never in `C:\Windows\Temp`. The log starts afresh past 1 MB.
+On a device, the script writes `IAFD-Update-<id>.log` (the winget Id in lower case, other characters than letters and digits as `-`, for example `IAFD-Update-google-chrome.log`) in the Intune Management Extension log folder (`C:\ProgramData\Microsoft\IntuneManagementExtension\Logs`, retrieved by *Collect diagnostics*) when it runs as SYSTEM, and in the user's temp folder in the user scope; never in `C:\Windows\Temp`. As SYSTEM, nothing is logged when an account other than SYSTEM, the administrators or TrustedInstaller owns that folder or can add files to it, or when the log is a link. The log starts afresh past 1 MB.
 
 ### Following and ending an update rule
 
