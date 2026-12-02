@@ -2,7 +2,8 @@
 
 # Each base image is pinned to a digest, so the published image is built from exactly
 # what its pull request tested. Renovate opens a pull request for a new version, and for
-# a new digest of the same tag (a base image rebuilt with its security patches).
+# a new digest of the same tag (a base image rebuilt with its security patches). The
+# Debian security updates out before that rebuild are applied below, at build time.
 FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
@@ -18,6 +19,11 @@ FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e
 LABEL org.opencontainers.image.title="IntuneAppFastDeploy" \
       org.opencontainers.image.description="Publish and update MSI/EXE applications in Microsoft Intune from a download link" \
       org.opencontainers.image.licenses="MIT"
+# Debian publishes a security fix days or weeks before the base image is rebuilt with
+# it: apply the ones out at build time, so a pinned base image does not hold them back.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
