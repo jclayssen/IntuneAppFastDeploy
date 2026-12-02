@@ -510,6 +510,11 @@ class FakeIntune:
             self.groups[group_id] = {
                 "name": body["displayName"],
                 "nickname": body["mailNickname"],
+                "description": body.get("description"),
+                # What Entra gives a group created this way: assigned members, no mail.
+                "securityEnabled": body["securityEnabled"],
+                "mailEnabled": body["mailEnabled"],
+                "groupTypes": [],
                 "members": set(),
             }
             return httpx.Response(201, json={"id": group_id, **body})
@@ -578,14 +583,28 @@ class FakeIntune:
                     "id": group_id,
                     "displayName": group["name"],
                     "mailNickname": group["nickname"],
+                    "description": group["description"],
+                    "securityEnabled": group["securityEnabled"],
+                    "mailEnabled": group["mailEnabled"],
+                    "groupTypes": group["groupTypes"],
                 }
-                return httpx.Response(200, json=found)
-            if group_id in self.directory:
+            elif group_id in self.directory:
                 found = {
                     "id": group_id,
                     "displayName": self.directory[group_id],
                     "mailNickname": "x",
+                    "description": None,
+                    "securityEnabled": True,
+                    "mailEnabled": False,
+                    "groupTypes": [],
                 }
+            else:
+                found = None
+            if found is not None:
+                # Like Graph: only the properties asked for.
+                wanted = request.url.params.get("$select")
+                if wanted:
+                    found = {key: found[key] for key in wanted.split(",") if key in found}
                 return httpx.Response(200, json=found)
         if match and method == "DELETE" and self.refuse_group_delete:
             return httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})

@@ -6,7 +6,8 @@ The interface hides what a person cannot do; these checks hold whatever it shows
 import pytest
 from fastapi.testclient import TestClient
 
-from iafd import removal, updaterule
+from iafd import appmodel, removal, updaterule
+from iafd.store import RemovalStore
 
 from .demo import build
 from .test_web import wait
@@ -103,6 +104,48 @@ def test_a_new_version_does_not_replace_the_application_of_a_rule(client, monkey
 
     assert response.status_code == 400
     assert error_of(response) == "error.app_is_removal"
+
+
+def test_a_new_version_never_deletes_the_application_of_a_rule_it_supersedes(client):
+    """Linked by hand in the portal and renamed there: the stored rule still says whose it is."""
+    intune = client.app.state.intune
+    renamed = intune.add_app(displayName="Java cleanup", publisher="Contoso")
+    RemovalStore(client.app.state.settings.config_dir).save(
+        {"id": renamed["id"], "app_id": renamed["id"], "label": "Java"}
+    )
+    current = intune.add_app(displayName="Contoso Viewer", publisher="Contoso")
+    link = {
+        "@odata.type": appmodel.SUPERSEDENCE,
+        "targetId": renamed["id"],
+        "supersedenceType": "update",
+    }
+    intune.relationships[current["id"]] = [link]
+    started = client.post(
+        "/api/analyze/upload", files={"file": ("setup.exe", EXE)}, data={"app_id": current["id"]}
+    )
+    job = wait(client, started.json()["id"], {"ready", "error"})
+    assert job["state"] == "ready", job
+    form = {
+        **job["result"]["form"],
+        "mode": "supersede",
+        "rollout": "none",
+        "version": "2.0",
+        "install_command": "setup.exe /S",
+        "uninstall_command": "setup.exe /uninstall",
+        "detection": {"type": "file", "path": "C:\\App", "name": "app.exe", "operator": "exists"},
+        "cleanup_old": True,
+    }
+
+    response = client.post(f"/api/jobs/{job['id']}/publish", json=form)
+
+    assert response.status_code == 200, response.text
+    done = wait(client, job["id"], {"done", "error"})
+    assert done["state"] == "done", done
+    failed = done["result"]["outcome"]["cleanup_failed"]
+    assert [(item["id"], item["error"]) for item in failed] == [
+        (renamed["id"], "error.app_is_removal")
+    ]
+    assert renamed["id"] in intune.apps and intune.relationships[current["id"]] == [link]
 
 
 # ------------------------------------------- removing an application from devices

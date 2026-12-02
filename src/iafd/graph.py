@@ -393,9 +393,14 @@ class Graph:
         self.request("DELETE", f"/groups/{group_id}")
 
     def group_details(self, group_id: str) -> dict:
-        """Name and mail nickname of a group: the nickname marks the tool's own groups."""
+        """What tells the tool's own groups apart: name, mail nickname, description, kind."""
         return self.request(
-            "GET", f"/groups/{group_id}", params={"$select": "id,displayName,mailNickname"}
+            "GET",
+            f"/groups/{group_id}",
+            params={
+                "$select": "id,displayName,mailNickname,description,"
+                "securityEnabled,mailEnabled,groupTypes"
+            },
         )
 
     def group_devices(self, group_id: str) -> list[dict]:

@@ -1933,7 +1933,8 @@ async function showRemovals() {
   show(h("div", { class: "head" }, h("h1", {}, t("removal.title"))), h("p", { class: "muted" }, t("removal.intro")), body);
   let listed;
   try {
-    listed = await api("GET", "/api/removals");
+    // A POST: it may store rules another instance made, read back from Intune.
+    listed = await api("POST", "/api/removals/recover");
   } catch (error) {
     body.replaceChildren(errorBox(error));
     return;
