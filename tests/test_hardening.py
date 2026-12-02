@@ -284,6 +284,13 @@ def test_an_unexpected_error_does_not_show_its_internal_message():
         "Windows Security",  # no-break space
         "Notepad‮++",  # right-to-left override
         "Tab\tname",
+        # Invisible, but outside categories C and Z: Windows PowerShell compared names
+        # as if they were absent, so "Microsoft Edge" + a variation selector matched Edge.
+        "Microsoft Edge️",  # variation selector
+        "Microsoft Edge\U000e0101",  # variation selector supplement
+        "Micro͏soft Edge",  # combining grapheme joiner
+        "WindowsㅤSecurity",  # Hangul filler
+        "WindowsﾠSecurity",  # half-width Hangul filler
     ],
 )
 def test_names_with_invisible_or_odd_characters_are_refused(name):
@@ -295,6 +302,12 @@ def test_the_protected_list_sees_through_compatibility_forms():
     """Full-width letters are the same name once normalised."""
     assert protected.is_protected("Ｍｉｃｒｏｓｏｆｔ Ｅｄｇｅ")
     assert protected.is_protected("microsoft edge")
+
+
+def test_an_accent_typed_as_a_combining_mark_still_passes():
+    """Only invisible marks are refused: an accent written as a combining mark shows."""
+    config = removal.clean_config({"names": ["Café Studio"]})
+    assert config["names"] == ["Café Studio"]
 
 
 def test_ordinary_names_still_pass():

@@ -36,14 +36,39 @@ def slug(text: str) -> str:
     return cleaned[:40] or "software"
 
 
+# Unicode default-ignorable code points outside categories C and Z (those are refused
+# by category): they show nothing either.
+_IGNORABLE_RANGES = (
+    (0x034F, 0x034F),  # combining grapheme joiner
+    (0x115F, 0x1160),  # Hangul fillers
+    (0x17B4, 0x17B5),  # Khmer inherent vowels
+    (0x180B, 0x180F),  # Mongolian variation selectors
+    (0x3164, 0x3164),  # Hangul filler
+    (0xFE00, 0xFE0F),  # variation selectors
+    (0xFFA0, 0xFFA0),  # half-width Hangul filler
+    (0xE0100, 0xE01EF),  # variation selectors supplement
+)
+
+
+def _invisible(char: str) -> bool:
+    if char == " ":
+        return False
+    if unicodedata.category(char)[0] in "CZ":
+        return True
+    point = ord(char)
+    return any(low <= point <= high for low, high in _IGNORABLE_RANGES)
+
+
 def plain_name(name: str) -> bool:
     """A name made of visible characters and ordinary spaces only.
 
-    Invisible characters (soft hyphen, zero-width space, direction marks) can make
-    two names compare as different in Python and as equal in Windows PowerShell,
-    whose comparison depends on the culture: a protected program could slip through.
+    Invisible characters (soft hyphen, zero-width space, direction marks, variation
+    selectors, Hangul fillers) can make two names compare as different in Python and
+    as equal in Windows PowerShell, whose comparison depends on the culture: a
+    protected program could slip through. The script on the devices also compares
+    names ordinally; this refuses them before they get there.
     """
-    return all(char == " " or unicodedata.category(char)[0] not in "CZ" for char in name)
+    return not any(_invisible(char) for char in name)
 
 
 def clean_config(raw: dict) -> dict:

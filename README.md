@@ -422,6 +422,8 @@ On each device the script looks for the program by its **exact name** and remove
 
 The script runs as SYSTEM. Before it starts an uninstaller, it checks who can change it: if an account other than SYSTEM, TrustedInstaller, the Administrators group or one of its direct members owns it, can modify it, or can add a file to its folder (where a planted DLL would be loaded), it is **not run** and the device reports *not run, its uninstaller can be changed by a standard account*. Otherwise a standard user could replace it and have their own program run as SYSTEM. This happens with programs installed for the whole machine in a folder users can write to (`C:\ProgramData\…`, `C:\Tools\…`); programs in *Program Files* are not affected. Remove such a program by hand, or fix the rights of its folder first.
 
+An uninstall line the program declares goes through `cmd`, so the script judges the program `cmd` would start: up to the first space unless quoted, completed with `.com`, `.exe`, `.bat` or `.cmd` when it has no extension, and a bare name only from `System32` (`cmd` is started there). It does **not run** a line whose program it cannot find as a full path (*not run, its uninstaller cannot be found as a full path*), nor one with `&`, `|`, `<` or `>` outside quotes, which would start more than one program (*not run, its uninstall line would start more than one program*). A command you type in the tool may chain programs: only its first one is judged.
+
 The uninstallers the script recognised (`msiexec` for an MSI, the programs of NSIS, Inno Setup, WiX Burn and Squirrel) are started directly with the switches above, without `cmd`, and only from a full path to a file that exists: the file that runs is the one whose rights were checked, and a `%`, `^` or `&` in the name of its folder stays a plain character. A command the program declares, an uninstall string that is already silent and the command given in the rule go through `cmd`, as they were written.
 
 You do not have to say how the program was installed: by default (**Automatic**) the script looks in *Programs and features*, then in the Store, and recognises the installer from what it left on the device. Switches only come from the installer it recognised, never from trying at random. Some old programs have no silent uninstall at all: those cannot be removed automatically, by this tool or any other.
@@ -494,7 +496,7 @@ It is a part of its own because of what it needs: in the Entra app registration,
 
 ### Guardrails
 
-- **Protected software**: the tool refuses to remove what would break device management, security or Windows (the Intune agent, Company Portal, Defender, Edge WebView2, Microsoft 365 Apps, Visual C++ and .NET runtimes, hardware drivers…). Add your own entries in `config/protected.txt`, one per line: an exact name, or `re:` followed by a regular expression.
+- **Protected software**: the tool refuses to remove what would break device management, security or Windows (the Intune agent, Company Portal, Defender, Edge WebView2, Microsoft 365 Apps, Visual C++ and .NET runtimes, hardware drivers, the parts of Windows shipped as Store packages…). Names are compared exactly, ignoring case only, on the server and on the devices, and a name holding an invisible character is refused. Add your own entries in `config/protected.txt`, one per line: an exact name, or `re:` followed by a regular expression.
 - **Exact names only**: no wildcard, so a neighbouring program is never removed by mistake.
 - **Typed confirmation**, with the number of installations concerned.
 

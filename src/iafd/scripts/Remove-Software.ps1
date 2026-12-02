@@ -116,6 +116,17 @@ function Test-VersionWanted {
     return $false
 }
 
+function Test-NameWanted {
+    # Is this exactly one of the configured names, ignoring case only? Compared
+    # ordinally: -eq and -contains depend on the culture, which skips a soft hyphen or
+    # a variation selector, and would take another name for a configured one.
+    param([string]$Name)
+    foreach ($wanted in @($Config.names)) {
+        if ([string]::Equals([string]$wanted, $Name, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
 function Get-RegistryRoots {
     if ($Config.kind -eq 'user') {
         return @(@{ Hive = [Microsoft.Win32.RegistryHive]::CurrentUser; View = [Microsoft.Win32.RegistryView]::Default })
@@ -143,8 +154,7 @@ function Get-RegistrySoftware {
                 try {
                     $name = [string]$entry.GetValue('DisplayName')
                     if ([string]::IsNullOrWhiteSpace($name)) { continue }
-                    # -contains compares whole strings, ignoring case: an exact match only.
-                    if (-not (@($Config.names) -contains $name.Trim())) { continue }
+                    if (-not (Test-NameWanted -Name $name.Trim())) { continue }
                     $version = [string]$entry.GetValue('DisplayVersion')
                     if (-not (Test-VersionWanted -Version $version)) { continue }
                     $uninstallString = [string]$entry.GetValue('UninstallString')
@@ -177,8 +187,11 @@ function Get-RegistrySoftware {
 function Get-StoreSoftware {
     $found = @()
     foreach ($package in @(Get-AppxPackage -AllUsers)) {
-        if (-not (@($Config.names) -contains [string]$package.Name)) { continue }
+        if (-not (Test-NameWanted -Name ([string]$package.Name))) { continue }
         if (-not (Test-VersionWanted -Version ([string]$package.Version))) { continue }
+        # A package signed as part of Windows, or one Windows will not remove, is not
+        # software to take away: whatever its name, it is left alone.
+        if ([string]$package.SignatureKind -eq 'System' -or $package.NonRemovable -eq $true) { continue }
         $found += [pscustomobject]@{
             Name            = [string]$package.Name
             Version         = [string]$package.Version
@@ -230,14 +243,6 @@ function Split-UninstallString {
         return [pscustomobject]@{ File = $Matches[1].Trim(); Arguments = ([string]$Matches[2]).Trim() }
     }
     return $null
-}
-
-function Get-UninstallerPath {
-    # The program an uninstall string starts: "C:\a b\x.exe" /S -> C:\a b\x.exe
-    param([string]$UninstallString)
-    $parts = Split-UninstallString -UninstallString $UninstallString
-    if ($null -eq $parts) { return $null }
-    return $parts.File
 }
 
 function Test-NsisUninstaller {
@@ -387,24 +392,76 @@ function Get-WriteRisk {
     return $null
 }
 
+# The extensions cmd adds, in its order, to a program named without one.
+$ProgramExtensions = @('.com', '.exe', '.bat', '.cmd')
+
+function Get-LineProgramName {
+    # The program name cmd reads at the start of a line, after it has expanded %VAR%:
+    # between quotes, or up to the first space. $null when there is none.
+    param([string]$Line)
+    $text = [Environment]::ExpandEnvironmentVariables($Line).TrimStart()
+    if ($text -match '^"([^"]*)"') { return $Matches[1] }
+    if ($text -match '^([^\s"]+)') { return $Matches[1] }
+    return $null
+}
+
+function Resolve-LineProgram {
+    # The file cmd starts for a line: a full path to a file that exists, or $null when
+    # it cannot be told. cmd completes a name without extension (.com, .exe, .bat, .cmd)
+    # and looks for a bare name in its working folder first: Invoke-Plan starts it in
+    # System32, which only administrators change. Elsewhere (PATH) is not judged.
+    param([string]$Name)
+    # Characters cmd gives another meaning to, or no program path holds.
+    if ([string]::IsNullOrWhiteSpace($Name) -or $Name -match '[&|<>^(),;=/*?"]') { return $null }
+    if ($Name -match '^([A-Za-z]:\\|\\\\)') { $base = $Name }
+    elseif ($Name -notmatch '[\\:]') { $base = Join-Path $env:SystemRoot ('System32\' + $Name) }
+    else { return $null }   # a path relative to a folder that cannot be told
+    $extension = [System.IO.Path]::GetExtension($base).ToLowerInvariant()
+    if ($ProgramExtensions -contains $extension) { $candidates = @($base) }
+    else { $candidates = @($ProgramExtensions | ForEach-Object { $base + $_ }) }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
+}
+
+function Test-ChainedLine {
+    # Would cmd run or redirect more than the one program of this line? & | < > outside
+    # double quotes, once %VAR% are expanded.
+    param([string]$Line)
+    $outside = [regex]::Replace([Environment]::ExpandEnvironmentVariables($Line), '"[^"]*("|$)', '')
+    return ($outside -match '[&|<>]')
+}
+
 function Get-UnsafeUninstaller {
     # Why an administrator must not run this plan, or $null. A standard account that can
     # replace the uninstaller, or drop a DLL next to it, would have it run as SYSTEM.
+    # The reason starts with what the device report says, then ': ' and the detail.
     param($Plan)
     # Judge the very file that will start: a File is started as it is written, a line
     # goes through cmd, which expands %VAR% first.
     $path = $Plan.File
     if (-not $path) {
-        $path = Get-UninstallerPath -UninstallString $Plan.Line
-        if ([string]::IsNullOrWhiteSpace($path)) { return $null }
-        $path = [Environment]::ExpandEnvironmentVariables($path)
+        $line = [string]$Plan.Line
+        if ([string]::IsNullOrWhiteSpace($line)) { return $null }   # starts nothing
+        # A line read from the registry starts one program. A command typed in the tool
+        # is the administrator's own, chained programs included.
+        if ($Plan.Method -ne 'command' -and (Test-ChainedLine -Line $line)) {
+            return 'its uninstall line would start more than one program: & | < or > outside quotes'
+        }
+        $name = Get-LineProgramName -Line $line
+        $path = Resolve-LineProgram -Name $name
+        if ($null -eq $path) {
+            return ('its uninstaller cannot be found as a full path: ' + $name)
+        }
     }
-    # A bare program name is found in the Windows folders, which only administrators change.
+    # A File plan: Invoke-Plan starts only a full path to a file that exists.
     if (-not [System.IO.Path]::IsPathRooted($path)) { return $null }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     $risk = Get-WriteRisk -Path $path
     if ($null -eq $risk) { $risk = Get-WriteRisk -Path (Split-Path -Parent $path) -Folder }
-    return $risk
+    if ($null -eq $risk) { return $null }
+    return ('its uninstaller can be changed by a standard account: ' + $risk)
 }
 
 function Get-PlanDescription {
@@ -446,9 +503,11 @@ function Invoke-Plan {
         $process = [System.Diagnostics.Process]::Start($start)
     }
     else {
-        # cmd /s /c "<line>" runs the line exactly as written, quotes included.
+        # cmd /s /c "<line>" runs the line exactly as written, quotes included. It starts
+        # in System32: a bare program name is found there first, where it was judged.
         $arguments = '/d /s /c "' + $Plan.Line + '"'
-        $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList $arguments -PassThru -WindowStyle Hidden
+        $system32 = Join-Path $env:SystemRoot 'System32'
+        $process = Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList $arguments -WorkingDirectory $system32 -PassThru -WindowStyle Hidden
     }
     # Reading the handle now is what makes ExitCode available once the process has ended.
     $null = $process.Handle
@@ -490,8 +549,9 @@ function Remove-RegistrySoftware {
         $risk = $null
         if ($elevated) { $risk = Get-UnsafeUninstaller -Plan $plan }
         if ($risk) {
-            Write-Log ($label + ': not run, its uninstaller can be changed by a standard account: ' + $risk)
-            Write-Output ($label + ': not run, its uninstaller can be changed by a standard account')
+            # The log has the detail, the device report what it means.
+            Write-Log ($label + ': not run, ' + $risk)
+            Write-Output ($label + ': not run, ' + ($risk -split ': ', 2)[0])
             $failed++
             continue
         }
@@ -534,20 +594,41 @@ function Remove-StoreSoftware {
             $failed++
         }
     }
-    # Also remove the copy kept for future user profiles.
-    try {
-        foreach ($provisioned in @(Get-AppxProvisionedPackage -Online)) {
-            if (@($Config.names) -contains [string]$provisioned.DisplayName) {
-                Remove-AppxProvisionedPackage -Online -PackageName $provisioned.PackageName -ErrorAction Stop | Out-Null
-                Write-Log ($provisioned.PackageName + ': provisioned package removed')
-            }
-        }
-    }
+    # Also remove the copy kept for future user profiles, in the versions chosen.
+    $provisionedPackages = @()
+    try { $provisionedPackages = @(Get-AppxProvisionedPackage -Online) }
     catch {
-        Write-Log ('Provisioned packages: ' + $_.Exception.Message)
+        Write-Log ('Provisioned packages could not be listed: ' + $_.Exception.Message)
+        Write-Output ('Provisioned packages could not be listed: ' + $_.Exception.Message)
+        $failed++
+    }
+    foreach ($provisioned in $provisionedPackages) {
+        if (-not (Test-NameWanted -Name ([string]$provisioned.DisplayName))) { continue }
+        if (-not (Test-VersionWanted -Version (Get-ProvisionedVersion -Package $provisioned))) { continue }
+        try {
+            Remove-AppxProvisionedPackage -Online -PackageName $provisioned.PackageName -ErrorAction Stop | Out-Null
+            Write-Log ($provisioned.PackageName + ': provisioned package removed')
+        }
+        catch {
+            Write-Log ($provisioned.PackageName + ': ' + $_.Exception.Message)
+            Write-Output ($provisioned.DisplayName + ' (provisioned): ' + $_.Exception.Message)
+            $failed++
+        }
     }
     if ($failed -gt 0) { return 1 }
     return 0
+}
+
+function Get-ProvisionedVersion {
+    # The version of a provisioned package; without one, the second part of its name
+    # (Name_Version_Architecture_ResourceId_PublisherId).
+    param($Package)
+    $version = [string]$Package.Version
+    if ([string]::IsNullOrWhiteSpace($version)) {
+        $parts = ([string]$Package.PackageName).Split('_')
+        if ($parts.Count -ge 2) { $version = $parts[1] }
+    }
+    return $version
 }
 
 function Invoke-Main {
