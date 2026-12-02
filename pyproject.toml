@@ -10,7 +10,10 @@ requires-python = ">=3.12"
 dependencies = [
     "cryptography>=44",
     "fastapi>=0.165",
-    "httpx>=0.28",
+    # The download guard sets a private attribute of these two (download.guarded_transport):
+    # a new major version is taken by hand, once that is checked again.
+    "httpcore>=1.0,<2",
+    "httpx>=0.28,<1",
     "msal>=1.31",
     "olefile>=0.47",
     "pefile>=2024.8.26",
