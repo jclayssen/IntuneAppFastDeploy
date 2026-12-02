@@ -31,6 +31,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Privacy and security](#privacy-and-security)
 - [Troubleshooting](#troubleshooting)
 - [Limits](#limits)
+- [Technologies used](#technologies-used)
 - [Development](#development)
 - [Adding a language](#adding-a-language)
 
@@ -461,7 +462,7 @@ A rule created with **Duration: One-off** ("One-off: closed automatically once t
   - the inventory shows the software on none of those listed devices;
   - and on none of the devices the tool knows the rule targets, even those Intune does not list yet: a device picked one by one that still has the software keeps the rule (Intune can take up to an hour to take a new member of the group into account), and so does any device that still has it when the rule targets All devices or All users.
 - **The risk**: a device of an existing group the rule targets, which never checked in, may not be listed by Intune, so it is not waited for (the tool does not read the members of those groups). If a device matters, end the rule by hand once it has acted.
-- **It is not ended** when its status report cannot be read: that rule is kept until the next daily check, and the container log says why. When the inventory cannot be read, or is empty or incomplete (the device-by-device fallback stopped at 200 devices), no rule is ended: that day's check does not count, the next sign-in tries again, and the container log says why. If Intune answers that the status report does not exist, the tool checks whether the application still exists before treating it as gone. A check also stops, without counting, when the session of the administrator who started it ends (signed out or expired).
+- **It is not ended** when its status report cannot be read: that rule is kept until the next daily check, and the container log says why. When the inventory cannot be read, or is empty or incomplete (the device-by-device fallback stopped at 200 devices), no rule is ended: that day's check does not count, the next sign-in tries again, and the container log says why. If Intune answers that the status report does not exist, the tool checks whether the application still exists before treating it as gone. The devices that have the software are read one request per version Intune lists for it; past 100 versions the tool does not read them and keeps the rule; picking devices one by one for that software says so instead of listing them. A check also stops, without counting, when the session of the administrator who started it ends (signed out or expired).
 - **If a deletion is refused (403)** before the application is deleted, its assignments are put back as the rule stores them, that day's check does not count and the next sign-in tries again.
 - **A rule with a device group** is left for an administrator allowed to delete groups (the permissions of [picking devices one by one](#picking-devices-one-by-one)): when the one who signed in cannot delete its group, the rule is kept and that day's check does not count.
 
@@ -656,7 +657,7 @@ The applications are then handled **one after the other, each on its own**: one 
 
 <img src="docs/screenshots/en/26-updates-pushed.png" alt="Updates tab after a push: the Pushing the updates panel shows 7-Zip and Notepad++ done, each with a View the rule link, and the active update rules now list 7-Zip, Google Chrome and Notepad++" width="780">
 
-**What the server checks.** The browser only says which application (winget Id and scope) and which devices. The server checks each Id, refuses a device that has not reported this update to the collection (reading Intune again when what it holds is more than five minutes old), and takes the version to install and the name from what the devices reported, never from the browser. The version is the highest one reported in the machine scope; in the user scope, where what a device reports is in its user's hands, it is the version most of the pushed devices reported (the higher one on a tie), so one user reporting an inflated version cannot make the update fail on every device of the rule. At most **20 applications** per push and **2000 devices** per application; the page says so before sending.
+**What the server checks.** The browser only says which application (winget Id and scope) and which devices. The server checks each Id, refuses a device that has not reported this update to the collection (reading Intune again when what it holds is more than five minutes old), and takes the version to install and the name from what the devices reported, never from the browser. In the machine scope the version is the highest one the pushed devices report (reports older than 3 days only count when all of them are old). In the user scope, where what a device reports is in its user's hands, it is the version most of the pushed devices reported (the lower one on a tie; `2` and `2.0` are one version), and never one above the highest version at least two devices with a recent report reach: one user reporting an inflated version cannot make the update fail on every device of the rule. An application that already has a rule gets the new devices; in the user scope its version is raised only up to what two devices reach, it is brought down to that when it was above it (a rule started from one device's report), and it stays as it is when no second device reports the application; the confirmation says so. Two devices of the same person can still back a version. At most **20 applications** per push and **2000 devices** per application; the page says so before sending.
 
 **An application that already has an active rule** for the same scope gets its devices added to that rule instead of a second Intune application. When the version reported is higher than the rule's, the rule's target is raised too: its description and its detection and requirement scripts are changed in Intune, without uploading anything again.
 
@@ -1062,6 +1063,49 @@ docker compose logs -f app
 - Detection rules based on a script are copied as they are.
 - Requirement rules (script, file, registry), dependencies and return codes are not edited by the tool: an update copies the existing ones. See [Advanced settings](#advanced-settings) for what can be set.
 - The oldest version is deleted from Intune when a third one is published (unless you untick the box).
+
+## Technologies used
+
+The tool is a small web application in a Docker container. Each piece was chosen so that it runs on any machine with Docker, needs no Windows server, and depends on as few third-party components as possible.
+
+### The application
+
+| Technology | What it does here | Why this one |
+|---|---|---|
+| [Python](https://www.python.org/) 3.12 or later (3.15 in the image) | The whole server | The libraries that read MSI and EXE files and build the `.intunewin` exist in Python and run on Linux: no Windows machine is needed to package an application. |
+| [FastAPI](https://fastapi.tiangolo.com/) and [Uvicorn](https://www.uvicorn.org/) | The HTTP API, and serving the files of the interface | A small, widely used web framework where each route declares what it accepts; Uvicorn is the server that runs it. |
+| [python-multipart](https://github.com/Kludex/python-multipart) | Receiving an installer sent with **choose a file** | What FastAPI uses to read a file upload. |
+| [httpx](https://www.python-httpx.org/) | Every call to Microsoft Graph, the upload to the Azure storage Intune designates, the download of installers | Explicit timeouts, and streamed downloads: a large installer is written to disk as it arrives instead of being held in memory. |
+| [MSAL for Python](https://learn.microsoft.com/en-us/entra/msal/python/) | Microsoft sign-in (authorization code flow with PKCE) | Microsoft's own library for Entra ID: sign-in, tokens and their renewal are not written by hand. |
+| [olefile](https://github.com/decalage2/olefile) | Reading an MSI | An MSI is an OLE compound file. olefile reads its `Property` table (name, version, product code, upgrade code) without `msiexec`, which only exists on Windows. |
+| [pefile](https://github.com/erocarrera/pefile) | Reading an EXE | Reads the version information of a Windows executable and finds the marks left by Inno Setup, NSIS, WiX Burn, InstallShield, Advanced Installer or Squirrel, so the silent switch can be proposed. |
+| [cryptography](https://cryptography.io/) | Building the `.intunewin` | The package is encrypted with AES-256-CBC and signed with HMAC-SHA256, as Intune expects. This replaces Microsoft's *IntuneWinAppUtil*, which only runs on Windows. |
+| [Microsoft Graph](https://learn.microsoft.com/en-us/graph/overview), beta endpoint | Everything the tool reads or changes in Intune and Entra ID | The only API of Intune. The beta endpoint is the one the Intune admin center itself uses, and some resources the tool needs, such as detection and remediation scripts, exist only there. Each call is checked against its reference page (see [Microsoft Graph reference](#microsoft-graph-reference)). |
+| HTML, CSS and JavaScript, with no framework | The interface | No build step and no npm package: the browser runs the files of `src/iafd/static/` as they are. Nothing to compile, fewer third-party dependencies, and a strict Content Security Policy (`default-src 'self'`), since nothing is loaded from anywhere else. |
+| JSON files | The texts of the interface (`src/iafd/locales/`) and the local state (`config/`) | Readable, and backed up like any other file, with no database to install. A language is one file. |
+| Windows PowerShell 5.1 | The scripts Intune runs on the devices (removals, script models) | The version present on every Windows 10 and 11 device: nothing to install on the devices. |
+
+### Packaging and running
+
+| Technology | What it does here | Why this one |
+|---|---|---|
+| [Docker](https://www.docker.com/) and Docker Compose | Running the tool | One `docker-compose.yml` file is the whole installation, the same on Windows, macOS and Linux. The container runs as an unprivileged user with every Linux capability dropped. |
+| `python:3.15-slim` | Base of the image | A small official Debian image: fewer packages, so fewer flaws to patch. |
+| [GitHub Container Registry](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-container-registry) (`ghcr.io`) | Hosting the published image | Next to the code, free for a public repository, and `docker compose pull` fetches it without an account. |
+| [Caddy](https://caddyserver.com/) (`caddy:2-alpine`), optional | The [HTTPS front door](#running-on-a-server-with-https) | Gets and renews its certificates by itself (its own authority, or Let's Encrypt) from a configuration of a few lines, written inside `docker-compose.yml`. Neither downloaded nor started without the `https` profile. |
+
+### Development and quality
+
+| Technology | What it does here | Why this one |
+|---|---|---|
+| [uv](https://docs.astral.sh/uv/) | Installing the dependencies, locally and in the image | Fast, and it records the exact tested version of every dependency in `uv.lock`: the image installs exactly what passed the tests (`uv sync --frozen`). |
+| [Ruff](https://docs.astral.sh/ruff/) | Lint and formatting of the Python code | One fast tool instead of several; it also applies the security rules of Bandit (`S`). |
+| [pytest](https://docs.pytest.org/) | Python tests | With an Intune simulated in memory (`tests/fake_intune.py`): the tests and the demo run without a tenant. |
+| [Pester](https://pester.dev/) and [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Tests of the device scripts | They run on a real Windows in CI, under Windows PowerShell 5.1, against fake software and real installers: scripts that run as SYSTEM on the devices are tested where they run. |
+| [Playwright](https://playwright.dev/) (Node.js) | The screenshots of this README | Taken from the demo, which starts from the same data every time: the pictures can be made again after any change to a screen. |
+| [GitHub Actions](https://docs.github.com/actions) | Tests, image build, publication | Each pull request is tested, and its image is built and started; each merge into `main`, and every Monday, publishes the image. |
+| [CodeQL](https://codeql.github.com/), [Semgrep](https://semgrep.dev/), [gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [Grype](https://github.com/anchore/grype), [zizmor](https://docs.zizmor.sh/) | Security scans | Free scanners, each for a different risk: the code (CodeQL, Semgrep), secrets committed at any time (gitleaks), dependencies with a known flaw (OSV-Scanner), the packages of the published image (Grype), the workflow files (zizmor). |
+| [Renovate](https://docs.renovatebot.com/) | Keeping dependencies up to date | Opens a pull request for each new version of a dependency, of the base image or of an Action, at once for a security fix. It never merges: a person reviews each one. |
 
 ## Development
 

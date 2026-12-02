@@ -149,9 +149,20 @@ class RemovalSweeper(DailyCheck):
                 )
                 return False
             return True  # its application is gone: only the rule is left to clean
-        with_software = set(
-            publish.removal_devices(graph, inventory.groups, inventory.owners, rule["config"])
-        )
+        try:
+            found = publish.removal_devices(
+                graph, inventory.groups, inventory.owners, rule["config"]
+            )
+        except removal.RemovalError:
+            # Its devices are not known: nothing may be judged on them.
+            log.warning(
+                "removal rule %s kept: its software has more than %d versions whose "
+                "devices would be read one by one",
+                rule["id"],
+                publish.MAX_VERSION_READS,
+            )
+            return False
+        with_software = set(found)
         # Intune only lists the devices it has heard from: wait for the ones the tool knows.
         if removal.known_target_has_software(rule, with_software):
             return False

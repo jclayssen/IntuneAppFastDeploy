@@ -133,6 +133,22 @@ def test_software_outside_the_targets_does_not_keep_the_rule(client):
     assert rule_ids(client) == []
 
 
+def test_a_rule_whose_software_has_too_many_versions_to_read_is_kept(client, caplog, monkeypatch):
+    """Past the bound, the devices are not known: the rule is not judged, so it stays."""
+    from iafd import publish
+
+    intune = client.app.state.intune
+    rule_id = picked_rule(client, "PC-COMPTA-02")
+    sync(client)  # the software is left on a device the rule never targeted
+    monkeypatch.setattr(publish, "MAX_VERSION_READS", 0)
+    sign_in(client)
+    assert rule_id in intune.apps and rule_ids(client) == [rule_id]
+    assert [r.getMessage() for r in warnings_logged(caplog)] == [
+        f"removal rule {rule_id} kept: its software has more than 0 versions whose "
+        "devices would be read one by one"
+    ]
+
+
 def test_a_rule_is_kept_while_a_listed_device_is_pending(client):
     intune = client.app.state.intune
     rule_id = create_rule(client)

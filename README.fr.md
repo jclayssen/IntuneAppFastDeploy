@@ -31,6 +31,7 @@ Vous collez le lien du nouvel installeur, l'outil le télécharge, lit ce qu'il 
 - [Confidentialité et sécurité](#confidentialité-et-sécurité)
 - [Dépannage](#dépannage)
 - [Limites](#limites)
+- [Technologies utilisées](#technologies-utilisées)
 - [Développement](#développement)
 - [Ajouter une langue](#ajouter-une-langue)
 
@@ -463,7 +464,7 @@ Une règle créée avec **Durée : Ponctuelle** (« Ponctuelle : clôturée auto
   - l'inventaire ne montre le logiciel sur aucun de ces postes listés ;
   - ni sur aucun des postes que l'outil sait visés par la règle, même ceux qu'Intune ne liste pas encore : un poste choisi un par un qui a encore le logiciel garde la règle (Intune peut mettre jusqu'à une heure à prendre en compte un nouveau membre du groupe), de même que tout poste qui l'a encore quand la règle vise tous les appareils ou tous les utilisateurs.
 - **Le risque** : un poste d'un groupe existant visé par la règle, qui ne s'est jamais connecté, peut ne pas être listé par Intune, et n'est donc pas attendu (l'outil ne lit pas les membres de ces groupes). Si un poste compte, terminez la règle à la main une fois qu'il a agi.
-- **Elle n'est pas terminée** quand son rapport d'état ne peut pas être lu : cette règle est gardée jusqu'à la vérification du lendemain, et le journal du conteneur dit pourquoi. Quand l'inventaire ne peut pas être lu, ou qu'il est vide ou incomplet (la lecture poste par poste s'est arrêtée à 200 postes), aucune règle n'est terminée : la vérification du jour ne compte pas, la connexion suivante réessaie, et le journal du conteneur dit pourquoi. Si Intune répond que le rapport d'état n'existe pas, l'outil vérifie si l'application existe encore avant de la tenir pour disparue. Une vérification s'arrête aussi, sans compter, quand la session de l'administrateur qui l'a lancée se termine (déconnexion ou expiration).
+- **Elle n'est pas terminée** quand son rapport d'état ne peut pas être lu : cette règle est gardée jusqu'à la vérification du lendemain, et le journal du conteneur dit pourquoi. Quand l'inventaire ne peut pas être lu, ou qu'il est vide ou incomplet (la lecture poste par poste s'est arrêtée à 200 postes), aucune règle n'est terminée : la vérification du jour ne compte pas, la connexion suivante réessaie, et le journal du conteneur dit pourquoi. Si Intune répond que le rapport d'état n'existe pas, l'outil vérifie si l'application existe encore avant de la tenir pour disparue. Les postes qui ont le logiciel sont lus à raison d'une requête par version qu'Intune liste pour lui ; au-delà de 100 versions, l'outil ne les lit pas et garde la règle ; le choix des postes un par un pour ce logiciel le dit au lieu de les lister. Une vérification s'arrête aussi, sans compter, quand la session de l'administrateur qui l'a lancée se termine (déconnexion ou expiration).
 - **Si une suppression est refusée (403)** avant que l'application soit supprimée, ses affectations sont remises telles que la règle les enregistre, la vérification du jour ne compte pas et la connexion suivante réessaie.
 - **Une règle avec un groupe de postes** est laissée à un administrateur autorisé à supprimer des groupes (les autorisations du [choix des postes un par un](#choisir-les-postes-un-par-un)) : quand celui qui s'est connecté ne peut pas supprimer son groupe, la règle est gardée et la vérification du jour ne compte pas.
 
@@ -658,7 +659,7 @@ Les applications sont alors traitées **l'une après l'autre, chacune séparéme
 
 <img src="docs/screenshots/fr/26-updates-pushed.png" alt="Onglet Mises à jour après un déploiement : le panneau Déploiement des mises à jour montre 7-Zip et Notepad++ terminés, chacun avec un lien Voir la règle, et les règles de mise à jour actives listent maintenant 7-Zip, Google Chrome et Notepad++" width="780">
 
-**Ce que le serveur vérifie.** Le navigateur ne dit que quelle application (Id winget et portée) et quels postes. Le serveur vérifie chaque Id, refuse un poste qui n'a pas signalé cette mise à jour à la collecte (en relisant Intune quand ce qu'il a date de plus de cinq minutes), et prend la version à installer et le nom dans ce que les postes ont rapporté, jamais dans le navigateur. La version est la plus haute rapportée dans la portée machine ; dans la portée utilisateur, où ce que rapporte un poste est entre les mains de son utilisateur, c'est la version que la plupart des postes déployés ont rapportée (la plus haute en cas d'égalité) : un utilisateur qui rapporte une version gonflée ne peut pas faire échouer la mise à jour sur tous les postes de la règle. Au plus **20 applications** par déploiement et **2000 appareils** par application ; la page le signale avant l'envoi.
+**Ce que le serveur vérifie.** Le navigateur ne dit que quelle application (Id winget et portée) et quels postes. Le serveur vérifie chaque Id, refuse un poste qui n'a pas signalé cette mise à jour à la collecte (en relisant Intune quand ce qu'il a date de plus de cinq minutes), et prend la version à installer et le nom dans ce que les postes ont rapporté, jamais dans le navigateur. Dans la portée machine, la version est la plus haute que rapportent les postes déployés (les rapports de plus de 3 jours ne comptent que si tous le sont). Dans la portée utilisateur, où ce que rapporte un poste est entre les mains de son utilisateur, c'est la version que la plupart des postes déployés ont rapportée (la plus basse en cas d'égalité ; `2` et `2.0` sont une même version), et jamais une version au-dessus de la plus haute qu'atteignent au moins deux postes au rapport récent : un utilisateur qui rapporte une version gonflée ne peut pas faire échouer la mise à jour sur tous les postes de la règle. Une application qui a déjà une règle reçoit les nouveaux postes ; dans la portée utilisateur, sa version n'est relevée que jusqu'à ce qu'atteignent deux postes, elle y est ramenée si elle était au-dessus (une règle partie du rapport d'un seul poste), et elle reste telle quelle quand aucun deuxième poste ne rapporte l'application ; la confirmation le dit. Deux postes d'une même personne peuvent encore appuyer une version. Au plus **20 applications** par déploiement et **2000 appareils** par application ; la page le signale avant l'envoi.
 
 **Une application qui a déjà une règle active** pour la même portée voit ses postes ajoutés à cette règle au lieu d'une deuxième application Intune. Quand la version signalée est plus haute que celle de la règle, la cible de la règle est relevée aussi : sa description et ses scripts de détection et de condition sont modifiés dans Intune, sans rien renvoyer.
 
@@ -1064,6 +1065,49 @@ docker compose logs -f app
 - Les règles de détection par script sont recopiées telles quelles.
 - Les règles de prérequis (script, fichier, registre), les dépendances et les codes de retour ne sont pas modifiés par l'outil : une mise à jour recopie ceux qui existent. Voir [Paramètres avancés](#paramètres-avancés) pour ce qui peut être réglé.
 - La version la plus ancienne est supprimée d'Intune quand une troisième est publiée (sauf si vous décochez la case).
+
+## Technologies utilisées
+
+L'outil est une petite application web dans un conteneur Docker. Chaque brique a été choisie pour qu'il tourne sur n'importe quelle machine équipée de Docker, sans serveur Windows, et dépende du moins de composants tiers possible.
+
+### L'application
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [Python](https://www.python.org/) 3.12 ou plus récent (3.15 dans l'image) | Tout le serveur | Les bibliothèques qui lisent les fichiers MSI et EXE et fabriquent le `.intunewin` existent en Python et fonctionnent sous Linux : aucune machine Windows n'est nécessaire pour empaqueter une application. |
+| [FastAPI](https://fastapi.tiangolo.com/) et [Uvicorn](https://www.uvicorn.org/) | L'API HTTP, et la mise à disposition des fichiers de l'interface | Un framework web léger et très répandu, où chaque route déclare ce qu'elle accepte ; Uvicorn est le serveur qui le fait tourner. |
+| [python-multipart](https://github.com/Kludex/python-multipart) | La réception d'un installeur envoyé avec **choisir un fichier** | Ce que FastAPI utilise pour lire un fichier envoyé. |
+| [httpx](https://www.python-httpx.org/) | Tous les appels à Microsoft Graph, l'envoi vers le stockage Azure désigné par Intune, le téléchargement des installeurs | Des délais d'attente explicites, et des téléchargements en flux : un gros installeur est écrit sur le disque au fur et à mesure au lieu d'être gardé en mémoire. |
+| [MSAL pour Python](https://learn.microsoft.com/fr-fr/entra/msal/python/) | La connexion Microsoft (flux par code d'autorisation avec PKCE) | La bibliothèque de Microsoft pour Entra ID : la connexion, les jetons et leur renouvellement ne sont pas écrits à la main. |
+| [olefile](https://github.com/decalage2/olefile) | La lecture d'un MSI | Un MSI est un fichier composé OLE. olefile lit sa table `Property` (nom, version, code produit, code de mise à niveau) sans `msiexec`, qui n'existe que sous Windows. |
+| [pefile](https://github.com/erocarrera/pefile) | La lecture d'un EXE | Lit les informations de version d'un exécutable Windows et repère les traces laissées par Inno Setup, NSIS, WiX Burn, InstallShield, Advanced Installer ou Squirrel, pour proposer le commutateur silencieux. |
+| [cryptography](https://cryptography.io/) | La fabrication du `.intunewin` | Le paquet est chiffré en AES-256-CBC et signé en HMAC-SHA256, comme Intune l'attend. Cela remplace l'outil *IntuneWinAppUtil* de Microsoft, qui ne fonctionne que sous Windows. |
+| [Microsoft Graph](https://learn.microsoft.com/fr-fr/graph/overview), point de terminaison beta | Tout ce que l'outil lit ou modifie dans Intune et Entra ID | La seule API d'Intune. Le point de terminaison beta est celui qu'utilise le centre d'administration Intune lui-même, et certaines ressources dont l'outil a besoin, comme les scripts de détection et de remédiation, n'existent que là. Chaque appel est vérifié sur sa page de référence (voir [Référence Microsoft Graph](#référence-microsoft-graph)). |
+| HTML, CSS et JavaScript, sans framework | L'interface | Pas d'étape de compilation ni de paquet npm : le navigateur exécute tels quels les fichiers de `src/iafd/static/`. Rien à compiler, moins de dépendances tierces, et une politique de sécurité du contenu stricte (`default-src 'self'`), puisque rien n'est chargé d'ailleurs. |
+| Fichiers JSON | Les textes de l'interface (`src/iafd/locales/`) et l'état local (`config/`) | Lisibles, sauvegardés comme n'importe quel fichier, sans base de données à installer. Une langue tient en un fichier. |
+| Windows PowerShell 5.1 | Les scripts qu'Intune exécute sur les postes (désinstallations, modèles de scripts) | La version présente sur tous les postes Windows 10 et 11 : rien à installer sur les postes. |
+
+### Empaquetage et exécution
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [Docker](https://www.docker.com/) et Docker Compose | L'exécution de l'outil | Un seul fichier `docker-compose.yml` constitue toute l'installation, identique sous Windows, macOS et Linux. Le conteneur tourne avec un utilisateur sans privilèges et sans aucune capacité Linux. |
+| `python:3.15-slim` | La base de l'image | Une petite image Debian officielle : moins de paquets, donc moins de failles à corriger. |
+| [GitHub Container Registry](https://docs.github.com/fr/packages/working-with-a-github-packages-registry/working-with-the-container-registry) (`ghcr.io`) | L'hébergement de l'image publiée | À côté du code, gratuit pour un dépôt public, et `docker compose pull` la récupère sans compte. |
+| [Caddy](https://caddyserver.com/) (`caddy:2-alpine`), facultatif | Le [frontal HTTPS](#sur-un-serveur-en-https) | Obtient et renouvelle ses certificats tout seul (sa propre autorité, ou Let's Encrypt) à partir d'une configuration de quelques lignes, écrite dans `docker-compose.yml`. Ni téléchargé ni démarré sans le profil `https`. |
+
+### Développement et qualité
+
+| Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
+|---|---|---|
+| [uv](https://docs.astral.sh/uv/) | L'installation des dépendances, en local et dans l'image | Rapide, et il enregistre dans `uv.lock` la version exacte testée de chaque dépendance : l'image installe exactement ce qui a passé les tests (`uv sync --frozen`). |
+| [Ruff](https://docs.astral.sh/ruff/) | L'analyse et la mise en forme du code Python | Un seul outil rapide au lieu de plusieurs ; il applique aussi les règles de sécurité de Bandit (`S`). |
+| [pytest](https://docs.pytest.org/) | Les tests Python | Avec un Intune simulé en mémoire (`tests/fake_intune.py`) : les tests et la démo tournent sans locataire. |
+| [Pester](https://pester.dev/) et [PSScriptAnalyzer](https://github.com/PowerShell/PSScriptAnalyzer) | Les tests des scripts des postes | Ils tournent sur un vrai Windows dans la CI, sous Windows PowerShell 5.1, avec de faux logiciels et de vrais installeurs : des scripts qui s'exécutent en SYSTEM sur les postes sont testés là où ils s'exécutent. |
+| [Playwright](https://playwright.dev/) (Node.js) | Les captures d'écran de ce README | Prises sur la démo, qui repart toujours des mêmes données : les images peuvent être refaites après toute modification d'un écran. |
+| [GitHub Actions](https://docs.github.com/fr/actions) | Tests, construction de l'image, publication | Chaque pull request est testée, et son image est construite et démarrée ; chaque fusion dans `main`, et chaque lundi, publie l'image. |
+| [CodeQL](https://codeql.github.com/), [Semgrep](https://semgrep.dev/), [gitleaks](https://github.com/gitleaks/gitleaks), [OSV-Scanner](https://google.github.io/osv-scanner/), [Grype](https://github.com/anchore/grype), [zizmor](https://docs.zizmor.sh/) | Analyses de sécurité | Des analyseurs gratuits, chacun pour un risque différent : le code (CodeQL, Semgrep), les secrets ajoutés à n'importe quel moment de l'historique (gitleaks), les dépendances ayant une faille connue (OSV-Scanner), les paquets de l'image publiée (Grype), les fichiers de workflow (zizmor). |
+| [Renovate](https://docs.renovatebot.com/) | Le maintien à jour des dépendances | Ouvre une pull request pour chaque nouvelle version d'une dépendance, de l'image de base ou d'une Action, immédiatement pour un correctif de sécurité. Il ne fusionne jamais : une personne relit chacune. |
 
 ## Développement
 
