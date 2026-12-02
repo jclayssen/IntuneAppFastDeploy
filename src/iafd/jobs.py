@@ -21,14 +21,20 @@ from .removal import RemovalError
 from .store import StoreError
 from .updaterule import UpdateError
 
+# Seconds a job is kept once it last did something or its owner last looked at it, and
+# at most since it was created (a page left polling a review must not keep it for good).
 JOB_TTL = 6 * 3600
-# Each job can hold several copies of an installer on disk (file, zip, encrypted copy).
+MAX_JOB_AGE = 24 * 3600
+# Each job can hold several copies of an installer on disk (see COPIES_ON_DISK).
 MAX_JOBS_PER_USER = 3
 # Downloads and publications running at once, all people together (MAX_BUSY_JOBS).
 MAX_BUSY_JOBS = 8
 MIN_FREE_BYTES = 1024**3
-# The installer, its zip and the encrypted copy can all be on disk while a package is built.
-COPIES_ON_DISK = 3
+# Copies of an installer one job can hold on disk at once: the installer itself, the
+# encrypted package for Intune, and either a second package being built (its zip and its
+# encrypted copy: the one that also removes the older version) or that second package and
+# the .intunewin handed out for a download.
+COPIES_ON_DISK = 4
 # packaging: a .intunewin is being built for a download (see web.job_intunewin).
 BUSY = ("running", "publishing", "packaging")
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -57,6 +63,9 @@ class Job:
     result: dict = field(default_factory=dict)
     data: dict = field(default_factory=dict)  # server-side only, never sent to the browser
     created: float = field(default_factory=time.time)
+    # Last time the job started, finished or was claimed, or its owner read it: JOB_TTL
+    # counts from here, so a long publication that just ended keeps its result.
+    active: float = field(default_factory=time.time)
     reserved: int = 0  # bytes of disk this job may still fill, see JobManager.reserve
 
     def set_step(self, step: str) -> None:
@@ -105,6 +114,12 @@ def describe_graph_error(exc: GraphError) -> dict:
     return {"code": code, "detail": f"{exc.code}: {exc.message}"}
 
 
+def _expired(job: Job, now: float) -> bool:
+    """Nothing done or looked at for JOB_TTL, or created MAX_JOB_AGE ago; never while busy."""
+    too_old = job.active < now - JOB_TTL or job.created < now - MAX_JOB_AGE
+    return too_old and job.state not in BUSY
+
+
 def _disk_used(path: Path) -> int:
     """Bytes held by the files under ``path`` (0 once it is gone)."""
     try:
@@ -120,7 +135,9 @@ class JobManager:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._reserve_lock = threading.Lock()
-        work_dir.mkdir(parents=True, exist_ok=True)
+        # Holds the installers and their keys: private to the account the tool runs as. Only
+        # when it is created: a WORK_DIR set by mistake to a shared folder is not changed.
+        work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Remove only directories this process could have created as job workspaces.
         # Never recursively delete WORK_DIR itself: a mistaken WORK_DIR setting must
         # not erase an unrelated directory such as /config or /tmp at startup.
@@ -200,21 +217,19 @@ class JobManager:
             if job.state != expected:
                 return False
             job.state = state
+            job.active = time.time()
             return True
 
     def get(self, job_id: str, owner: str) -> Job | None:
         expired = None
         with self._lock:
             job = self._jobs.get(job_id)
-            if (
-                job
-                and job.owner == owner
-                and job.created < time.time() - JOB_TTL
-                and job.state not in BUSY
-            ):
+            if job and job.owner == owner and _expired(job, time.time()):
                 expired = self._jobs.pop(job.id)
             elif not job or job.owner != owner:
                 return None
+            else:
+                job.active = time.time()
         if expired:
             shutil.rmtree(expired.work_dir, ignore_errors=True)
             return None
@@ -235,11 +250,9 @@ class JobManager:
         shutil.rmtree(job.work_dir, ignore_errors=True)
 
     def purge(self) -> None:
-        limit = time.time() - JOB_TTL
+        now = time.time()
         with self._lock:
-            old = [
-                job for job in self._jobs.values() if job.created < limit and job.state not in BUSY
-            ]
+            old = [job for job in self._jobs.values() if _expired(job, now)]
             for job in old:
                 self._jobs.pop(job.id, None)
         for job in old:
@@ -249,6 +262,7 @@ class JobManager:
         """Run ``work`` in a thread; any exception becomes a readable job error."""
         job.state = busy_state
         job.error = None
+        job.active = time.time()
 
         def target() -> None:
             try:
@@ -261,6 +275,7 @@ class JobManager:
                 # A failed publish can be retried from the review screen.
                 job.state = "ready" if busy_state == "publishing" else "error"
             finally:
+                job.active = time.time()
                 if job.state in ("done", "error"):
                     shutil.rmtree(job.work_dir, ignore_errors=True)
 

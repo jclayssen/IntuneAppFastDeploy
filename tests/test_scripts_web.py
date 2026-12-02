@@ -182,6 +182,16 @@ def test_a_bad_form_asks_nothing_of_intune(client):
     assert len(intune.calls) == calls
 
 
+@pytest.mark.parametrize("script", ["exit 0", ["exit 0"], 1])
+def test_a_script_that_is_not_an_object_is_refused_as_a_bad_form(client, script):
+    intune = client.app.state.intune
+    calls = len(intune.calls)
+    answer = client.post("/api/scripts", json={"script": script})
+    assert answer.status_code == 400
+    assert answer.json()["error"]["code"] == "error.script_bad_form"
+    assert len(intune.calls) == calls
+
+
 def test_change_a_script_sends_only_what_changed(client):
     intune = client.app.state.intune
     sid = script_id(client, "Version du BIOS")

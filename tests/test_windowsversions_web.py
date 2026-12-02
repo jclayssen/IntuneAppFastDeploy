@@ -127,6 +127,33 @@ def test_failing_states_of_one_script_propagate(intune, graph):
         windowsversionsweb.status_reports(graph, NOW)
 
 
+def test_a_malformed_state_leaves_out_its_device_only(intune, graph, caplog):
+    """One device whose state Graph returns in an odd shape must not empty the whole page."""
+    marked(intune, "wu", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
+    original = graph.health_script_states
+
+    def states(script_id):
+        listed = original(script_id)
+        good = listed[0]
+        odd = [
+            "not an object",
+            {**good, "managedDevice": "PC-2"},
+            {**good, "managedDevice": None, "id": 5},
+            {**good, "preRemediationDetectionScriptOutput": {"Build": "26100.1"}},
+            {**good, "managedDevice": {"id": ["dev-3"]}},
+            {**good, "managedDevice": None, "id": ""},
+        ]
+        return [*odd, *listed]
+
+    graph.health_script_states = states
+
+    with caplog.at_level("WARNING", logger="iafd.windowsversions"):
+        found = windowsversionsweb.status_reports(graph, NOW)
+
+    assert list(found) == ["dev-1"]
+    assert "left out" in caplog.text
+
+
 def test_a_script_with_an_invalid_id_is_skipped_without_a_request(intune, graph):
     marked(intune, "wu", [state("dev-1", "26100.7300", "2026-11-28T07:30:00Z")])
     odd = {"id": "../x", "detectionScriptContent": None}
@@ -374,3 +401,16 @@ def test_csv_cell_only_prefixes_what_a_spreadsheet_would_run():
     assert [cell(v) for v in risky] == [f"'{v}" for v in risky]
     assert cell("plain") == "plain" and cell(None) == "" and cell(12) == "12"
     assert cell("a\n=b") == "a\n=b"
+
+
+@pytest.mark.parametrize(
+    "value", ["\n=1", " =1", "  -1", " \t+1", "\r\n@a", "\N{IDEOGRAPHIC SPACE}=1"]
+)
+def test_csv_cell_sees_a_formula_behind_leading_blanks_and_line_breaks(value):
+    """A spreadsheet may drop the blanks and line breaks before a cell and run what follows."""
+    assert csvexport.cell(value) == f"'{value}"
+
+
+@pytest.mark.parametrize("value", [" plain", " 12", "a =1", "a\n=1"])
+def test_csv_cell_leaves_text_with_leading_blanks_alone(value):
+    assert csvexport.cell(value) == value

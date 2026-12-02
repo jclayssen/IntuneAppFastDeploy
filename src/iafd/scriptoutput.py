@@ -16,6 +16,11 @@ from datetime import UTC, datetime
 MAX_DEPTH = 4
 # A device could write thousands of keys: the table keeps the most frequent ones.
 MAX_COLUMNS = 60
+# Fields of one output, and objects of one list output, kept per device: more than the
+# about 2048 characters Intune keeps can hold, so a real output is never cut; a longer
+# one, which did not come from Intune, cannot fill the session.
+MAX_FIELDS = 500
+MAX_ITEMS = 1000
 # "Key=value" or "Key: value"; a key is a short label, never a sentence.
 _PAIR = re.compile(r"^\s*([A-Za-z0-9_][\w .\-\\/:()]{0,63}?)\s*(?:=|:\s)\s*(.*?)\s*$")
 _SEPARATORS = re.compile(r"\s*(?:;|\||\r?\n)\s*")
@@ -76,14 +81,22 @@ def parse(output: str | None) -> dict:
         except (ValueError, RecursionError):  # nested deeper than Python reads
             value = None
         if isinstance(value, dict):
-            return {**result, "kind": "json", "fields": _flatten(value)}
+            return {**result, "kind": "json", "fields": _bounded(_flatten(value))}
         if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
-            items = [_flatten(item) for item in value]
-            return {**result, "kind": "list", "fields": {"count": str(len(items))}, "items": items}
+            items = [_bounded(_flatten(item)) for item in value[:MAX_ITEMS]]
+            count = {"count": str(len(value))}  # every object, also those not kept
+            return {**result, "kind": "list", "fields": count, "items": items}
     fields = _pairs(raw)
     if fields:
-        return {**result, "kind": "kv", "fields": fields}
+        return {**result, "kind": "kv", "fields": _bounded(fields)}
     return {**result, "kind": "text"}
+
+
+def _bounded(fields: dict[str, str]) -> dict[str, str]:
+    """The first MAX_FIELDS fields, in the order the device wrote them."""
+    if len(fields) <= MAX_FIELDS:
+        return fields
+    return dict(list(fields.items())[:MAX_FIELDS])
 
 
 def columns(rows: list[dict[str, str]]) -> list[str]:

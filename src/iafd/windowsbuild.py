@@ -17,6 +17,10 @@ POLICY_NAME = "IntuneAppFastDeploy - Windows 11 minimum build"
 # Highest revision the range accepts: one constant, a real-tenant question.
 HIGH_REVISION = 65535
 WINDOWS_11_FIRST_BUILD = 22000
+# Builds of the Windows 11 versions released so far, for a version the catalog no longer
+# lists (the Windows sub-tab keeps its range; the Windows versions sub-tab knows them as
+# PC builds).
+KNOWN_BUILDS = {"21H2": 22000, "22H2": 22621, "23H2": 22631, "24H2": 26100, "25H2": 26200}
 LAG_DAYS = 14
 
 POLICY_TYPE = "#microsoft.graph.windows10CompliancePolicy"

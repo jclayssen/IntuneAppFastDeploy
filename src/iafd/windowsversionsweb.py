@@ -107,14 +107,28 @@ def status_reports(graph: Graph, now: datetime) -> dict[str, dict]:
     reports: dict[str, dict] = {}
     for script_id in _status_script_ids(graph):
         for state in graph.health_script_states(script_id):
-            row = healthscripts.device_row(state)
-            parsed = windowsversions.parse_report(row["output"], row["updated"], now)
-            if parsed is None:
+            found = _report_of(state, now)
+            if found is None:
                 continue
-            kept = reports.get(row["device_id"])
+            device_id, parsed = found
+            kept = reports.get(device_id)
             if kept is None or parsed["reported_at"] > kept["reported_at"]:
-                reports[row["device_id"]] = parsed
+                reports[device_id] = parsed
     return reports
+
+
+def _report_of(state: object, now: datetime) -> tuple[str, dict] | None:
+    """The device and parsed report of one run state; None when it holds no report. A state
+    of an unexpected shape leaves out its own device, not the page of every device."""
+    try:
+        row = healthscripts.device_row(state)
+        parsed = windowsversions.parse_report(row["output"], row["updated"], now)
+    except (AttributeError, TypeError, ValueError) as exc:
+        log.warning("a Windows Update status was left out: %s", type(exc).__name__)
+        return None
+    if parsed is None or not isinstance(row["device_id"], str) or not row["device_id"]:
+        return None
+    return row["device_id"], parsed
 
 
 # ------------------------------------------------------------------------------ the export

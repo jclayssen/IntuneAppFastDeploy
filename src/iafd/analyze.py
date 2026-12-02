@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -38,7 +39,10 @@ _GUID = re.compile(r"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}")
 
 
 def _clip(value: object) -> str:
-    return str(value or "")[:MAX_TEXT]
+    # Control characters (C0, DEL, C1) show nothing or break a line: an escape sequence
+    # in a log, a second line in a field. They are dropped before the text is cut.
+    text = "".join(char for char in str(value or "") if unicodedata.category(char) != "Cc")
+    return text.strip()[:MAX_TEXT]
 
 
 def analyze(result: DownloadResult) -> Analysis:

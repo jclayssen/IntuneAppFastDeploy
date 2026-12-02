@@ -261,7 +261,7 @@ Only the newest application of its supersedence chain counts (an application tha
 - **One application found**: the review screen opens as an update of that application, with the method *New application that replaces the current one* already chosen. A banner says *"<name> <version> is already in Intune: this version will supersede it."* and the button **Publish as a separate app** goes back to a new, independent application. After that choice, the banner offers **Supersede it** to come back.
   Because you did not choose the update yourself, the safer values start selected: the target is the pilot groups when the application has some, otherwise *Nobody for now*, and the cleanup of the oldest version starts unticked. You can pick *Production directly* or tick the cleanup before **Publish**.
 - **Several applications found**: a list asks *"Several applications of this software are in Intune. Which one does this version supersede?"*. Pick one and click **Supersede it**, or choose *None: a separate app*.
-- **A version that cannot be compared** with the file's: the application is offered but not chosen for you.
+- **A version that cannot be compared** with the file's, or **another publisher** (an application found by its upgrade code alone, whose publisher differs from the file's): the application is offered but not chosen for you.
 - **The same version, or a newer one, is already in Intune**: a warning only (*"Already in Intune at this version or a newer one: …"*). Nothing switches and the file is published as a new application.
 - **Intune cannot be read for this search**: the new application is published as before; this search never blocks a publication.
 
@@ -404,7 +404,7 @@ Until then the **Device inventory** and **Removals** tabs are there, marked **Lo
 - Intune fills each device's own list before its tenant-wide list (*Discovered apps* in the portal), which can stay empty for a day or more on a new tenant. Meanwhile **By software** is built from the devices themselves, at most 200 of them, and says so under the search box.
 - Intune reports the name, version and publisher only. It does not say how a program was installed.
 - Personal devices are not inventoried by Intune.
-- The tool keeps what it read for five minutes; **Reload** reads it again.
+- The tool keeps what it read for five minutes; **Reload** reads it again. Reloads asked while one is already reading Intune (several clicks, several tabs) wait for it and show what it read: one person reads one list at a time. What a person read and no longer uses is dropped once its five minutes are over, not kept until they sign out.
 - The same program can appear under several names when its name contains the version (for example *7-Zip 19.00* and *7-Zip 23.01*).
 
 ## Removing software from the devices
@@ -442,12 +442,12 @@ You do not have to say how the program was installed: by default (**Automatic**)
 1. Open **Device inventory**, open the program, click **Remove this software**.
 2. Check the form:
    - **Software**: the exact names. Add another name from the inventory when the same program appears under several names (often because the name contains the version).
-   - **Versions**: all, the ones you tick, or everything older than a version.
+   - **Versions**: all, the ones you tick (100 at most, each of 100 characters at most), or everything older than a version.
    - **Advanced options** (folded): leave **Kind** on *Automatic* except for a program installed in a user's profile, which is then removed in that user's session, so only while they are signed in. **Command** is only needed when the script did not recognise the installer; `{UninstallString}` stands for the uninstaller found on the device, for example `{UninstallString} /S`.
    - **Targets**: existing groups, all devices or all users. Start with a small group. This needs no extra permission.
    - **Devices picked one by one**: with the permissions of [picking devices](#picking-devices-one-by-one), **Show the devices that have this software** lists them; the ones you tick go into a group created for the rule and deleted when it ends. Without those permissions the section is marked **Locked** and existing groups remain the way to aim at devices.
    - **Duration**: *one-off* (closed automatically once the software is gone from the devices it targets, see [One-off rules end themselves](#one-off-rules-end-themselves)) or *permanent* (it is removed again if it comes back).
-3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, followed, when the rule has several, by `+` and the number of the others (the field shows what to type, for example `Java 8 Update 201 (64-bit) +2`), then **Publish the removal**. Changing the programs of a rule asks the same.
+3. The form shows how many installations the inventory knows about. Type the name of the first program to confirm, followed, when the rule has several, by `+` and the number of the others (the field shows what to type, for example `Java 8 Update 201 (64-bit) +2`), then **Publish the removal**. Changing the programs of a rule asks the same. While a program of the list is protected, nothing is offered to type and the removal cannot be published.
 
 ### Following and ending a removal
 
@@ -566,7 +566,7 @@ Click a column to sort it: numbers, sizes (`812 MB` < `1.4 GB`) and dates sort b
 
 <img src="docs/screenshots/en/20-remediation-results.png" alt="Results of a remediation script: per device the detection and remediation states, what the detection found before and after, and the error of the remediation" width="780">
 
-**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`, a tab or a carriage return) is written as text. An export holds at most 100,000 rows.
+**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`, a tab, a carriage return or a line feed, or `=`, `+`, `-`, `@` behind leading spaces) is written as text. An export holds at most 100,000 rows.
 
 The results are read from Intune and kept a few minutes; **Refresh** reads them again. A device answers at its next check-in, following the schedule of the script.
 
@@ -743,7 +743,7 @@ Settings changes and every change to the policy are kept in a history shown at t
 
 **Check Conditional Access first**: if a Conditional Access policy requires compliant devices, a device that falls out of compliance loses access to company resources. The page repeats this warning next to the policy.
 
-The tool only changes the build ranges of the policy it created. If the marker is removed from its description, the page says so (*Marker missing*) and the tool writes nothing to it until the marker is put back.
+The tool only changes the build ranges of the policy it created. If the marker is removed from its description, the page says so (*Marker missing*) and the tool writes nothing to it until the marker is put back. Since a write replaces every range of the policy, the tool also refuses to change the ranges (by hand or automatically) while one of them cannot be sent back as it is, for instance a version that is not a version number: correct it in the Intune portal.
 
 ### Applying the proposal by hand
 
@@ -810,7 +810,7 @@ The date is the one of **Intune's update catalog**, one per Windows version (`en
 
 ### Windows Server
 
-Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**.
+Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**, unless its build is one the tool knows for PCs (a Windows 11 version, or a Windows 10 or 11 build of the catalog) and not one Windows Server ships with (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100): such a device stays with the PCs. A server on a build the tool does not know (a newer Windows Server), or whose version cannot be read, stays a server.
 
 ### The script columns
 
@@ -1021,7 +1021,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
 | *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration (`DeviceManagementScripts.*` now opens the [Scripts](#detection-and-remediation-scripts) tab). |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
-| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours (checked as its bytes arrive, so a server sending a byte now and then is stopped too), at most 2 files sent from a computer are received at a time, each only if the disk has room for its announced size, and each download books three times the size of its installer on the disk (the file, its zip and its encrypted copy): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB. The MSI tables read during the analysis are also capped, and an MSI is read in a process of its own, stopped past 2 minutes (and, on Linux, 1 GB of memory): a crafted package stops that process, not the tool. `docker-compose.yml` also limits the container to 2 GB of memory, 512 processes and 4096 open files (`mem_limit`, `pids_limit`, `ulimits`). |
+| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours (checked as its bytes arrive, so a server sending a byte now and then is stopped too), at most 2 files sent from a computer are received at a time, each only if the disk has room for its announced size, and each download books four times the size of its installer on the disk (the file, the encrypted package for Intune, and either a second package being built, its zip and its encrypted copy, or the `.intunewin` handed out for a download): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB; the space is checked again before each **Download the .intunewin**. A download or publication is kept 6 hours after it last did something or was last looked at, and at most 24 hours once it is no longer running, then its files are deleted. The MSI tables read during the analysis are also capped, and an MSI is read in a process of its own, stopped past 2 minutes (and, on Linux, 1 GB of memory): a crafted package stops that process, not the tool. `docker-compose.yml` also limits the container to 2 GB of memory, 512 processes and 4096 open files (`mem_limit`, `pids_limit`, `ulimits`). |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
 | `MAX_BUSY_JOBS` | `8` | Downloads and publications the server runs at once, all people together. A new one beyond it is refused with a message asking to try again in a few minutes. Raise it only if the server has the disk, memory and bandwidth for it. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |

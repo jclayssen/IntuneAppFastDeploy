@@ -116,16 +116,37 @@ def build_package(
     )
 
 
+# What XML 1.0 cannot hold, even escaped: C0 controls other than tab, line feed and
+# carriage return, lone surrogates, U+FFFE and U+FFFF. Text read from an installer may
+# carry them, and Detection.xml would then no longer parse. A table for str.translate
+# (code point -> None drops it), listed by number rather than as a pattern.
+_NOT_XML = dict.fromkeys(
+    [
+        *range(0x00, 0x09),
+        0x0B,
+        0x0C,
+        *range(0x0E, 0x20),
+        *range(0xD800, 0xE000),
+        0xFFFE,
+        0xFFFF,
+    ]
+)
+
+
+def _xml_text(value: str) -> str:
+    return escape(value.translate(_NOT_XML))
+
+
 def detection_xml(package: Package, msi: dict[str, str] | None = None) -> str:
     info = package.encryption_info()
     lines = [
         '<ApplicationInfo xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
         'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         f'ToolVersion="{TOOL_VERSION}">',
-        f"  <Name>{escape(package.setup_file)}</Name>",
+        f"  <Name>{_xml_text(package.setup_file)}</Name>",
         f"  <UnencryptedContentSize>{package.unencrypted_size}</UnencryptedContentSize>",
         f"  <FileName>{ENCRYPTED_NAME}</FileName>",
-        f"  <SetupFile>{escape(package.setup_file)}</SetupFile>",
+        f"  <SetupFile>{_xml_text(package.setup_file)}</SetupFile>",
         "  <EncryptionInfo>",
         f"    <EncryptionKey>{info['encryptionKey']}</EncryptionKey>",
         f"    <MacKey>{info['macKey']}</MacKey>",
@@ -140,9 +161,9 @@ def detection_xml(package: Package, msi: dict[str, str] | None = None) -> str:
         per_machine = msi.get("package_type") != "perUser"
         lines += [
             "  <MsiInfo>",
-            f"    <MsiProductCode>{escape(msi['product_code'])}</MsiProductCode>",
-            f"    <MsiProductVersion>{escape(msi.get('version', ''))}</MsiProductVersion>",
-            f"    <MsiUpgradeCode>{escape(msi.get('upgrade_code', ''))}</MsiUpgradeCode>",
+            f"    <MsiProductCode>{_xml_text(msi['product_code'])}</MsiProductCode>",
+            f"    <MsiProductVersion>{_xml_text(msi.get('version', ''))}</MsiProductVersion>",
+            f"    <MsiUpgradeCode>{_xml_text(msi.get('upgrade_code', ''))}</MsiUpgradeCode>",
             f"    <MsiExecutionContext>{'System' if per_machine else 'User'}</MsiExecutionContext>",
             "    <MsiRequiresLogon>false</MsiRequiresLogon>",
             "    <MsiRequiresReboot>false</MsiRequiresReboot>",
@@ -152,7 +173,7 @@ def detection_xml(package: Package, msi: dict[str, str] | None = None) -> str:
             "    <MsiIncludesODBCDataSource>false</MsiIncludesODBCDataSource>",
             "    <MsiContainsSystemRegistryKeys>false</MsiContainsSystemRegistryKeys>",
             "    <MsiContainsSystemFolders>false</MsiContainsSystemFolders>",
-            f"    <MsiPublisher>{escape(msi.get('publisher', ''))}</MsiPublisher>",
+            f"    <MsiPublisher>{_xml_text(msi.get('publisher', ''))}</MsiPublisher>",
             "  </MsiInfo>",
         ]
     lines.append("</ApplicationInfo>")

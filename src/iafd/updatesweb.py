@@ -255,5 +255,4 @@ def register(
         try:
             return with_graph(make_graph, session, work)
         finally:
-            session.data.pop(CACHE_KEY, None)
-            session.data.pop(SCRIPTS_KEY, None)
+            sessioncache.forget(session, CACHE_KEY, SCRIPTS_KEY)

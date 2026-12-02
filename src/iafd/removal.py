@@ -21,6 +21,11 @@ MODES = ("Detect", "Requirement", "Uninstall")
 # auto: the script finds the program in Programs and features or in the Store by itself.
 KINDS = ("auto", "machine", "user", "store")
 MAX_NAMES = 50
+# The settings travel base64-encoded in the detection script, and are read back from
+# Intune only up to a set length (_CONFIG_LINE): with every name, version and the command
+# at their limits, in four-byte characters, they stay well under it.
+MAX_VERSIONS = 100
+MAX_VERSION_LENGTH = 100
 _VERSION = re.compile(r"^\d+(\.\d+){0,3}$")
 
 
@@ -73,8 +78,14 @@ def plain_name(name: str) -> bool:
 
 def clean_config(raw: dict) -> dict:
     """Validate what the UI sends and return exactly what the script needs."""
+    if not isinstance(raw, dict):
+        raise RemovalError("error.removal_no_name")
+    listed = raw.get("names") or []
+    # A text, not a list: each of its letters would become a name.
+    if not isinstance(listed, list):
+        raise RemovalError("error.removal_bad_name")
     names: list[str] = []
-    for name in raw.get("names") or []:
+    for name in listed:
         name = str(name).strip()
         if name and name.casefold() not in {existing.casefold() for existing in names}:
             names.append(name)
@@ -88,15 +99,21 @@ def clean_config(raw: dict) -> dict:
         raise RemovalError("error.removal_bad_kind")
 
     versions = raw.get("versions") or {"mode": "any"}
+    if not isinstance(versions, dict):
+        raise RemovalError("error.removal_bad_versions")
     mode = versions.get("mode", "any")
     if mode == "any":
         rule: dict = {"mode": "any"}
     elif mode == "list":
-        values = [
-            str(value).strip() for value in versions.get("values") or [] if str(value).strip()
-        ]
+        listed = versions.get("values") or []
+        # A text, not a list: each of its letters would become a version.
+        if not isinstance(listed, list) or not all(isinstance(value, str) for value in listed):
+            raise RemovalError("error.removal_bad_versions")
+        values = [value.strip() for value in listed if value.strip()]
         if not values:
             raise RemovalError("error.removal_bad_versions")
+        if len(values) > MAX_VERSIONS or any(len(value) > MAX_VERSION_LENGTH for value in values):
+            raise RemovalError("error.removal_versions_limit")
         rule = {"mode": "list", "values": values}
     elif mode == "below":
         value = str(versions.get("value") or "").strip()
@@ -137,7 +154,7 @@ def confirmed(names: list[str], typed: object) -> bool:
 def _seconds(value, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's Infinity
         return default
     return min(max(number, low), high) if number > 0 else default
 

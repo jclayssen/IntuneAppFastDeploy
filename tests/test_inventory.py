@@ -167,5 +167,24 @@ def test_by_software_falls_back_on_the_devices_while_intune_has_no_tenant_list(c
     assert found["total"] == 1
 
 
+def test_the_devices_of_a_version_found_on_the_devices_outlive_the_cache(client, monkeypatch):
+    """Clicking a version after the five minutes reads the list again, not Intune's list."""
+    from iafd.graph import Graph
+
+    monkeypatch.setattr(Graph, "detected_apps", lambda self: [])
+    # Intune has no tenant-wide list yet: it knows no device for these versions either.
+    monkeypatch.setattr(Graph, "detected_app_devices", lambda self, detected_id: [])
+    listing = client.get("/api/inventory/apps", params={"refresh": "true"}).json()
+    notepad = next(item for item in listing["items"] if item["name"].startswith("Notepad++"))
+    old = next(v for v in notepad["versions"] if v["version"] == "7.9.5")
+    person = client.app.state.demo_auth._session
+    person.data["detected"]["at"] -= 3600
+    client.get("/api/inventory/devices")  # stores another entry: the old list is dropped
+
+    devices = client.get(f"/api/inventory/apps/{old['id']}/devices").json()["devices"]
+
+    assert [device["name"] for device in devices] == ["PC-ATELIER-04"]
+
+
 def test_by_software_says_when_the_list_comes_from_intune(client):
     assert client.get("/api/inventory/apps").json()["source"] == "intune"
