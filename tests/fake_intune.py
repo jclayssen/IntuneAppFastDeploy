@@ -52,6 +52,9 @@ class FakeIntune:
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_group_read = False  # GET of a group answers 403
         self.refuse_app_list = False  # the list of applications answers 503
+        # Signed in without an Intune role: every application request answers 403.
+        self.no_intune_role = False
+        self.list_params: list[dict] = []  # the query of each read of the application list
         self.refuse_app_delete = False  # DELETE of an application answers 403
         self.refuse_app_patch = False  # PATCH of an application answers 403
         self.fail_assign = False  # assign of an application answers 500
@@ -780,10 +783,13 @@ class FakeIntune:
             return self._inventory(request)
         path = request.url.path.removeprefix("/beta/deviceAppManagement/mobileApps")
         self.calls.append((request.method, path))
+        if self.no_intune_role:
+            return httpx.Response(403, json={"error": {"code": "Forbidden", "message": ""}})
         body = json.loads(request.content) if request.content else {}
         method = request.method
 
         if path == "" and method == "GET":
+            self.list_params.append(dict(request.url.params))
             if self.refuse_app_list:
                 return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             return httpx.Response(

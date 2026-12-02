@@ -342,12 +342,14 @@ def test_azure_storage_addresses_are_accepted():
 
 @pytest.fixture
 def small_upload_client(tmp_path):
-    """The web layer with a 1 MB upload limit and sign-in bypassed."""
+    """The web layer with a 1 MB upload limit, sign-in bypassed and Intune faked."""
     from fastapi.testclient import TestClient
 
+    from iafd.graph import Graph
     from iafd.web import create_app
 
     from .demo import DemoAuth
+    from .fake_intune import BASE, FakeIntune
 
     settings = Settings(
         tenant_id="t",
@@ -356,7 +358,13 @@ def small_upload_client(tmp_path):
         work_dir=tmp_path / "work",
         max_download_mb=1,
     )
-    with TestClient(create_app(settings, auth=DemoAuth([]))) as client:
+    intune = FakeIntune()
+
+    def graph_factory(token):
+        return Graph(token, BASE, transport=intune.transport(), sleep=lambda _: None)
+
+    app = create_app(settings, graph_factory=graph_factory, auth=DemoAuth([]))
+    with TestClient(app) as client:
         client.headers["X-IAFD"] = "1"
         yield client
 

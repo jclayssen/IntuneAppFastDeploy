@@ -143,6 +143,13 @@ class Graph:
             (appmodel.summarize(app) for app in apps), key=lambda app: app["name"].lower()
         )
 
+    def probe_apps(self) -> None:
+        """Read the first page of the applications: Graph answers 403 to someone without
+        access to the applications of Intune (signing in only needs an account of the
+        tenant). The request as documented, with no query: the reference gives none for
+        this list, and a parameter Graph refused would stop every analysis."""
+        self.request("GET", "/deviceAppManagement/mobileApps")
+
     def get_app(self, app_id: str) -> dict:
         return self.request("GET", f"/deviceAppManagement/mobileApps/{app_id}")
 

@@ -346,6 +346,8 @@ Puis vous ajoutez des cibles :
 
 Ces écrans affichent peu de texte : une ligne par bloc, et le choix fait dans une liste dit ce qu'il fait. Les explications complètes sont à un clic, sous **Comment ça marche** dans chaque panneau. **Enregistrer les groupes** ne fait que garder les réglages sur le serveur : rien ne change dans Intune avant la prochaine publication, **Passer en production** ou **Appliquer dans Intune**. **Appliquer dans Intune** apparaît sur la page de l'application quand Intune diffère des groupes enregistrés : il ajoute ce qui manque, change le type d'affectation quand il diffère et retire les affectations d'installation qui ne sont plus enregistrées, y compris celles faites dans le portail Intune. Les désinstallations et les exclusions sont conservées. Tant que la production n'est pas en place, seul le pilote est appliqué ; **Passer en production** ajoute le reste. La confirmation liste chaque changement avant tout envoi. Une application dont les groupes n'ont jamais été enregistrés dans l'outil n'est jamais modifiée. Ce qu'Intune applique aujourd'hui est à la ligne **Affectations** de la page de l'application.
 
+La page de l'application et l'écran de mise à jour disent qui a enregistré les groupes en dernier, et quand : un autre administrateur peut les affecter plus tard. **Désinstaller de ces cibles**, sur la page de l'application, demande le nom exact de l'application, tapé, et refuse un logiciel de la [liste protégée](#garde-fous) ; le serveur vérifie les deux. L'application d'une règle de désinstallation, comme celle d'une règle de mise à jour winget, est affectée et terminée par sa règle : sa page ne change rien (ni groupes, ni réglages, ni désinstallation, ni nouvelle version), et le serveur refuse aussi ces changements.
+
 Au moment de publier une nouvelle version, vous choisissez qui la reçoit :
 
 | Choix | Qui reçoit la nouvelle version |
@@ -900,6 +902,8 @@ Seuls les comptes de votre tenant peuvent se connecter, et Intune applique les d
 
 1. **Dans Microsoft Entra ID (indispensable pour une vraie protection).** Ouvrez **Applications d'entreprise → IntuneAppFastDeploy → Propriétés**, passez **Affectation requise ?** à **Oui**, puis dans **Utilisateurs et groupes** ajoutez un groupe qui ne contient que vos administrateurs Intune. Sans cela, n'importe qui dans le tenant peut obtenir un jeton pour cet ID client, avec les autorisations consenties, à l'aide de son propre script plutôt que de l'outil : l'outil ne peut pas l'empêcher.
 2. **Dans l'outil, en seconde liste.** Renseignez `ALLOWED_USERS: "premier@exemple.fr,second@exemple.fr"` dans `docker-compose.yml`. Cela ne protège que l'interface de l'outil, pas l'inscription d'application.
+
+Sans accès aux applications d'Intune, une personne qui se connecte ne fait rien télécharger, analyser ni empaqueter : avant une analyse, et avant de rendre un `.intunewin`, l'outil lit une application d'Intune avec ses droits.
 
 Les sessions vivent dans la mémoire du conteneur : le redémarrer déconnecte tout le monde.
 

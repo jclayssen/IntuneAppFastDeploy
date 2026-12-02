@@ -344,6 +344,8 @@ Then you add targets:
 
 These screens show little text: one line per block, and the choice you made in a list says what it does. The full explanations are one click away, under **How it works** in each panel. **Save groups** only records the settings on the server: nothing changes in Intune until the next publication, **Go to production** or **Apply to Intune**. **Apply to Intune** appears on the application page when Intune differs from the saved groups: it adds what is missing, changes the intent where it differs and removes the install assignments that are no longer saved, including ones made in the Intune portal. Removals (uninstall) and exclusions are kept. While production is not live yet, only the pilot is applied; **Go to production** adds the rest. The confirmation lists every change before anything is sent. An application whose groups were never saved in the tool is never touched. What Intune applies today is on the **Assignments** line of the application page.
 
+The application page and the update screen say who last saved the groups, and when: they may be assigned later by another administrator. **Remove from these targets**, on the application page, asks for the exact name of the application, typed, and refuses a program of the [protected list](#guardrails); the server checks both. The application of a removal rule, like that of a winget update rule, is assigned and ended by its rule: its page changes nothing (no groups, settings, uninstall or new version), and the server refuses those changes too.
+
 When you publish a new version you choose who receives it:
 
 | Choice | Who receives the new version |
@@ -898,6 +900,8 @@ Only accounts of your tenant can sign in, and Intune enforces each person's own 
 
 1. **In Microsoft Entra ID (required for real protection).** Open **Enterprise applications → IntuneAppFastDeploy → Properties**, set **Assignment required?** to **Yes**, then under **Users and groups** add a group that holds only your Intune administrators. Without this, anyone in the tenant can get a token for this client ID, with the permissions consented on it, using their own script instead of the tool: the tool cannot stop that.
 2. **In the tool, as a second list.** Set `ALLOWED_USERS: "first@example.com,second@example.com"` in `docker-compose.yml`. It only guards the interface of the tool, not the app registration.
+
+Without access to the applications of Intune, someone who signs in gets nothing downloaded, analysed or packaged: before an analysis, and before handing back a `.intunewin`, the tool reads one application of Intune with their rights.
 
 Sessions live in the memory of the container: restarting it signs everyone out.
 
