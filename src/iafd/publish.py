@@ -10,6 +10,7 @@ from pathlib import Path
 from . import appmodel, devicegroups, intunewin, inventory, protected, removal, updaterule
 from .graph import Graph, GraphError
 from .intunewin import Package
+from .jobs import describe_error
 from .store import (
     RemovalStore,
     RolloutStore,
@@ -77,14 +78,27 @@ def publish_new(
     except Exception:
         _discard(graph, app_id)
         raise
-    config = store.set(
-        app_id, body["displayName"], form.get("pilot"), form.get("prod"), form.get("notifications")
-    )
-    assignments = _initial_assignments(graph, form.get("rollout", "none"), config, None)
-    if assignments:
-        step("step.assign")
-        graph.assign(app_id, assignments)
-    return {"app_id": app_id, "name": body["displayName"], "removed": []}
+    # The app is in Intune: from here a failure is a step left to do, not a failed
+    # publication, which the review screen would let send again (a second app).
+    outcome = {"app_id": app_id, "name": body["displayName"], "removed": []}
+    try:
+        config = store.set(
+            app_id,
+            body["displayName"],
+            form.get("pilot"),
+            form.get("prod"),
+            form.get("notifications"),
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in the outcome
+        return {**outcome, "unfinished": _unfinished("step.groups", exc)}
+    try:
+        assignments = _initial_assignments(graph, form.get("rollout", "none"), config, None)
+        if assignments:
+            step("step.assign")
+            graph.assign(app_id, assignments)
+    except Exception as exc:  # noqa: BLE001 - reported in the outcome
+        return {**outcome, "unfinished": _unfinished("step.assign", exc)}
+    return outcome
 
 
 def publish_supersede(
@@ -133,21 +147,39 @@ def publish_supersede(
         _discard(graph, app_id)
         raise
 
-    config = store.get(current_id)
-    if clean_notifications(form.get("notifications")) not in (None, config["notifications"]):
-        # Saved on the current app first: the record then moves to the new version.
-        config = store.set(
-            current_id,
-            config["name"] or current.get("displayName", ""),
-            config["pilot"],
-            config["prod"],
-            form["notifications"],
-        )
-    assignments = _initial_assignments(graph, form.get("rollout", "prod"), config, current_id)
-    if assignments:
-        step("step.assign")
-        graph.assign(app_id, assignments)
-    store.move(current_id, app_id, body["displayName"])
+    # The app is in Intune and supersedes the current one: from here a failure is a step
+    # left to do (see publish_new). The groups still follow the new version, and no older
+    # version is deleted while its successor is not assigned as it should be.
+    unfinished = None
+    try:
+        config = store.get(current_id)
+        if clean_notifications(form.get("notifications")) not in (None, config["notifications"]):
+            # Saved on the current app first: the record then moves to the new version.
+            config = store.set(
+                current_id,
+                config["name"] or current.get("displayName", ""),
+                config["pilot"],
+                config["prod"],
+                form["notifications"],
+            )
+        assignments = _initial_assignments(graph, form.get("rollout", "prod"), config, current_id)
+        if assignments:
+            step("step.assign")
+            graph.assign(app_id, assignments)
+    except Exception as exc:  # noqa: BLE001 - reported in the outcome
+        unfinished = _unfinished("step.assign", exc)
+    try:
+        store.move(current_id, app_id, body["displayName"])
+    except Exception as exc:  # noqa: BLE001 - reported in the outcome
+        unfinished = unfinished or _unfinished("step.groups", exc)
+    if unfinished:
+        return {
+            "app_id": app_id,
+            "name": body["displayName"],
+            "removed": [],
+            "cleanup_failed": [],
+            "unfinished": unfinished,
+        }
 
     removed: list[dict] = []
     failed: list[dict] = []
@@ -155,21 +187,7 @@ def publish_supersede(
         older = appmodel.older_versions(current_relationships)
         if older:
             step("step.cleanup")
-            old_ids = {item["targetId"] for item in older}
-            try:
-                graph.update_relationships(
-                    current_id, appmodel.outgoing_relationships(current_relationships, old_ids)
-                )
-            except GraphError as exc:
-                failed = [_old(item, exc) for item in older]
-                older = []
-            for item in older:
-                try:
-                    _delete_unlinked(graph, item["targetId"])
-                    store.delete(item["targetId"])
-                    removed.append(_old(item))
-                except GraphError as exc:
-                    failed.append(_old(item, exc))
+            removed, failed = _clean_older(graph, store, current_id, current_relationships, older)
     return {
         "app_id": app_id,
         "name": body["displayName"],
@@ -364,6 +382,66 @@ def _check_id(value: object) -> None:
         raise appmodel.FormError("error.bad_id") from exc
 
 
+def _clean_older(
+    graph: Graph,
+    store: RolloutStore,
+    current_id: str,
+    current_relationships: list[dict],
+    older: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    """Delete the versions ``current_id`` supersedes; returns (removed, failed).
+
+    Their identifiers come from Graph and go back into Graph URLs: one that does not look
+    like one is left alone. One another app depends on is kept (Intune refuses it). The
+    supersedence of a version that is not deleted is put back on the current one.
+    """
+    removed: list[dict] = []
+    failed: list[dict] = []
+    candidates: list[dict] = []
+    for item in older:
+        try:
+            _check_id(item.get("targetId"))
+        except appmodel.FormError as exc:
+            failed.append(_old(item, exc))
+        else:
+            candidates.append(item)
+    if not candidates:
+        return removed, failed
+    try:
+        graph.update_relationships(
+            current_id,
+            appmodel.outgoing_relationships(
+                current_relationships, {item["targetId"] for item in candidates}
+            ),
+        )
+    except GraphError as exc:
+        return removed, failed + [_old(item, exc) for item in candidates]
+    for item in candidates:
+        try:
+            needed_by = _incoming(graph.relationships(item["targetId"]), appmodel.DEPENDENCY)
+            if needed_by:
+                raise appmodel.FormError("error.app_needed_by", _names(needed_by))
+            _delete_unlinked(graph, item["targetId"])
+            store.delete(item["targetId"])
+            removed.append(_old(item))
+        except (GraphError, appmodel.FormError) as exc:
+            failed.append(_old(item, exc))
+    tried = {item["targetId"] for item in candidates}
+    if any(item["id"] in tried for item in failed):
+        # Still in Intune: it stays superseded by the version it was.
+        deleted = {item["id"] for item in removed}
+        _relink(
+            graph,
+            [(current_id, appmodel.outgoing_relationships(current_relationships, deleted))],
+        )
+    return removed, failed
+
+
+def _unfinished(step: str, exc: Exception) -> dict:
+    """A step left to do after the app was made in Intune, with a translation key."""
+    return {"step": step, "code": describe_error(exc)["code"]}
+
+
 def _delete_unlinked(graph: Graph, app_id: str) -> None:
     """Delete an app once its own links are dropped: Intune deletes no app that has some.
 
@@ -464,7 +542,13 @@ def publish_removal(
         "created_at": _stamp(),
         "created_by": user,
     }
-    return store.save(rule)
+    try:
+        return store.save(rule)
+    except Exception:
+        # Assigned in Intune without its record here, the rule would remove software
+        # unseen: its application goes, and its assignments with it.
+        _discard(graph, app_id)
+        raise
 
 
 def update_removal(

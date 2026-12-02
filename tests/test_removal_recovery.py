@@ -525,3 +525,32 @@ def test_a_group_named_like_the_tools_but_not_its_own_is_never_its_device_group(
     new_instance(client)
     [rule] = removals(client)["rules"]
     assert "device_group" not in rule
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("uninstallCommandLine", r"cmd.exe /c C:\Users\Public\other.exe"),
+        ("installCommandLine", r"cmd.exe /c C:\Users\Public\other.exe"),
+        ("setupFilePath", "other.ps1"),
+    ],
+)
+def test_an_application_whose_commands_are_not_the_tools_is_not_adopted(client, field, value):
+    """Its script may read as the tool's, but Intune would run another command."""
+    intune = client.app.state.intune
+    app = removal_app(intune, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+    intune.apps[app["id"]][field] = value
+
+    body = removals(client)
+
+    assert body["rules"] == [] and body["unreadable"] == ["Removal - Zoom Workplace"]
+
+
+def test_an_application_that_would_remove_protected_software_is_not_adopted(client):
+    intune = client.app.state.intune
+    body = removal.app_body({"names": ["Microsoft Edge"]}, False)
+    intune.add_app(**body, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+
+    result = removals(client)
+
+    assert result["rules"] == [] and result["unreadable"] == ["Removal - Microsoft Edge"]

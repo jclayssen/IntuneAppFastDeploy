@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
@@ -263,12 +264,16 @@ class RolloutStore:
         self._lock = threading.Lock()
 
     def writable(self) -> bool:
-        """Can the configuration folder be written? (wrong owner on Linux, usually)"""
-        probe = self.path.parent / ".write-test"
+        """Can the configuration folder be written? (wrong owner on Linux, usually)
+
+        Each check writes a file of its own name: /api/config needs no session, and checks
+        made at once must not remove each other's file.
+        """
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            probe.write_text("", encoding="utf-8")
-            probe.unlink()
+            handle, probe = tempfile.mkstemp(dir=self.path.parent, prefix=".write-test-")
+            os.close(handle)
+            os.unlink(probe)
         except OSError:
             return False
         return True

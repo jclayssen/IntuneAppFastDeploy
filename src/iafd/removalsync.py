@@ -26,7 +26,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import appmodel, inventory, publish, removal
+from . import appmodel, inventory, protected, publish, removal
 from .graph import Graph, GraphError
 from .store import RemovalStore
 
@@ -46,6 +46,10 @@ class Recovery:
 
     adopted: list[dict]
     unreadable: list[str]
+
+
+# What Intune runs for a removal application: set by the tool from the settings alone.
+_RUN_FIELDS = ("setupFilePath", "installCommandLine", "uninstallCommandLine")
 
 
 class _NotTheToolsScript(Exception):
@@ -99,6 +103,14 @@ def recover(graph: Graph, store: RemovalStore, can_groups: bool) -> Recovery:
             continue
         if rule is None:
             continue  # being published, gone meanwhile, or no answer: the next pass tries again
+        # A rule is made only for software the protected list lets go: one that names
+        # protected software was not made by the tool as it is now set, and is not taken up.
+        if protected.blocked(rule["config"]["names"], protected.load_extra(store.path.parent)):
+            log.warning(
+                "removal application %s not read back: it names protected software", rule["id"]
+            )
+            unreadable.append(app.get("name") or "")
+            continue
         if store.adopt(rule):
             log.info("removal rule %s (%s) read back from Intune", rule["id"], rule["label"])
             adopted.append(rule)
@@ -210,6 +222,12 @@ def _fetch_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) 
     config = removal.config_from_rules(appmodel.app_rules(app))
     if config is None:
         log.warning("removal application %s not read back: its script is not the tool's", app_id)
+        raise _NotTheToolsScript(app_id)
+    # What Intune runs must be what the tool sets for these settings: the script alone
+    # can be copied into an application that runs something else.
+    expected = removal.content_fields(config, None)
+    if any(app.get(key) != expected[key] for key in _RUN_FIELDS):
+        log.warning("removal application %s not read back: its commands are not the tool's", app_id)
         raise _NotTheToolsScript(app_id)
     assignments = graph.assignments(app_id)
     targets, device_group, incomplete = _targets(graph, app_id, assignments, can_groups, devices)

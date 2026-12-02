@@ -737,3 +737,171 @@ def test_apply_on_an_app_the_tool_does_not_manage_sends_nothing(intune, graph, s
     with pytest.raises(appmodel.FormError, match="error.nothing_to_apply"):
         publish.apply_groups(graph, store, app["id"])
     assert len(intune.assignments[app["id"]]) == 1
+
+
+# ------------------------------------------- a failure once the application is in Intune
+
+
+def test_a_new_app_whose_assignment_fails_is_published_with_the_step_left_to_do(
+    intune, graph, store, package
+):
+    """Raising here would send the job back to the review: a second click made a second app."""
+    intune.fail_assign = True
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, None)
+    form.update(
+        rollout="pilot",
+        pilot={"intent": "required", "targets": [{"type": "group", "id": GROUP_PILOT}]},
+    )
+    seen, step, progress = steps()
+
+    outcome = publish.publish_new(graph, store, package, analysis, form, step, progress)
+
+    assert list(intune.apps) == [outcome["app_id"]]
+    assert intune.apps[outcome["app_id"]]["committedContentVersion"] == "1"
+    assert outcome["unfinished"]["step"] == "step.assign"
+    assert outcome["unfinished"]["code"] == "error.graph"
+    # The groups are saved: Apply to Intune on its page finishes the job.
+    assert store.has(outcome["app_id"])
+
+
+def test_a_new_app_whose_groups_cannot_be_saved_is_published_with_the_step_left_to_do(
+    intune, graph, store, package, monkeypatch
+):
+    def refuse(*args, **kwargs):
+        raise StoreError("error.config_not_writable")
+
+    monkeypatch.setattr(store, "set", refuse)
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, None)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_new(graph, store, package, analysis, form, step, progress)
+
+    assert outcome["app_id"] in intune.apps
+    assert outcome["unfinished"] == {"step": "step.groups", "code": "error.config_not_writable"}
+
+
+def test_a_new_version_whose_assignment_fails_keeps_the_older_ones_and_says_so(
+    intune, graph, store, package
+):
+    oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
+    current = existing_app(intune)
+    intune.relationships[current["id"]] = [
+        {
+            "@odata.type": appmodel.SUPERSEDENCE,
+            "targetId": oldest["id"],
+            "supersedenceType": "update",
+        }
+    ]
+    store.set(current["id"], "App", {"targets": [{"type": "allDevices"}]}, None)
+    intune.fail_assign = True
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, current)
+    form.update(mode="supersede", rollout="pilot", cleanup_old=True)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    new_id = outcome["app_id"]
+    assert outcome["unfinished"]["step"] == "step.assign"
+    # It supersedes the current version, the groups followed it, nothing was deleted.
+    assert intune.relationships[new_id][-1]["targetId"] == current["id"]
+    assert store.has(new_id) and not store.has(current["id"])
+    assert oldest["id"] in intune.apps and outcome["removed"] == []
+
+
+# ------------------------------------------- cleaning up the oldest version
+
+
+def test_an_old_version_another_app_needs_is_kept_with_its_supersedence(
+    intune, graph, store, package
+):
+    oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
+    current = existing_app(intune)
+    link = {
+        "@odata.type": appmodel.SUPERSEDENCE,
+        "targetId": oldest["id"],
+        "supersedenceType": "update",
+    }
+    intune.relationships[current["id"]] = [link]
+    other = intune.add_app(displayName="Plugin")
+    intune.relationships[other["id"]] = [
+        {
+            "@odata.type": "#microsoft.graph.mobileAppDependency",
+            "targetId": oldest["id"],
+            "dependencyType": "autoInstall",
+        }
+    ]
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, current)
+    form.update(mode="supersede", rollout="none", cleanup_old=True)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert oldest["id"] in intune.apps
+    assert [item["id"] for item in outcome["cleanup_failed"]] == [oldest["id"]]
+    assert outcome["removed"] == []
+    # Not deleted, still superseded by the version it was: its link is not lost.
+    assert intune.relationships[current["id"]] == [link]
+
+
+def test_an_old_version_whose_identifier_is_not_one_is_left_alone(intune, graph, store, package):
+    """An identifier read from Graph goes back into a Graph URL only once checked."""
+    intune.apps["bad id"] = {**existing_app(intune, "0.8"), "id": "bad id"}
+    intune.relationships["bad id"] = []
+    current = existing_app(intune)
+    intune.relationships[current["id"]] = [
+        {"@odata.type": appmodel.SUPERSEDENCE, "targetId": "bad id", "supersedenceType": "update"}
+    ]
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, current)
+    form.update(mode="supersede", rollout="none", cleanup_old=True)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert "bad id" in intune.apps
+    assert [item["id"] for item in outcome["cleanup_failed"]] == ["bad id"]
+    assert not any("bad id" in path for _, path in intune.calls)
+
+
+# ------------------------------------------- a removal rule and its record
+
+
+def test_a_removal_rule_whose_record_cannot_be_saved_leaves_nothing_in_intune(
+    intune, graph, tmp_path, monkeypatch
+):
+    """A rule assigned in Intune without its record here would remove software unseen."""
+    from iafd.store import RemovalStore
+
+    removals = RemovalStore(tmp_path / "config")
+
+    def refuse(rule):
+        raise StoreError("error.config_not_writable")
+
+    monkeypatch.setattr(removals, "save", refuse)
+    seen, step, progress = steps()
+
+    with pytest.raises(StoreError):
+        publish.publish_removal(
+            graph,
+            removals,
+            {"names": ["Zoom Workplace"]},
+            [{"type": "allDevices"}],
+            False,
+            "admin@example.test",
+            tmp_path / "work",
+            tmp_path / "config",
+            step,
+            progress,
+        )
+
+    assert intune.apps == {}

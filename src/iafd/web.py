@@ -14,6 +14,7 @@ import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import (
     __version__,
@@ -554,6 +555,7 @@ def create_app(
         )
 
     removal_sweeper = RemovalSweeper(removals, make_graph, read_inventory)
+    app.state.jobs = jobs  # for the tests
     app.state.removal_sweeper = removal_sweeper
     update_sweeper = UpdateSweeper(updates, make_graph)
     app.state.update_sweeper = update_sweeper
@@ -1036,9 +1038,9 @@ def create_app(
     @app.delete("/api/jobs/{job_id}")
     def job_delete(request: Request, job_id: str) -> dict:
         _, job = job_for(request, job_id)
-        if job.state in ("running", "publishing"):
+        # Checked and removed in one step: a publication starting meanwhile keeps its job.
+        if not jobs.remove_idle(job):
             raise HTTPException(409, {"code": "error.job_busy", "detail": ""})
-        jobs.remove(job)
         return {"ok": True}
 
     def ensure_package(job: Job) -> intunewin.Package:
@@ -1078,21 +1080,32 @@ def create_app(
     @app.get("/api/jobs/{job_id}/intunewin")
     def job_intunewin(request: Request, job_id: str) -> Response:
         _, job = job_for(request, job_id)
-        if job.state != "ready":
+        # Held while the package is built: a publication or a second download would build
+        # in the same folder at the same time.
+        if not jobs.claim(job, "ready", "packaging"):
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
-        analysis = job.data["analysis"]
-        package = ensure_package(job)
-        name = appmodel.intunewin_name(analysis["file_name"])
-        out = intunewin.write_intunewin(
-            package,
-            job.work_dir / "download.intunewin",
-            {
-                **analysis.get("msi", {}),
-                "version": analysis["version"],
-                "publisher": analysis["publisher"],
-            },
+        try:
+            analysis = job.data["analysis"]
+            package = ensure_package(job)
+            name = appmodel.intunewin_name(analysis["file_name"])
+            # A name of its own, removed once sent: another download never overwrites it.
+            out = intunewin.write_intunewin(
+                package,
+                job.work_dir / f"download-{secrets.token_hex(8)}.intunewin",
+                {
+                    **analysis.get("msi", {}),
+                    "version": analysis["version"],
+                    "publisher": analysis["publisher"],
+                },
+            )
+        finally:
+            job.state = "ready"
+        return FileResponse(
+            out,
+            filename=name,
+            media_type="application/octet-stream",
+            background=BackgroundTask(out.unlink, missing_ok=True),
         )
-        return FileResponse(out, filename=name, media_type="application/octet-stream")
 
     @app.post("/api/jobs/{job_id}/existing")
     def job_existing(request: Request, job_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
