@@ -94,10 +94,15 @@ def describe_error(exc: Exception) -> dict:
     if isinstance(exc, MsiError):
         return {"code": "error.bad_msi", "detail": str(exc)}
     if isinstance(exc, GraphError):
-        code = "error.graph_forbidden" if exc.status in (401, 403) else "error.graph"
-        return {"code": code, "detail": f"{exc.code}: {exc.message}"}
+        return describe_graph_error(exc)
     # The message may name internal paths: it goes to the server log, not the browser.
     return {"code": "error.unexpected", "detail": type(exc).__name__}
+
+
+def describe_graph_error(exc: GraphError) -> dict:
+    """A Graph failure: its translation key, and the code and message Graph gave."""
+    code = "error.graph_forbidden" if exc.status in (401, 403) else "error.graph"
+    return {"code": code, "detail": f"{exc.code}: {exc.message}"}
 
 
 def _disk_used(path: Path) -> int:

@@ -284,6 +284,13 @@ def test_an_unexpected_error_does_not_show_its_internal_message():
         "Windows Security",  # no-break space
         "Notepad‮++",  # right-to-left override
         "Tab\tname",
+        # Invisible, but outside categories C and Z: Windows PowerShell compared names
+        # as if they were absent, so "Microsoft Edge" + a variation selector matched Edge.
+        "Microsoft Edge️",  # variation selector
+        "Microsoft Edge\U000e0101",  # variation selector supplement
+        "Micro͏soft Edge",  # combining grapheme joiner
+        "WindowsㅤSecurity",  # Hangul filler
+        "WindowsﾠSecurity",  # half-width Hangul filler
     ],
 )
 def test_names_with_invisible_or_odd_characters_are_refused(name):
@@ -295,6 +302,12 @@ def test_the_protected_list_sees_through_compatibility_forms():
     """Full-width letters are the same name once normalised."""
     assert protected.is_protected("Ｍｉｃｒｏｓｏｆｔ Ｅｄｇｅ")
     assert protected.is_protected("microsoft edge")
+
+
+def test_an_accent_typed_as_a_combining_mark_still_passes():
+    """Only invisible marks are refused: an accent written as a combining mark shows."""
+    config = removal.clean_config({"names": ["Café Studio"]})
+    assert config["names"] == ["Café Studio"]
 
 
 def test_ordinary_names_still_pass():
@@ -342,12 +355,15 @@ def test_azure_storage_addresses_are_accepted():
 
 @pytest.fixture
 def small_upload_client(tmp_path):
-    """The web layer with a 1 MB upload limit and sign-in bypassed."""
+    """The web layer with a 1 MB upload limit, sign-in bypassed and the fake Intune (an
+    upload first proves an Intune role)."""
     from fastapi.testclient import TestClient
 
+    from iafd.graph import Graph
     from iafd.web import create_app
 
     from .demo import DemoAuth
+    from .fake_intune import BASE, FakeIntune
 
     settings = Settings(
         tenant_id="t",
@@ -356,7 +372,13 @@ def small_upload_client(tmp_path):
         work_dir=tmp_path / "work",
         max_download_mb=1,
     )
-    with TestClient(create_app(settings, auth=DemoAuth([]))) as client:
+    intune = FakeIntune()
+
+    def graph_factory(token):
+        return Graph(token, BASE, transport=intune.transport(), sleep=lambda _: None)
+
+    app = create_app(settings, graph_factory=graph_factory, auth=DemoAuth([]))
+    with TestClient(app) as client:
         client.headers["X-IAFD"] = "1"
         yield client
 

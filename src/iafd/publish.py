@@ -64,6 +64,7 @@ def publish_new(
     form: dict,
     step: Step,
     progress: Progress,
+    saved_by: str | None = None,
 ) -> dict:
     body = appmodel.new_app_body(form, analysis)
     check_rollout(form, new_app=True)
@@ -88,6 +89,7 @@ def publish_new(
             form.get("pilot"),
             form.get("prod"),
             form.get("notifications"),
+            saved_by=saved_by,
         )
     except Exception as exc:  # noqa: BLE001 - reported in the outcome
         return {**outcome, "unfinished": _unfinished("step.groups", exc)}
@@ -335,6 +337,27 @@ def is_rule_app(app: dict, removals: RemovalStore) -> bool:
     return removal.is_removal_app(appmodel.summarize(app)) or any(
         rule.get("app_id") == app.get("id") for rule in removals.all()
     )
+
+
+def refuse_rule_app(app: dict, removals: RemovalStore, updates: UpdateStore | None) -> None:
+    """Refuse to change the application of a removal or winget update rule from its page:
+    the rule assigns it and ends it (from Removals, from Updates)."""
+    if is_rule_app(app, removals):
+        raise appmodel.FormError("error.app_is_removal")
+    if updates is not None and update_rule_of(app, updates) is not None:
+        raise appmodel.FormError("error.app_is_update")
+
+
+def check_app_removal(app: dict, typed: object, config_dir: Path) -> None:
+    """Before Intune uninstalls an application from devices: its exact name typed, and not
+    a program of the protected list. Checked here, not only in the interface."""
+    name = str(app.get("displayName") or "").strip()
+    if not name or str(typed or "").strip() != name:
+        raise appmodel.FormError("error.app_confirm")
+    if protected.blocked([name], protected.load_extra(config_dir)):
+        error = removal.RemovalError("error.removal_protected")
+        error.detail = name
+        raise error
 
 
 def update_rule_of(app: dict, updates: UpdateStore) -> dict | None:

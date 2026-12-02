@@ -132,6 +132,17 @@ class Graph:
                 return items
             page = self.request("GET", next_link)
 
+    def peek(self, path: str) -> list[dict]:
+        """The first item of a list at most: the smallest read of it Graph allows."""
+        try:
+            page = self.request("GET", path, params={"$top": "1", "$select": "id"})
+        except GraphError as exc:
+            # Support of query parameters varies between operations: the first page then.
+            if exc.status != 400:
+                raise
+            page = self.request("GET", path)
+        return page.get("value", [])[:1]
+
     # ----------------------------------------------------------------- apps
 
     def win32_apps(self) -> list[dict]:
@@ -142,6 +153,10 @@ class Graph:
         return sorted(
             (appmodel.summarize(app) for app in apps), key=lambda app: app["name"].lower()
         )
+
+    def peek_apps(self) -> list[dict]:
+        """One app id at most; Intune answers it only to a person with an Intune role."""
+        return self.peek("/deviceAppManagement/mobileApps")
 
     def get_app(self, app_id: str) -> dict:
         return self.request("GET", f"/deviceAppManagement/mobileApps/{app_id}")
@@ -250,6 +265,10 @@ class Graph:
 
     def compliance_policies(self) -> list[dict]:
         return self.get_all("/deviceManagement/deviceCompliancePolicies")
+
+    def peek_compliance_policies(self) -> list[dict]:
+        """One policy id at most; Intune answers it only to a person whose role covers them."""
+        return self.peek("/deviceManagement/deviceCompliancePolicies")
 
     def compliance_policy(self, policy_id: str) -> dict:
         path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}"

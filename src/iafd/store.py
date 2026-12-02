@@ -9,12 +9,16 @@ Shape::
         "name": "7-Zip",
         "pilot": {"intent": "required", "targets": [{"type": "group", "id": "...", "name": "..."}]},
         "prod":  {"intent": "required", "targets": [{"type": "allDevices"}]},
-        "notifications": "showAll"
+        "notifications": "showAll",
+        "saved_by": "admin@contoso.com", "saved_at": "2026-12-02T10:00:00Z"
     }}}
 
 ``notifications`` is what the people on the devices see when Intune installs the
 application through an assignment made by this tool: ``showAll`` (the default),
 ``showReboot`` (restarts only) or ``hideAll``.
+
+``saved_by`` and ``saved_at`` say who last saved the groups from the application page
+and when: another administrator may assign them later.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import os
 import re
 import tempfile
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 TARGET_TYPES = ("group", "allDevices", "allUsers")
@@ -310,6 +315,8 @@ class RolloutStore:
             "pilot": record.get("pilot") or {"intent": "required", "targets": []},
             "prod": record.get("prod") or {"intent": "required", "targets": []},
             "notifications": _stored_notifications(record),
+            "saved_by": str(record.get("saved_by") or ""),
+            "saved_at": str(record.get("saved_at") or ""),
         }
 
     def set(
@@ -319,15 +326,22 @@ class RolloutStore:
         pilot: dict | None,
         prod: dict | None,
         notifications: str | None = None,
+        saved_by: str | None = None,
     ) -> dict:
-        """Save the groups of an app. ``notifications`` left out keeps the current setting."""
+        """Save the groups of an app. ``notifications`` left out keeps the current setting;
+        ``saved_by`` (who saved them from the page) left out keeps the current author."""
         record = {"name": name, "pilot": clean_stage(pilot), "prod": clean_stage(prod)}
         wanted = clean_notifications(notifications)
         with self._lock:
             data = self._read()
-            record["notifications"] = wanted or _stored_notifications(
-                data["apps"].get(app_id) or {}
-            )
+            previous = data["apps"].get(app_id) or {}
+            record["notifications"] = wanted or _stored_notifications(previous)
+            if saved_by is not None:
+                record["saved_by"] = str(saved_by)[:200]
+                record["saved_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            elif previous.get("saved_by"):
+                record["saved_by"] = previous["saved_by"]
+                record["saved_at"] = previous.get("saved_at", "")
             data["apps"][app_id] = record
             self._write(data)
         return record

@@ -7,7 +7,8 @@
 #
 # The program reads its behaviour from files next to it:
 #   arguments.txt   written by it: its arguments, one per line (LF between them)
-#   env.txt         written by it: its PATH, then its current folder (LF between them)
+#   env.txt         written by it: its PATH, its current folder, TEMP, TMP, and the access
+#                   rules of the TEMP folder in SDDL, '' when it does not exist (LF between)
 #   child.txt       seconds: first start a copy of itself that sleeps that long and keeps
 #                   the standard output open (a child winget left running); the copy
 #                   writes its process id to child.pid
@@ -29,6 +30,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Security.AccessControl;
 using System.Threading;
 
 public static class IafdFakeWinget
@@ -44,7 +46,10 @@ public static class IafdFakeWinget
             return 0;
         }
         File.WriteAllText(Path.Combine(here, "arguments.txt"), string.Join("\n", args));
-        File.WriteAllText(Path.Combine(here, "env.txt"), Environment.GetEnvironmentVariable("PATH") + "\n" + Environment.CurrentDirectory);
+        string temp = Environment.GetEnvironmentVariable("TEMP") ?? "";
+        string access = Directory.Exists(temp) ? Directory.GetAccessControl(temp).GetSecurityDescriptorSddlForm(AccessControlSections.Access) : "";
+        File.WriteAllText(Path.Combine(here, "env.txt"), Environment.GetEnvironmentVariable("PATH") + "\n" + Environment.CurrentDirectory
+            + "\n" + temp + "\n" + (Environment.GetEnvironmentVariable("TMP") ?? "") + "\n" + access);
         bool printed = File.Exists(Path.Combine(here, "first.txt"));
         if (printed) { WriteRaw(Path.Combine(here, "output.txt")); }
         string child = Path.Combine(here, "child.txt");

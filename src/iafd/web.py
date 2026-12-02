@@ -15,6 +15,8 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from . import (
     __version__,
@@ -39,7 +41,8 @@ from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
-from .jobs import Job, JobLimitError, JobManager, describe_error
+from .intunerole import require_intune_role
+from .jobs import Job, JobLimitError, JobManager, describe_error, describe_graph_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
@@ -102,6 +105,7 @@ def create_app(
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
     # enforced while the body arrives (Content-Length or not), not in the route.
+    upload_body_limit = upload_limit + MULTIPART_OVERHEAD
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -151,6 +155,15 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(400, {"code": str(exc), "detail": ""}) from exc
 
+    def updatable_app(session: Session, app_id: str) -> None:
+        """Before an analysis that would update this app: one the caller reaches, and not
+        the application of a rule (refused at publication too)."""
+        graph = make_graph(session)
+        try:
+            changeable_app(graph, app_id)
+        finally:
+            graph.close()
+
     def job_for(request: Request, job_id: str) -> tuple[Session, Job]:
         session = current(request)
         job = jobs.get(job_id, session.user_id)
@@ -165,16 +178,21 @@ def create_app(
         )
         return JSONResponse({"error": detail}, status_code=exc.status_code)
 
-    def known_error(_: Request, exc: Exception) -> JSONResponse:
-        error = describe_error(exc)
+    def error_answer(error: dict) -> JSONResponse:
+        """The answer to an error already described as a translation key plus detail."""
         status = 400
         if error["code"] == "error.session_expired":
             status = 401
-        elif isinstance(exc, JobLimitError):
-            status = {"error.too_many_jobs": 429, "error.server_busy": 503}.get(error["code"], 507)
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
         return JSONResponse({"error": error}, status_code=status)
+
+    def known_error(_: Request, exc: Exception) -> JSONResponse:
+        error = describe_error(exc)
+        if isinstance(exc, JobLimitError):
+            status = {"error.too_many_jobs": 429, "error.server_busy": 503}.get(error["code"], 507)
+            return JSONResponse({"error": error}, status_code=status)
+        return error_answer(error)
 
     for known in (
         FormError,
@@ -189,15 +207,33 @@ def create_app(
     ):
         app.add_exception_handler(known, known_error)
 
+    def apps_role(session: Session) -> Session:
+        """Refuse a person Intune does not let read its apps (see ``intunerole``)."""
+        return require_intune_role(session, make_graph, "apps")
+
     @app.middleware("http")
-    async def refuse_anonymous_uploads(request: Request, call_next):
-        """Refuse an upload before its body is read when the route would refuse it anyway."""
-        if request.method == "POST" and request.url.path == UPLOAD_PATH:
-            try:
-                current(request)
-            except HTTPException as exc:
-                return http_error(request, exc)
-        return await call_next(request)
+    async def refuse_uploads_early(request: Request, call_next):
+        """Refuse an upload before its body is read when the route would refuse it anyway:
+        no session, or a person without an Intune role."""
+        if request.method != "POST" or request.url.path != UPLOAD_PATH:
+            return await call_next(request)
+        try:
+            # The proof may call Graph: off the event loop.
+            await run_in_threadpool(apps_role, current(request))
+        except HTTPException as exc:
+            refusal = http_error(request, exc)
+        except GraphError as exc:
+            # The handlers of the app do not see what a middleware raises. These two errors
+            # are described from their own fields only: describe_error has str(exc) branches
+            # for other types, which CodeQL follows to the answer (py/stack-trace-exposure).
+            refusal = error_answer(describe_graph_error(exc))
+        except AuthError as exc:
+            refusal = error_answer({"code": exc.code, "detail": exc.detail})
+        else:
+            return await call_next(request)
+        # Under the limit of a JSON body, the size the upload announces would turn this
+        # answer into a bare 413: the upload's own limit applies, as on its route.
+        return RequestBodyLimitMiddleware(refusal, upload_body_limit)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -399,6 +435,15 @@ def create_app(
             "update_rule": publish.update_rule_of(app_data, updates),
         }
 
+    def changeable_app(graph: Graph, app_id: str) -> dict:
+        """A Win32 app its page may change: not the application of a removal or winget
+        update rule, which its rule assigns and ends. Checked here, not only in the page."""
+        app_data = graph.get_app(app_id)
+        if app_data.get("@odata.type") not in (appmodel.WIN32, None):
+            raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
+        publish.refuse_rule_app(app_data, removals, updates)
+        return app_data
+
     @app.get("/api/apps/{app_id}")
     def get_app(request: Request, app_id: str) -> dict:
         app_id = identifier(app_id)
@@ -411,22 +456,25 @@ def create_app(
     @app.put("/api/apps/{app_id}/rollout")
     def save_rollout(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         app_id = identifier(app_id)
-        graph = make_graph(current(request))
+        session = current(request)
+        graph = make_graph(session)
         try:
             # These groups are assigned later, maybe with another admin's token: the
-            # caller must first reach this Win32 app in Intune with their own rights.
-            existing = graph.get_app(app_id)
+            # caller must first reach this Win32 app in Intune with their own rights,
+            # and the page says who saved them.
+            changeable_app(graph, app_id)
         finally:
             graph.close()
-        if existing.get("@odata.type") not in (appmodel.WIN32, None):
-            raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
-        return store.set(
+        saved = store.set(
             app_id,
             str(body.get("name", "")),
             body.get("pilot"),
             body.get("prod"),
             body.get("notifications"),
+            saved_by=session.login,
         )
+        app_log.info("groups of application %s saved by %s", app_id, session.login)
+        return saved
 
     @app.put("/api/apps/{app_id}/advanced")
     def save_advanced(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -434,9 +482,7 @@ def create_app(
         app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
-            existing = graph.get_app(app_id)
-            if existing.get("@odata.type") not in (appmodel.WIN32, None):
-                raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
+            existing = changeable_app(graph, app_id)
             patch = appmodel.advanced_patch(existing, body)
             if patch:
                 graph.patch_app(app_id, patch)
@@ -449,6 +495,7 @@ def create_app(
         app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
+            changeable_app(graph, app_id)
             publish.promote(graph, store, app_id)
             return app_detail(graph, app_id)
         finally:
@@ -457,24 +504,39 @@ def create_app(
     @app.post("/api/apps/{app_id}/apply")
     def apply_groups(request: Request, app_id: str) -> dict:
         """Assign the saved pilot and production groups in Intune, now."""
+        app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
-            publish.apply_groups(graph, store, identifier(app_id))
+            changeable_app(graph, app_id)
+            publish.apply_groups(graph, store, app_id)
             return app_detail(graph, app_id)
         finally:
             graph.close()
 
     @app.post("/api/apps/{app_id}/uninstall")
     def app_uninstall(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Remove an Intune-managed app from some targets (no target = stop removing)."""
-        graph = make_graph(current(request))
+        """Remove an Intune-managed app from some targets (no target = stop removing).
+
+        Starting needs the exact name of the app typed and an app the protected list does
+        not hold; stopping only drops the uninstall assignments.
+        """
+        app_id = identifier(app_id)
+        session = current(request)
+        graph = make_graph(session)
         try:
+            app_data = changeable_app(graph, app_id)
             targets = publish.removal_targets(body.get("targets"))
-            current_assignments = graph.assignments(identifier(app_id))
+            if targets:
+                publish.check_app_removal(app_data, body.get("confirm"), settings.config_dir)
+            current_assignments = graph.assignments(app_id)
             graph.assign(app_id, appmodel.with_uninstall(current_assignments, targets))
-            return app_detail(graph, app_id)
+            result = app_detail(graph, app_id)
         finally:
             graph.close()
+        app_log.info(
+            "application %s uninstall targets set to %d by %s", app_id, len(targets), session.login
+        )
+        return result
 
     @app.post("/api/apps/{app_id}/delete")
     def app_delete(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -921,6 +983,8 @@ def create_app(
         older: list[dict] = []
         if app_id:
             existing = graph.get_app(app_id)
+            # Its rule assigns and ends it: a new version would take it from the rule.
+            publish.refuse_rule_app(existing, removals, updates)
             older = [
                 publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
             ]
@@ -962,7 +1026,7 @@ def create_app(
                     match = sameapp.find(graph, analysis)
                     try:
                         review = load_review(graph, job, match["chosen"])
-                    except (GraphError, httpx.HTTPError):
+                    except (GraphError, httpx.HTTPError, appmodel.FormError):
                         match = {**match, "chosen": None}
                         review = load_review(graph, job, None)
             finally:
@@ -978,10 +1042,13 @@ def create_app(
 
     @app.post("/api/analyze")
     def analyze_link(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        session = current(request)
+        # The download runs before any Graph call of the caller's: Intune is asked first.
+        session = apps_role(current(request))
         url = str(body.get("url", "")).strip()
         if not url:
             raise DownloadError("error.url_required")
+        if body.get("app_id"):
+            updatable_app(session, identifier(str(body.get("app_id"))))
         limit = settings.max_download_mb * 1024 * 1024
 
         def fetch(job: Job):
@@ -997,13 +1064,16 @@ def create_app(
         app_id = str(body.get("app_id") or "")
         return start_analysis(session, identifier(app_id) if app_id else "", fetch).public()
 
-    @app.post(UPLOAD_PATH, max_body_size=upload_limit + MULTIPART_OVERHEAD)
+    @app.post(UPLOAD_PATH, max_body_size=upload_body_limit)
     def analyze_upload(
         request: Request,
         file: UploadFile = File(...),  # noqa: B008
         app_id: str = Form(""),
     ) -> dict:
-        session = current(request)
+        # Proven before the body was read (refuse_uploads_early); kept for the session.
+        session = apps_role(current(request))
+        if app_id:
+            updatable_app(session, identifier(app_id))
         limit = upload_limit
         name = file.filename or "setup"
 
@@ -1079,7 +1149,10 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/intunewin")
     def job_intunewin(request: Request, job_id: str) -> Response:
-        _, job = job_for(request, job_id)
+        session, job = job_for(request, job_id)
+        # Handed back without any Graph call: only to a person Intune still knows.
+        # Asked before the claim, so a refusal leaves the job ready.
+        apps_role(session)
         # Held while the package is built: a publication or a second download would build
         # in the same folder at the same time.
         if not jobs.claim(job, "ready", "packaging"):
@@ -1150,6 +1223,9 @@ def create_app(
         mode = form.get("mode") if existing else "new"
         if mode not in ("new", "supersede", "inplace"):
             raise appmodel.FormError("error.bad_mode")
+        if mode != "new":
+            # A new version of a rule's application would take it from its rule.
+            publish.refuse_rule_app(existing, removals, updates)
         # Fail fast on an incomplete form, before the long upload starts.
         if mode == "new":
             appmodel.new_app_body(form, analysis)
@@ -1171,7 +1247,14 @@ def create_app(
             try:
                 if mode == "new":
                     outcome = publish.publish_new(
-                        graph, store, package, analysis, form, job.set_step, job.set_progress
+                        graph,
+                        store,
+                        package,
+                        analysis,
+                        form,
+                        job.set_step,
+                        job.set_progress,
+                        saved_by=session.login,
                     )
                 elif mode == "supersede":
                     outcome = publish.publish_supersede(

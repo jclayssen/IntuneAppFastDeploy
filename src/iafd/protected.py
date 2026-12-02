@@ -36,6 +36,9 @@ BUILT_IN = [
     r"^windows (software development kit|driver|pc health check)",
     r"^microsoft\.(windowsstore|storepurchaseapp|desktopappinstaller|vclibs|net\.native|ui\.xaml)",
     r"^microsoft\.(windowsappruntime|aad\.brokerplugin|accountscontrol|lockapp|windows\.)",
+    # Store packages that are parts of Windows (Start, taskbar, settings, printing)
+    r"^microsoftwindows\.",
+    r"^windows\.",
     # Microsoft 365
     r"^microsoft 365 apps",
     r"^microsoft office .*click-to-run",

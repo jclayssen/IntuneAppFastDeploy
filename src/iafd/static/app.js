@@ -992,6 +992,9 @@ async function showApp(appId, flash = null) {
   }
   if (mine !== screenNumber) return;
   const { app, update_rule: updateRule } = detail;
+  // The application of a removal or update rule is assigned and ended by its rule: its
+  // page changes nothing (the server refuses it too).
+  const ruleApp = !!updateRule || detail.removal_rule;
   const stageClass = { production: "ok", pilot: "pilot", assigned: "info" }[detail.stage] || "idle";
   const message = h("div", {});
   const deleteHost = h("div", {});
@@ -1015,6 +1018,8 @@ async function showApp(appId, flash = null) {
         detail.sync[kind].map((item) => h("li", {}, `${t(`sync.${kind}`)} — ${assignmentText(item)}`)),
       ),
     ),
+    // Whose groups these are: another administrator may have saved them.
+    savedBy(detail.rollout),
   ];
   show(
     h(
@@ -1023,13 +1028,14 @@ async function showApp(appId, flash = null) {
       h("span", { class: "head-tile" }, tile(app.name, app.publisher)),
       h("h1", {}, app.name, " ", h("span", { class: `badge ${stageClass}` }, t(`stage.${detail.stage}`))),
       button(t("action.back"), showApps, "ghost"),
-      updateRule ? null : button(t("action.update"), () => showWizard(appId)),
+      ruleApp ? null : button(t("action.update"), () => showWizard(appId)),
       // The application of a removal rule goes when its rule ends, from Removals.
       detail.removal_rule || updateRule?.id ? null : button(t("app.delete"), (event) => askDeleteApp(detail, appId, deleteHost, event.target), "danger"),
     ),
     flash ? h("div", { class: "notice ok", role: "status" }, flash) : null,
     // An update rule assigns its application and ends it from Updates: nothing to change here.
     updateRule ? h("div", { class: "notice" }, t(updateRule.id ? "app.update_rule" : "app.update_rule_orphan"), " ", button(t("app.update_rule_open"), () => (updateRule.id ? showUpdateRule(updateRule.id) : showUpdates()), "linkish")) : null,
+    detail.removal_rule ? h("div", { class: "notice" }, t("app.removal_rule"), " ", button(t("app.removal_rule_open"), () => showRemovals(), "linkish")) : null,
     deleteHost,
     detail.newer.length
       ? h("div", { class: "notice" }, t("app.superseded_by", { name: detail.newer.map((item) => `${item.name} ${item.version}`).join(", ") }))
@@ -1051,9 +1057,9 @@ async function showApp(appId, flash = null) {
         h("dt", {}, t("app.assignments")),
         h("dd", {}, detail.assignments.length ? h("ul", {}, detail.assignments.map((item) => h("li", {}, assignmentText(item)))) : t("app.none")),
       ),
-      updateRule ? null : advancedSection(appId, app.advanced),
+      ruleApp ? null : advancedSection(appId, app.advanced),
     ),
-    updateRule ? null : h(
+    ruleApp ? null : h(
       "div",
       { class: "panel" },
       h("h2", {}, t("rollout.title")),
@@ -1071,6 +1077,7 @@ async function showApp(appId, flash = null) {
       pilot.node,
       prod.node,
       notifyField(notifications, false),
+      savedBy(detail.rollout),
       message,
       h(
         "div",
@@ -1091,12 +1098,12 @@ async function showApp(appId, flash = null) {
           : null,
         detail.can_promote
           ? button(t("action.promote"), () =>
-              confirmInline(message, t("rollout.confirm_promote", { name: app.name }), t("action.promote"), (control) =>
+              confirmInline(message, h("div", {}, h("p", {}, t("rollout.confirm_promote", { name: app.name })), savedBy(detail.rollout)), t("action.promote"), (control) =>
                 assignInIntune(appId, "promote", "rollout.promoted", message, control)))
           : null,
       ),
     ),
-    updateRule ? null : uninstallPanel(detail, appId),
+    ruleApp ? null : uninstallPanel(detail, appId),
   );
 }
 
@@ -1132,15 +1139,22 @@ function askDeleteApp(detail, appId, host, trigger) {
   typed.focus();
 }
 
+// Who last saved the groups from the application page, and when: they may be assigned
+// later by another administrator. Nothing for groups never saved there.
+function savedBy(rollout) {
+  if (!rollout || !rollout.saved_by) return null;
+  return h("p", { class: "hint" }, t("rollout.saved_by", { login: rollout.saved_by, date: when(rollout.saved_at) }));
+}
+
 // Removing an Intune-managed application from some devices: Intune itself does it,
 // through an "uninstall" assignment of the application.
 function uninstallPanel(detail, appId) {
   const targets = stageEditor(t("removal.app_targets"), null, { targets: [] }, { noIntent: true });
   const message = h("div", {});
   const active = detail.assignments.some((item) => item.intent === "uninstall");
-  const send = async (list, control) => {
+  const send = async (list, control, confirm = "") => {
     try {
-      await busy(control, () => api("POST", `/api/apps/${appId}/uninstall`, { targets: list }));
+      await busy(control, () => api("POST", `/api/apps/${appId}/uninstall`, { targets: list, confirm }));
       showApp(appId);
     } catch (error) {
       message.replaceChildren(errorBox(error));
@@ -1164,7 +1178,12 @@ function uninstallPanel(detail, appId) {
           message.replaceChildren(h("div", { class: "notice error" }, t("error.removal_no_target")));
           return;
         }
-        if (window.confirm(t("removal.app_confirm", { name: detail.app.name }))) send(list, event.target);
+        // The exact name typed, as for a deletion: the server checks it too.
+        const typed = input("", { "aria-label": t("app.delete_type"), autocomplete: "off" });
+        const content = h("div", {}, h("p", {}, t("removal.app_confirm", { name: detail.app.name })), field(t("app.delete_type"), typed));
+        const trigger = event.target;
+        confirmInline(message, content, t("removal.app_start"), () => send(list, trigger, typed.value));
+        typed.focus();
       }, "danger"),
     ),
   );
@@ -1434,6 +1453,7 @@ function showReview(job, appId) {
       {},
       field(t("mode.type"), supersedence, t("mode.type_hint")),
       whereField(target, true, hasPilot),
+      savedBy(rollout),
       notifyField(notifications),
       older.length
         ? h("label", { class: "check" }, cleanup, h("span", {}, t("mode.cleanup", { names: older.map((item) => `${item.name} ${item.version}`).join(", ") })))
