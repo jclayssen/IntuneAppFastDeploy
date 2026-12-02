@@ -7,7 +7,6 @@ the version pushed and the package name come from that aggregate, never from the
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable
 from functools import cmp_to_key
 
@@ -64,39 +63,58 @@ def _requested(raw: object) -> list[tuple[str, str, list[str]]]:
     return requested
 
 
+_BY_VERSION = cmp_to_key(winget.compare_versions)
+
+
+def _available(rows: list[dict]) -> list[str]:
+    return [str(row.get("available", "")) for row in rows]
+
+
+def _fresh(rows: list[dict]) -> list[dict]:
+    """The rows whose report is recent; all of them when every report is old."""
+    return [row for row in rows if not row.get("stale")] or rows
+
+
 def _confirmed(rows: list[dict]) -> str:
-    """The highest version that at least two devices report as available, or ""."""
-    reported = sorted(
-        (str(row.get("available", "")) for row in rows),
-        key=cmp_to_key(winget.compare_versions),
-        reverse=True,
-    )
-    return reported[1] if len(reported) > 1 else ""
+    """The highest version that at least two devices with a recent report reach, or "".
+
+    A device whose report is old may be gone or have changed hands: it backs nothing.
+    """
+    recent = [row for row in rows if not row.get("stale")]
+    reported = sorted(_available(recent), key=_BY_VERSION)
+    return reported[-2] if len(reported) > 1 else ""
 
 
-def _target(package: dict, pushed: list[dict], rows: list[dict]) -> tuple[str, bool]:
-    """The version a package is pushed to, and whether two devices back it.
+def _most_common(versions: list[str]) -> str:
+    """The version most of them name ("2" and "2.0" are one), the lower one on a tie."""
+    counts: dict[str, int] = {}
+    for version in versions:
+        same = next((k for k in counts if winget.compare_versions(k, version) == 0), version)
+        counts[same] = counts.get(same, 0) + 1
+    most = max(counts.values())
+    return min((v for v, count in counts.items() if count == most), key=_BY_VERSION)
 
-    Machine scope: the highest version reported; the collector runs as SYSTEM, so the
-    report is not the user's to forge. User scope: the report comes from a collector the
-    signed-in user controls, so one user claiming an inflated version must not make Detect
-    fail on every device of the rule: the most common version among the devices pushed
-    wins (on a tie, the lower one), and never one above what a second device of ``rows``
-    (every device reporting the package) reports. A target no second device backs may
-    start a rule for its own devices but never raises an existing one (updatepush).
+
+def _target(package: dict, pushed: list[dict], rows: list[dict]) -> tuple[str, str | None]:
+    """The version a package is pushed to, and the highest version two devices back.
+
+    Machine scope: the highest version the pushed devices report (recent reports first);
+    the collector runs as SYSTEM, so the report is not the user's to forge, and the
+    ceiling is None. User scope: the report comes from a collector the signed-in user
+    controls, so one user claiming an inflated version must not make Detect fail on every
+    device of the rule: the most common version among the devices pushed wins (on a tie,
+    the lower one), and never one above the ceiling, the highest version two devices of
+    ``rows`` (every device reporting the package) reach. The ceiling is "" when no second
+    device reports it: such a target may start a rule for its own devices but never raises
+    an existing one (updatepush).
     """
     if package["scope"] != "user":
-        return package["available"], True
-    counts = Counter(str(row.get("available", "")) for row in pushed)
-    most = max(counts.values())
-    tied = [version for version, count in counts.items() if count == most]
-    target = min(tied, key=cmp_to_key(winget.compare_versions))
-    confirmed = _confirmed(rows)
-    if not confirmed:
-        return target, False
-    if winget.compare_versions(target, confirmed) > 0:
-        target = confirmed
-    return target, True
+        return winget.max_version(_available(_fresh(pushed))), None
+    target = _most_common(_available(pushed))
+    ceiling = _confirmed(rows)
+    if ceiling and winget.compare_versions(target, ceiling) > 0:
+        target = ceiling
+    return target, ceiling
 
 
 def _planned(items: dict, requested: list[tuple[str, str, list[str]]]) -> list[dict]:
@@ -114,14 +132,9 @@ def _planned(items: dict, requested: list[tuple[str, str, list[str]]]) -> list[d
             raise UpdateError("error.updates_unknown_device")
         picked = set(device_ids)
         pushed = [d for d in rows if str(d.get("device_id", "")).lower() in picked]
-        target, corroborated = _target(package, pushed, rows)
+        target, ceiling = _target(package, pushed, rows)
         planned.append(
-            {
-                "package": package,
-                "device_ids": device_ids,
-                "target": target,
-                "corroborated": corroborated,
-            }
+            {"package": package, "device_ids": device_ids, "target": target, "ceiling": ceiling}
         )
     return planned
 
@@ -154,7 +167,7 @@ def _push(graph: Graph, rules: UpdateStore, planned: list[dict], user: str, job:
             plan["target"],
             package["name"],
             tuple({field: device.get(field) for field in fields} for device in devices),
-            plan["corroborated"],
+            plan["ceiling"],
         )
         items.append((index, item))
 

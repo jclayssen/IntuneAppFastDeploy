@@ -21,12 +21,12 @@ from .store import (
 )
 
 log = logging.getLogger("iafd.removals")
+app_log = logging.getLogger("iafd.apps")
 
 # Versions of one removal whose devices are read from Graph, one request each. A device
 # user can make the inventory list many versions of a name; past this the devices are
 # not known, so nothing is judged on them (the daily check keeps the rule).
 MAX_VERSION_READS = 100
-app_log = logging.getLogger("iafd.apps")
 
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]

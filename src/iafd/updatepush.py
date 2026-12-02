@@ -41,9 +41,10 @@ _locks_guard = threading.Lock()
 class PushItem:
     """One package of a push; ``devices`` are managed devices (id, deviceName, azureADDeviceId).
 
-    ``corroborated``: at least two devices report ``target`` or later (always so in the
-    machine scope, whose collector runs as SYSTEM). Only such a target raises the target of
-    an existing rule: one user-scope report is the user's own and may be inflated.
+    ``ceiling``: None in the machine scope, whose collector runs as SYSTEM. In the user
+    scope, where a report is the user's own and may be inflated, the highest version that
+    at least two devices reach, or "" when no second device reports the package; the
+    target is never above it. Only a target with a ceiling changes an existing rule.
     """
 
     package_id: str
@@ -51,7 +52,7 @@ class PushItem:
     target: str
     name: str
     devices: tuple[dict, ...]
-    corroborated: bool = True
+    ceiling: str | None = None
 
 
 def lock_for(package_id: str, scope: str) -> threading.Lock:
@@ -202,8 +203,10 @@ def _extend(
     ids: devicegroups.ObjectIds,
     step: Step,
 ) -> dict:
-    """Add the devices not in the rule yet; raise the target when the new one is higher
-    and corroborated (see PushItem).
+    """Add the devices not in the rule yet; raise the target when the new one is higher.
+
+    In the user scope (see PushItem) only with a ceiling, which also brings down a rule
+    whose target is above it: one started from a version only its own device reported.
 
     The devices are saved as soon as they are in the group, so a refused PATCH of the
     target afterwards leaves them recorded.
@@ -240,8 +243,9 @@ def _extend(
         if rule.get("device_group") is None:
             rule = _replace(store, rule, {**rule, "device_group": group})
         graph.assign(rule["app_id"], updaterule.assignments(group))
-    if item.corroborated and winget.compare_versions(item.target, rule["target"]) > 0:
-        config = updaterule.clean_config({**rule["config"], "target": item.target})
+    target = _new_target(rule["target"], item)
+    if target != rule["target"]:
+        config = updaterule.clean_config({**rule["config"], "target": target})
         name = item.name or rule.get("name", "")
         graph.patch_app(
             rule["app_id"],
@@ -257,6 +261,17 @@ def _extend(
             {**rule, "target": config["target"], "config": config, "extended_at": _stamp()},
         )
     return {"rule_id": rule["id"], "extended": True, "added": added, "missing": missing}
+
+
+def _new_target(current: str, item: PushItem) -> str:
+    """The target of an extended rule (see _extend)."""
+    if item.ceiling == "":
+        return current  # no second device backs the version: the rule keeps its own
+    if item.ceiling and winget.compare_versions(current, item.ceiling) > 0:
+        current = item.ceiling
+    if winget.compare_versions(item.target, current) > 0:
+        return item.target
+    return current
 
 
 def _replace(store: UpdateStore, expected: dict, rule: dict) -> dict:

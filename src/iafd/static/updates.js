@@ -473,19 +473,31 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// The version the server pushes, as updaterulesweb._target picks it, and whether two
-// devices back it. Machine scope: the highest reported. User scope: the most common among
-// the pushed devices (the lower on a tie), never above what a second device of the whole
-// list reports; with no second device, the target does not raise an existing rule.
+// The version the server pushes, as updaterulesweb._target picks it, and whether a
+// second device backs it; `pushed` and `all` are device rows ({ available, stale }).
+// Machine scope: the highest version the pushed devices report, recent reports first.
+// User scope: the version most pushed devices name ("2" and "2.0" are one; the lower on a
+// tie), never above the highest version two devices with a recent report reach; with no
+// such second device, the target does not raise an existing rule.
 function pushTarget(pkg, pushed, all) {
-  if (pkg.scope !== "user" || !pushed.length) return { version: pkg.available, corroborated: true };
-  const counts = new Map();
-  pushed.forEach((version) => counts.set(version, (counts.get(version) || 0) + 1));
-  const most = Math.max(...counts.values());
-  let version = [...counts].filter(([, count]) => count === most).map(([found]) => found).reduce((low, found) => (compareVersions(found, low) < 0 ? found : low));
-  const confirmed = [...all].sort((a, b) => compareVersions(b, a))[1];
-  if (confirmed === undefined) return { version, corroborated: false };
-  if (compareVersions(version, confirmed) > 0) version = confirmed;
+  const available = (device) => String(device.available || "");
+  if (!pushed.length) return { version: pkg.available, corroborated: true };
+  if (pkg.scope !== "user") {
+    const recent = pushed.filter((device) => !device.stale);
+    const versions = (recent.length ? recent : pushed).map(available);
+    return { version: versions.reduce((high, found) => (compareVersions(found, high) > 0 ? found : high)), corroborated: true };
+  }
+  const counts = []; // [version, count]; versions equal by comparison share one entry
+  pushed.map(available).forEach((version) => {
+    const same = counts.find(([known]) => compareVersions(known, version) === 0);
+    if (same) same[1] += 1;
+    else counts.push([version, 1]);
+  });
+  const most = Math.max(...counts.map(([, count]) => count));
+  let version = counts.filter(([, count]) => count === most).map(([found]) => found).reduce((low, found) => (compareVersions(found, low) < 0 ? found : low));
+  const ceiling = all.filter((device) => !device.stale).map(available).sort(compareVersions).at(-2);
+  if (ceiling === undefined) return { version, corroborated: false };
+  if (compareVersions(version, ceiling) > 0) version = ceiling;
   return { version, corroborated: true };
 }
 
@@ -526,13 +538,11 @@ function pushBar(ctx, getPackages, onPushed) {
     sync();
     if (job) onPushed(job, chosen);
   };
-  // The version each package goes to; the user scope needs what its picked devices reported.
+  // The version each package goes to, from what its devices reported.
   const targetOf = async (pkg) => {
-    if (pkg.scope !== "user") return { version: pkg.available, corroborated: true };
     const picked = new Set((await deviceIds(pkg)).map((id) => String(id).toLowerCase()));
     const devices = await devicesOf(pkg, ctx.memory);
-    const available = (device) => String(device.available || "");
-    return pushTarget(pkg, devices.filter((device) => picked.has(String(device.device_id).toLowerCase())).map(available), devices.map(available));
+    return pushTarget(pkg, devices.filter((device) => picked.has(String(device.device_id).toLowerCase())), devices);
   };
   const ask = async () => {
     const chosen = getPackages().filter((pkg) => ctx.selection.get(pkg.key));

@@ -23,10 +23,8 @@ def devices(intune, count, start=1):
     )
 
 
-def item(
-    found, package_id="Git.Git", scope="machine", target="2.47.1", name="Git", corroborated=True
-):
-    return updatepush.PushItem(package_id, scope, target, name, tuple(found), corroborated)
+def item(found, package_id="Git.Git", scope="machine", target="2.47.1", name="Git", ceiling=None):
+    return updatepush.PushItem(package_id, scope, target, name, tuple(found), ceiling)
 
 
 def push(graph, store, tmp_path, pushed, user="admin@x.test"):
@@ -176,7 +174,7 @@ def test_uncorroborated_target_does_not_raise_a_rule(tmp_path):
     rule_id = push(graph, store, tmp_path, item(found, scope="user", target="2.0"))["rule_id"]
     patches = len(intune.patches)
     alone = devices(intune, 1, start=3)
-    pushed = item(alone, scope="user", target="99999", corroborated=False)
+    pushed = item(alone, scope="user", target="99999", ceiling="")
     result = push(graph, store, tmp_path, pushed)
     assert result == {"rule_id": rule_id, "extended": True, "added": 1, "missing": []}
     rule = store.get(rule_id)
@@ -190,8 +188,23 @@ def test_corroborated_user_scope_target_raises_a_rule(tmp_path):
     store = UpdateStore(tmp_path)
     found = devices(intune, 2)
     rule_id = push(graph, store, tmp_path, item(found, scope="user", target="2.0"))["rule_id"]
-    push(graph, store, tmp_path, item(found, scope="user", target="2.1"))
+    push(graph, store, tmp_path, item(found, scope="user", target="2.1", ceiling="2.1"))
     assert store.get(rule_id)["target"] == "2.1"
+
+
+def test_a_rule_above_what_two_devices_report_is_brought_down(tmp_path):
+    """A rule started from one device's own report gets the version two devices back."""
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    first = devices(intune, 1)
+    lone = item(first, scope="user", target="99999", ceiling="")
+    rule_id = push(graph, store, tmp_path, lone)["rule_id"]
+    more = devices(intune, 2, start=2)
+    push(graph, store, tmp_path, item(more, scope="user", target="2.0", ceiling="2.1"))
+    rule = store.get(rule_id)
+    assert rule["target"] == "2.1" and rule["config"]["target"] == "2.1"
+    assert intune.patches[-1]["displayVersion"] == "2.1"
+    assert [d["id"] for d in rule["devices"]] == ["dev-1", "dev-2", "dev-3"]
 
 
 def test_rule_whose_app_is_gone_is_ended_then_made_again(tmp_path):
