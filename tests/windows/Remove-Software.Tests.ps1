@@ -818,6 +818,55 @@ Describe 'Who can change an uninstaller' {
         finally { & subst.exe ($letter + ':') /d | Out-Null }
     }
 
+    It 'ignores app-package and capability SIDs, which give a standard account nothing on their own' {
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Top /grant '*S-1-15-3-1024-1:(F)' /Q | Out-Null
+        & icacls.exe $chain.Folder /grant '*S-1-15-2-1:(M)' /Q | Out-Null
+        & icacls.exe $chain.File /grant '*S-1-15-2-1:(M)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -BeNullOrEmpty
+        # A service SID is an account of its own: it still counts.
+        & icacls.exe $chain.Top /grant '*S-1-5-80-0:(M)' /Q | Out-Null
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $chain.File) | Should -Match ('S-1-5-80-0 can rename or replace ' + [regex]::Escape($chain.Top) + '$')
+    }
+
+    It 'refuses only the entry whose rights cannot be read, says why, and goes on with the next one' {
+        $blocked = New-NestedUninstaller
+        $fine = New-NestedUninstaller
+        $reason = 'its uninstaller or one of its folders could not be inspected: rights not readable (test)'
+        # Pester 6 does not fall back to the real command: the default mock calls it.
+        $script:RealGetAcl = Get-Command -Name Get-Acl -CommandType Cmdlet
+        $script:BlockedTop = $blocked.Top
+        Mock Get-Acl { & $script:RealGetAcl -LiteralPath $LiteralPath }
+        Mock Get-Acl { throw 'rights not readable (test)' } -ParameterFilter { $LiteralPath -eq $script:BlockedTop }
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $blocked.File) | Should -Be $reason
+        Get-UnsafeUninstaller -Plan (New-Plan -Path $fine.File) | Should -BeNullOrEmpty
+        # In a removal: the first entry is reported and not run, the second one is removed.
+        Mock Test-Elevated { $true }
+        Mock Write-Log { }
+        Mock Invoke-Plan { 0 }
+        Mock Wait-EntryGone { $true }
+        $entries = @(
+            [pscustomobject]@{ Name = 'IAFD Blocked'; Version = '1.0'; KeyName = 'IAFD-Blocked'; UninstallString = ('"' + $blocked.File + '"'); QuietUninstallString = ('"' + $blocked.File + '" /S') },
+            [pscustomobject]@{ Name = 'IAFD Fine'; Version = '1.0'; KeyName = 'IAFD-Fine'; UninstallString = ('"' + $fine.File + '"'); QuietUninstallString = ('"' + $fine.File + '" /S') }
+        )
+        $out = @(Remove-RegistrySoftware -Entries $entries)
+        $out | Should -Be @(('IAFD Blocked 1.0: not run, ' + $reason), 'IAFD Fine 1.0: removed', 1)
+        Should -Invoke Invoke-Plan -Times 1 -Exactly
+    }
+
+    It 'names the account and the folder in what the device reports, not only in the log' {
+        $chain = New-NestedUninstaller
+        & icacls.exe $chain.Top /grant '*S-1-5-32-545:(DC)' /Q | Out-Null
+        Mock Test-Elevated { $true }
+        Mock Write-Log { }
+        Mock Invoke-Plan { 0 }
+        $entry = [pscustomobject]@{ Name = 'IAFD Chain'; Version = '2.0'; KeyName = 'IAFD-Chain'; UninstallString = ('"' + $chain.File + '"'); QuietUninstallString = ('"' + $chain.File + '" /S') }
+        $out = @(Remove-RegistrySoftware -Entries @($entry))
+        $out[0] | Should -Be ('IAFD Chain 2.0: not run, its uninstaller can be changed by a standard account: S-1-5-32-545 can rename or replace ' + $chain.Top)
+        $out[-1] | Should -Be 1
+        Should -Invoke Invoke-Plan -Times 0 -Exactly
+    }
+
     It 'judges the folders a path with .. really goes through' {
         $chain = New-NestedUninstaller
         & icacls.exe $chain.Top /grant '*S-1-5-32-545:(DC)' /Q | Out-Null

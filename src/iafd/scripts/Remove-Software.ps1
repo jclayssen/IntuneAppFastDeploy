@@ -418,6 +418,10 @@ function Get-WriteRisk {
         if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
         $sid = $rule.IdentityReference.Value
         if ($trusted -contains $sid) { continue }
+        # App-package and capability SIDs: no ordinary token holds them, and an app container
+        # needs the right from its user's own SIDs as well, so such an entry alone lets no
+        # standard account write, rename or replace anything.
+        if ($sid.StartsWith('S-1-15-2-') -or $sid.StartsWith('S-1-15-3-')) { continue }
         if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return ($sid + $verb + $Path) }
     }
     return $null
@@ -536,9 +540,16 @@ function Get-UnsafeUninstaller {
     # A File plan: Invoke-Plan starts only a full path to a file that exists.
     if (-not [System.IO.Path]::IsPathRooted($path)) { return $null }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
-    $risk = Get-WriteRisk -Path $path
-    if ($null -eq $risk) { $risk = Get-WriteRisk -Path (Split-Path -Parent $path) -Folder }
-    if ($null -eq $risk) { $risk = Get-ChainRisk -Path (Split-Path -Parent $path) }
+    try {
+        $risk = Get-WriteRisk -Path $path
+        if ($null -eq $risk) { $risk = Get-WriteRisk -Path (Split-Path -Parent $path) -Folder }
+        if ($null -eq $risk) { $risk = Get-ChainRisk -Path (Split-Path -Parent $path) }
+    }
+    catch {
+        # Rights that cannot be read are not taken as safe: this entry is not run, and the
+        # next ones still are.
+        return ('its uninstaller or one of its folders could not be inspected: ' + $_.Exception.Message)
+    }
     if ($null -eq $risk) { return $null }
     return ('its uninstaller can be changed by a standard account: ' + $risk)
 }
@@ -630,9 +641,12 @@ function Remove-RegistrySoftware {
         $risk = $null
         if ($elevated) { $risk = Get-UnsafeUninstaller -Plan $plan }
         if ($risk) {
-            # The log has the detail, the device report what it means.
+            # The detail (the account, the file or folder) goes in the device report too, so
+            # a refusal can be understood from Intune without collecting the log. It names
+            # paths and SIDs every account on the device can read, never a typed command's
+            # arguments.
             Write-Log ($label + ': not run, ' + $risk)
-            Write-Output ($label + ': not run, ' + ($risk -split ': ', 2)[0])
+            Write-Output ($label + ': not run, ' + $risk)
             $failed++
             continue
         }
