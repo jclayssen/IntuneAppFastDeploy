@@ -572,7 +572,7 @@ The results are read from Intune and kept a few minutes; **Refresh** reads them 
 1. Start from a model, or from an empty script (paste it, or import a `.ps1` file). The models write compact JSON, run on Windows PowerShell 5.1 and always exit 0 (they report, they find no issue):
    - **Uptime of the devices**: days since the last real start, the date of that start, and whether fast startup is on (with it, a shutdown does not reset the count);
    - **Installed programs**: name and version of the 64-bit and 32-bit programs of the machine, optionally only those whose name contains one of the parts you type;
-   - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), or `absent`;
+   - **Space used by folders**: the size of each folder you list (environment variables accepted, such as `%SystemRoot%\Temp`), `absent`, or `link` when the folder is itself a junction or a link, which is not followed (nor are the junctions and links inside the folders measured);
    - **Windows Update status**: Windows version and build, the last successful cumulative update (KB and date), days since then, whether a restart is pending, the state of the Windows Update service and the result of the last attempt (read-only).
      - `LastUpdateMonth`: the month the title of that last successful update starts with (`2026-11` for "2026-11 Security Hotpatch Update for Windows 11…"), a prefix that is the same in every display language; empty when the title has none.
      - `HotpatchEnrolled`: whether the device takes hotpatch updates (the `AllowRebootlessUpdates` policy is 1); `null` when Windows does not say.
