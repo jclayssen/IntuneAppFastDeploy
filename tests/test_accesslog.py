@@ -125,3 +125,20 @@ def test_filter_drops_a_record_it_cannot_read():
     )
 
     assert PathOnlyAccessLog().filter(entry) is False
+
+
+def test_filter_says_once_that_it_drops_records(caplog):
+    # A new Uvicorn release that changes the record would otherwise empty the access log
+    # without a word. The warning names neither the path nor the query string.
+    log_filter = PathOnlyAccessLog()
+    unreadable = ("GET /auth/callback?code=SECRET", "GET /api/apps?search=SECRET")
+
+    with caplog.at_level(logging.WARNING, logger="iafd.accesslog"):
+        for message in unreadable:
+            entry = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, message, (), None)
+            assert log_filter.filter(entry) is False
+        assert log_filter.filter(record("10.0.0.1:1234", "GET", "/healthz", "1.1", 200))
+
+    [warning] = [r for r in caplog.records if r.name == "iafd.accesslog"]
+    assert warning.levelno == logging.WARNING
+    assert "SECRET" not in caplog.text and "/auth/callback" not in caplog.text
