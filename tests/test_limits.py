@@ -224,7 +224,11 @@ def test_an_upload_the_disk_has_no_room_for_is_refused_before_its_body_is_read(c
     response = client.post(
         "/api/analyze/upload",
         content=chunks(),
-        headers={"Content-Type": "multipart/form-data; boundary=b", "Content-Length": "1024"},
+        # Announced well above the limit of a JSON body: still a 507, not a bare 413.
+        headers={
+            "Content-Type": "multipart/form-data; boundary=b",
+            "Content-Length": str(50 * 1024**2),
+        },
     )
 
     assert response.status_code == 507
