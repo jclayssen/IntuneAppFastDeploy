@@ -759,7 +759,7 @@
   "updates.confirm_intro": "Intune va installer ces mises à jour :",
   "updates.confirm_line": "{name} ({scope}) → {version} : {count} appareil(s)",
   "updates.confirm_extend": "ajoute des appareils à la règle existante",
-  "updates.confirm_hint": "Chaque application devient une application Intune requise, ciblant un groupe de ces appareils. Sa règle se termine d'elle-même quand tous les appareils sont à jour, ou au bout de 30 jours.",
+  "updates.confirm_hint": "Chaque application devient une application Intune requise, ciblant un groupe de ces appareils. Sa règle se termine d'elle-même quand tous les appareils sont à jour, ou au bout de 30 jours : l'outil le vérifie à la connexion d'un administrateur, donc une règle reste dans Intune tant que personne ne se connecte, ou si le dossier config qui la contient est perdu.",
   "updates.push": "Déployer les mises à jour",
   "updates.progress_title": "Déploiement des mises à jour",
   "updates.progress_waiting": "En attente",

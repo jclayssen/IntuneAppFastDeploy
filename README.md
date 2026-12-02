@@ -612,7 +612,7 @@ With WSUS you opened one console and saw which devices were missing which update
 
 ## Pending winget updates
 
-The **Updates** tab lists, per application, the updates that **winget** says are waiting on the devices, and how healthy that collection is. From the same page, an administrator allowed to create device groups pushes the updates picked: each application becomes a required Intune application aimed at a group of the devices that reported it, and its rule ends by itself once they are up to date, or after 30 days.
+The **Updates** tab lists, per application, the updates that **winget** says are waiting on the devices, and how healthy that collection is. From the same page, an administrator allowed to create device groups pushes the updates picked: each application becomes a required Intune application aimed at a group of the devices that reported it, and its rule ends by itself once they are up to date, or after 30 days. That end is the tool's doing, not Intune's: it is checked when an administrator signs in, from the `config` folder that holds the rule (see [Following and ending an update rule](#following-and-ending-an-update-rule)).
 
 <img src="docs/screenshots/en/23-updates.png" alt="Updates tab: the collection panel with the device and signed-in user scopes, then the applications with a pending update, their winget Id, scope, available version and number of devices" width="780">
 
@@ -688,7 +688,7 @@ The page of a rule shows its winget Id, scope, target version, the devices in th
 A rule also ends by itself, checked at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check, with that administrator's delegated rights (as for [one-off removals](#one-off-rules-end-themselves)):
 
 - **Every device updated**: every device stored in the rule is *Updated* or *Not applicable*;
-- **Expired after 30 days**: 30 days after the rule was created or last extended (devices added or target raised), whichever is later; the history says how many devices were still pending. Expiry does not depend on Intune's report being readable;
+- **Expired after 30 days**: 30 days after the rule was created or last extended (devices added or target raised), whichever is later; the history says how many devices were still pending. Expiry does not depend on Intune's report being readable, but it does need an administrator to sign in, and the rule to still be in `config/updates.json`: until then the application stays in Intune and keeps targeting its devices;
 - **Application deleted in Intune**: Intune answers that the application does not exist, and a second read confirms it.
 
 A rule whose report cannot be read is kept until the next check. A refusal (403) stops that day's check, which is tried again at the next sign-in. A rule with a device group is left for an administrator who can delete groups. A rule extended by a push while it is being judged is kept and judged again next time. If Intune refuses to delete the application, the rule stays and its assignment is put back. A group Entra ID refuses to delete is noted in the history (*delete it by hand*). The container log gets one INFO line per automatic end.
