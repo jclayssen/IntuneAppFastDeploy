@@ -200,7 +200,7 @@ def test_third_version_removes_the_oldest_and_keeps_two(intune, graph, store, pa
     form.update(mode="supersede", rollout="prod", cleanup_old=True)
     seen, step, progress = steps()
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
     assert oldest["id"] not in intune.apps
     assert [item["id"] for item in outcome["removed"]] == [oldest["id"]]
@@ -245,7 +245,7 @@ def test_the_oldest_version_drops_its_own_dependency_before_it_is_deleted(
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     assert outcome["cleanup_failed"] == []
@@ -803,7 +803,7 @@ def test_a_new_version_whose_assignment_fails_keeps_the_older_ones_and_says_so(
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     new_id = outcome["app_id"]
@@ -842,7 +842,7 @@ def test_an_old_version_another_app_needs_is_kept_with_its_supersedence(
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     assert oldest["id"] in intune.apps
@@ -869,7 +869,7 @@ def test_an_old_version_whose_identifier_is_not_one_is_left_alone(intune, graph,
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={"bad id"}
     )
 
     assert "bad id" in intune.apps
@@ -910,8 +910,18 @@ def test_an_old_version_that_is_the_application_of_a_rule_is_left_to_its_rule(
     # Without the stores, the name alone tells.
     stores = {"removals": removals, "updates": updates} if kind.startswith("stored") else {}
 
+    # Shown at the review: the cleanup would delete it, were it not the application of a rule.
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress, **stores
+        graph,
+        store,
+        package,
+        analysis,
+        form,
+        current,
+        step,
+        progress,
+        **stores,
+        reviewed=[oldest["id"]],
     )
 
     assert oldest["id"] in intune.apps
@@ -956,6 +966,65 @@ def test_a_removal_rule_whose_record_cannot_be_saved_leaves_nothing_in_intune(
     assert intune.apps == {}
 
 
+def removal_rule(graph, tmp_path):
+    from iafd.store import RemovalStore
+
+    removals = RemovalStore(tmp_path / "config")
+    seen, step, progress = steps()
+    rule = publish.publish_removal(
+        graph,
+        removals,
+        {"names": ["Zoom Workplace"]},
+        [{"type": "allDevices"}],
+        False,
+        "admin@example.test",
+        tmp_path / "work",
+        tmp_path / "config",
+        step,
+        progress,
+    )
+    return removals, rule
+
+
+def change_removal(graph, removals, rule, tmp_path):
+    seen, step, progress = steps()
+    return publish.update_removal(
+        graph,
+        removals,
+        rule,
+        {"names": ["Zoom Workplace"], "timeout_seconds": 900},
+        tmp_path / "work2",
+        tmp_path / "config",
+        step,
+        progress,
+    )
+
+
+def test_a_removal_rule_changed_meanwhile_is_not_overwritten(intune, graph, tmp_path):
+    from iafd.removal import RemovalError
+
+    removals, rule = removal_rule(graph, tmp_path)
+    other = removals.save({**rule, "targets": [], "changed_at": "2026-12-02T10:00:00Z"})
+
+    with pytest.raises(RemovalError, match="error.removal_rule_changed"):
+        change_removal(graph, removals, rule, tmp_path)
+
+    assert removals.get(rule["id"]) == other
+    assert change_removal(graph, removals, other, tmp_path)["config"]["timeout_seconds"] == 900
+
+
+def test_a_removal_rule_ended_meanwhile_is_not_brought_back(intune, graph, tmp_path):
+    from iafd.removal import RemovalError
+
+    removals, rule = removal_rule(graph, tmp_path)
+    assert removals.end(rule["id"], {"id": rule["id"]})
+
+    with pytest.raises(RemovalError, match="error.removal_rule_changed"):
+        change_removal(graph, removals, rule, tmp_path)
+
+    assert removals.get(rule["id"]) is None
+
+
 def supersede_with_oldest(intune, store, package, **form_changes):
     oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
     current = existing_app(intune)
@@ -971,6 +1040,38 @@ def supersede_with_oldest(intune, store, package, **form_changes):
     return oldest, current, link, analysis, form
 
 
+def test_without_the_list_of_the_review_no_old_version_is_deleted(intune, graph, store, package):
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert oldest["id"] in intune.apps and outcome["removed"] == []
+    assert intune.relationships[current["id"]] == [link]
+
+
+def test_an_old_version_not_shown_at_the_review_is_kept_superseded(intune, graph, store, package):
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+    later = existing_app(intune, "0.8", "{AAAAAAAA-0000-0000-0000-00000000000F}")
+    later_link = {**link, "targetId": later["id"]}
+    intune.relationships[current["id"]] = [link, later_link]
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
+    )
+
+    assert [item["id"] for item in outcome["removed"]] == [oldest["id"]]
+    assert later["id"] in intune.apps
+    assert intune.relationships[current["id"]] == [later_link]
+    # Said, so the end screen can name it: the chain of versions grows by one.
+    assert outcome["kept_not_reviewed"] == [
+        {"id": later["id"], "name": "App 0.8", "version": "0.8"}
+    ]
+
+
 def test_an_old_version_intune_refuses_to_delete_keeps_its_supersedence(
     intune, graph, store, package
 ):
@@ -979,7 +1080,7 @@ def test_an_old_version_intune_refuses_to_delete_keeps_its_supersedence(
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     assert oldest["id"] in intune.apps
@@ -995,7 +1096,7 @@ def test_when_the_current_version_cannot_be_unlinked_nothing_is_deleted(
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     assert oldest["id"] in intune.apps
@@ -1015,7 +1116,7 @@ def test_a_new_version_whose_groups_cannot_follow_it_says_so_and_deletes_nothing
     seen, step, progress = steps()
 
     outcome = publish.publish_supersede(
-        graph, store, package, analysis, form, current, step, progress
+        graph, store, package, analysis, form, current, step, progress, reviewed={oldest["id"]}
     )
 
     assert outcome["unfinished"]["step"] == "step.groups"

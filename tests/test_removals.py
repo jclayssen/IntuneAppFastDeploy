@@ -1002,6 +1002,19 @@ def test_devices_added_to_the_group_count_as_a_change_even_if_the_assignment_fai
     assert rule["changed_at"] >= rule["created_at"]
 
 
+def test_a_rule_changed_meanwhile_is_answered_as_a_conflict(client, monkeypatch):
+    rule_id = create_rule(client, "Google Chrome")
+
+    def changed(*_args, **_kwargs):
+        raise removal.RemovalError(publish.RULE_CHANGED)
+
+    monkeypatch.setattr(publish, "retarget_removal", changed)
+    body = {"targets": [{"type": "allDevices"}]}
+    answer = client.put(f"/api/removals/{rule_id}/targets", json=body)
+    assert answer.status_code == 409
+    assert answer.json()["error"]["code"] == "error.removal_rule_changed"
+
+
 def test_a_rule_whose_software_became_protected_is_not_aimed_anywhere_new(client):
     """Protected after the rule was made: its targets and devices can no longer change."""
     intune = client.app.state.intune

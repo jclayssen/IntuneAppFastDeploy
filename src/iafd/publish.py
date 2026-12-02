@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,6 +30,7 @@ MAX_VERSION_READS = 100
 
 Step = Callable[[str], None]
 Progress = Callable[[int, int], None]
+RULE_CHANGED = "error.removal_rule_changed"
 
 
 def _initial_assignments(
@@ -123,11 +124,15 @@ def publish_supersede(
     removals: RemovalStore | None = None,
     updates: UpdateStore | None = None,
     config_dir: Path | None = None,
+    *,
+    reviewed: Collection[str] = (),
 ) -> dict:
     """Create a new app that supersedes ``current`` and keep at most two versions.
 
     ``removals`` and ``updates``: the stored rules, whose applications are never deleted
     as an older version (without them, an application is known by its name only).
+    ``reviewed``: the older versions the review screen listed, the only ones that may be
+    deleted (if they are still older versions of ``current``); none by default.
     """
     current_id = current["id"]
     body = appmodel.clone_app_body(current, form, analysis)
@@ -200,8 +205,19 @@ def publish_supersede(
 
     removed: list[dict] = []
     failed: list[dict] = []
+    not_reviewed: list[dict] = []
     if form.get("cleanup_old", True) and keep_versions <= 2:
+        # Only what the review listed and is still an older version (read when this
+        # publication started): one superseded since the review stays, superseded by the
+        # current version, and is named in the outcome (the chain of versions grows).
         older = appmodel.older_versions(current_relationships)
+        unlisted = [item for item in older if item.get("targetId") not in reviewed]
+        not_reviewed = [_old(item) for item in unlisted]
+        if unlisted:
+            app_log.info(
+                "publication: older version(s) not shown at the review kept: %s", _names(unlisted)
+            )
+        older = [item for item in older if item.get("targetId") in reviewed]
         if older:
             step("step.cleanup")
             removed, failed = _clean_older(
@@ -212,6 +228,7 @@ def publish_supersede(
         "name": body["displayName"],
         "removed": removed,
         "cleanup_failed": failed,
+        "kept_not_reviewed": not_reviewed,
     }
 
 
@@ -648,9 +665,17 @@ def update_removal(
     # The description keeps saying how long the rule lasts (unknown stays unknown).
     patch.update(removal.content_fields(config, rule.get("permanent")))
     graph.patch_app(rule["app_id"], patch)
-    return store.save(
-        {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}
-    )
+    updated = {**rule, "config": config, "label": config["names"][0], "changed_at": _stamp()}
+    # Saved only over the copy this change started from: a rule ended meanwhile is not
+    # brought back, and a change made meanwhile (targets, devices) is not lost.
+    if not store.replace(rule, updated):
+        log.warning(
+            "removal rule %s changed while its script was replaced: its application has the "
+            "new script, its record here keeps the other change; save the settings again",
+            rule["id"],
+        )
+        raise removal.RemovalError(RULE_CHANGED)
+    return updated
 
 
 def retarget_removal(

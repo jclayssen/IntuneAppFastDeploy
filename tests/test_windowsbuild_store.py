@@ -173,3 +173,23 @@ def test_threaded_add_history_keeps_all(tmp_path):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda n: store.add_history({"n": n}), range(8)))
     assert sorted(e["n"] for e in store.history()) == list(range(8))
+
+
+def test_who_last_changed_what_the_automatic_raise_follows_is_kept(tmp_path):
+    store = WindowsBuildStore(tmp_path)
+    assert store.settings_by() == {}
+    store.update_settings({"mode": "automatic"}, by="a@example.test", at="2026-12-01T08:00:00Z")
+    assert store.settings_by() == {"by": "a@example.test", "at": "2026-12-01T08:00:00Z"}
+    # Unchanged lag, and a grace period (not used by the raise): the author stays.
+    store.update_settings({"lag_days": 14, "grace_days": 5}, by="b@example.test", at="x")
+    store.update_settings({"policy_id": GUID})
+    assert WindowsBuildStore(tmp_path).settings_by()["by"] == "a@example.test"
+    store.update_settings({"versions": ["24H2"]}, by="c@example.test", at="2026-12-02T08:00:00Z")
+    assert store.settings_by() == {"by": "c@example.test", "at": "2026-12-02T08:00:00Z"}
+    assert "settings_by" not in store.settings()
+
+
+@pytest.mark.parametrize("stored", ["x", 3, {"by": 3}, {"at": "2026-12-01T08:00:00Z"}])
+def test_a_hand_edited_settings_author_is_ignored(tmp_path, stored):
+    _write_raw(tmp_path, {"settings_by": stored})
+    assert WindowsBuildStore(tmp_path).settings_by() == {}

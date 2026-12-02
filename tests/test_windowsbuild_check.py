@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from iafd import windowsbuild
+from iafd import windowsbuild, windowsbuildflow
 from iafd.auth import AuthError, Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS
 from iafd.graph import Graph, GraphError
@@ -133,3 +133,31 @@ def test_the_history_names_the_account_of_the_sign_in(setup):
     [entry] = result.ended
     assert entry["automatic"] is True and entry["by"] == "admin@example.test"
     assert setup.store.history()[0]["by"] == "admin@example.test"
+
+
+def test_the_history_of_an_automatic_raise_names_who_set_what_it_follows(setup):
+    """The sign-in only starts the raise: the person who chose the mode, the lag or the
+    versions decided it, and is named too."""
+    policy_id = policy_with(setup.intune, {26100: 6899})
+    setup.store.update_settings({"policy_id": policy_id})
+    settings = {"mode": "automatic", "versions": ["24H2", "25H2"]}
+    windowsbuildflow.change_settings(setup.store, "owner@example.test", NOW, settings)
+    # The grace period does not change what the raise writes: its author is not the one.
+    windowsbuildflow.change_settings(setup.store, "other@example.test", NOW, {"grace_days": 3})
+
+    [entry] = setup.check.run(setup.session).ended
+
+    assert entry["by"] == "admin@example.test"
+    assert entry["settings_by"] == "owner@example.test"
+    assert setup.store.history()[0]["settings_by"] == "owner@example.test"
+
+
+def test_an_automatic_raise_counts_and_logs_the_devices_it_leaves_below(setup, caplog):
+    setup.automatic({26100: 6899, 22631: 4000})
+
+    with caplog.at_level(logging.INFO, logger="iafd.windowsbuild"):
+        [entry] = setup.check.run(setup.session).ended
+
+    # 24H2 is raised to 7171: PC-02 (6899) falls below, PC-03 reports no revision.
+    assert entry["below"] == 1
+    assert "1 device(s) below" in caplog.text

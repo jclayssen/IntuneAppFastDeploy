@@ -212,6 +212,21 @@ def test_a_script_with_the_collector_name_is_not_created_again(client):
     assert len(intune.health_scripts) == count
 
 
+def test_a_script_of_another_publisher_with_the_collector_name_does_not_stop_the_setup(client):
+    """Only a script the tool made (its name and its publisher) stands for a collector."""
+    intune = client.app.state.intune
+    drop_user_collector(intune)
+    other = intune.add_health_script(
+        "IntuneAppFastDeploy - winget updates (user)", "Write-Output 'x'", publisher="Contoso IT"
+    )
+    done = client.post("/api/updates/collectors", json={"targets": TARGETS, "time": "09:30"})
+    assert done.json() == {"created": ["user"], "existing": ["machine"], "assigned": True}
+    assert (
+        intune.health_scripts[other["id"]]["detectionScriptContent"]
+        == other["detectionScriptContent"]
+    )
+
+
 def test_unreadable_assignments_are_unknown_not_missing(client):
     intune = client.app.state.intune
     intune.refuse_health_assignments_read = True
