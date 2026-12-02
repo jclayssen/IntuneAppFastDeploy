@@ -329,6 +329,7 @@
   "error.windows_build_unknown_version": "This Windows 11 version is not among the allowed versions.",
   "error.windows_build_unknown_assignment": "The policy has an assignment this page cannot show or keep (another kind of target). Replacing the assignments here would remove it: change them in the Intune portal.",
   "error.windows_build_changed": "The policy or the proposal changed since the preview: look at the new preview before applying.",
+  "error.windows_build_bad_range": "The Windows build policy holds a build range the tool cannot send back as it is (a version that is not a version number, or a value of another kind). Correct it in the Intune portal: until then the tool does not change the ranges.",
   "error.windows_build_not_marked": "The Windows build policy no longer carries the marker [iafd:windows-build] in its description, so the tool does not change it. Put the marker back in the Intune portal, or delete the policy and create it again from here.",
   "nav.skip": "Skip to the content",
   "nav.apps": "Intune applications",

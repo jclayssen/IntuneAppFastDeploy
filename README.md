@@ -738,7 +738,7 @@ Settings changes and every change to the policy are kept in a history shown at t
 
 **Check Conditional Access first**: if a Conditional Access policy requires compliant devices, a device that falls out of compliance loses access to company resources. The page repeats this warning next to the policy.
 
-The tool only changes the build ranges of the policy it created. If the marker is removed from its description, the page says so (*Marker missing*) and the tool writes nothing to it until the marker is put back.
+The tool only changes the build ranges of the policy it created. If the marker is removed from its description, the page says so (*Marker missing*) and the tool writes nothing to it until the marker is put back. Since a write replaces every range of the policy, the tool also refuses to change the ranges (by hand or automatically) while one of them cannot be sent back as it is, for instance a version that is not a version number: correct it in the Intune portal.
 
 ### Applying the proposal by hand
 
@@ -805,7 +805,7 @@ The date is the one of **Intune's update catalog**, one per Windows version (`en
 
 ### Windows Server
 
-Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**.
+Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) and whose build is one Windows Server ships with (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**. The edition alone is not enough: a device on a build only PCs have, or that reports no version, stays with the PCs. A server of a newer build is counted as a PC until the tool knows that build.
 
 ### The script columns
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 from datetime import datetime, timedelta
 
@@ -34,6 +35,9 @@ NOT_MARKED = "error.windows_build_not_marked"
 CHANGED = "error.windows_build_changed"
 BAD_SETTING = "error.windows_build_bad_setting"
 UNKNOWN_ASSIGNMENT = "error.windows_build_unknown_assignment"
+BAD_RANGE = "error.windows_build_bad_range"
+# A version of a range: "10.0.26100.7462".
+_RANGE_VERSION = re.compile(r"\d{1,9}(?:\.\d{1,9}){1,3}")
 # A version is offered by default when the catalog has a release of it this recent.
 RECENT_DAYS = 90
 # Builds of the Windows 11 versions released so far, for a version the catalog no longer
@@ -367,12 +371,36 @@ def digest(st: dict, planned: dict) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _writable(policy: dict | None, automatic: bool) -> bool:
-    """Whether the tool may write to the policy: it exists and carries the marker. A
-    manual write is refused otherwise; an automatic one writes nothing (logged)."""
-    if policy is not None and windowsbuild.is_ours(policy):
+def _readable(entry: object) -> bool:
+    """Whether a range can be sent back as it was read: an object whose two versions are
+    version numbers and whose description is a text, or missing."""
+    if not isinstance(entry, dict):
+        return False
+    description = entry.get("description")
+    versions = (entry.get("lowestVersion"), entry.get("highestVersion"))
+    return (description is None or isinstance(description, str)) and all(
+        isinstance(version, str) and _RANGE_VERSION.fullmatch(version) for version in versions
+    )
+
+
+def _ranges_readable(policy: dict) -> bool:
+    ranges = policy.get("validOperatingSystemBuildRanges")
+    return ranges is None or (isinstance(ranges, list) and all(map(_readable, ranges)))
+
+
+def _writable(policy: dict | None, automatic: bool, ranges: bool = True) -> bool:
+    """Whether the tool may write to the policy: it exists, carries the marker and, for a
+    write of its ranges, every range it holds can be sent back as it was (a write replaces
+    them all: one changed or left out would change what the policy allows). A manual write
+    is refused otherwise; an automatic one writes nothing (logged)."""
+    if policy is None:
+        why = NO_POLICY
+    elif not windowsbuild.is_ours(policy):
+        why = NOT_MARKED
+    elif ranges and not _ranges_readable(policy):
+        why = BAD_RANGE
+    else:
         return True
-    why = NO_POLICY if policy is None else NOT_MARKED
     if not automatic:
         raise FormError(why)
     log.log(logging.INFO if policy is None else logging.WARNING, "automatic apply: %s", why)
@@ -530,7 +558,7 @@ def assign(graph: Graph, store: WindowsBuildStore, user: str, now: datetime, tar
     assignments = assignments_body(targets)
     with WRITE_LOCK:
         policy = find_policy(graph, store)
-        _writable(policy, automatic=False)
+        _writable(policy, automatic=False, ranges=False)
         # The call replaces everything: never over what the editor cannot show (or read).
         current = graph.compliance_policy_assignments(policy["id"])
         if any(healthscripts.describe_assignment(item)["type"] == "other" for item in current):

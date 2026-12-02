@@ -45,6 +45,16 @@ _VERSION = re.compile(r"\d{2}H\d")
 _OS_VERSION = re.compile(r"^\s*10\.0\.(\d{1,9})(?:\.(\d{1,9}))?\s*$")
 # LastUpdateMonth of a report: "2026-11", the month its update's title starts with.
 _REPORT_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
+# Text a device or its report gives (names, contacts, edition, report values) is cut to
+# this length: none of them is this long, and each row is sent back with every page.
+MAX_TEXT = 256
+# Builds Windows Server ships with (2016, the semi-annual versions 1709 to 20H2, 2019, 2022,
+# Azure Stack HCI 22H2, 23H2, 2025). A device is a server when its edition says so and its
+# build is one of these: the edition alone would take a PC out of the PC counts and its
+# contact away. A server of a newer build is counted as a PC until it is added here.
+SERVER_BUILDS = frozenset(
+    {14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100}
+)
 # Order of the groups: PCs (Windows 11, Windows 10, not reported), then servers.
 _GROUP_RANK = {"Windows 11": 0, "Windows 10": 1, "": 2, SERVER: 3}
 # Row key -> managedDevice field of whom to contact.
@@ -202,9 +212,12 @@ def _month(moment: datetime) -> str:
 
 
 def _typed(value: object, kind: type) -> object:
-    """``value`` when it has the type the script writes, else None (a bool is no number)."""
+    """``value`` when it has the type the script writes, else None (a bool is no number);
+    a text is cut to MAX_TEXT."""
     if kind is int and isinstance(value, bool):
         return None
+    if kind is str and isinstance(value, str):
+        return value[:MAX_TEXT]
     return value if isinstance(value, kind) else None
 
 
@@ -232,13 +245,14 @@ def parse_report(output: str, updated: str, now: datetime) -> dict | None:
 
 
 def _text(value: object) -> str:
-    """A device field as text: "" when missing, str() when it is not a string."""
+    """A device field as text, cut to MAX_TEXT: "" when missing, str() when it is not a
+    string."""
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        return value[:MAX_TEXT]
     try:
-        return str(value)
+        return str(value)[:MAX_TEXT]
     except ValueError:  # an integer too long to write out
         return ""
 
@@ -440,8 +454,12 @@ def classify(
 ) -> dict:
     """One row of the list: the device, its version, patch level, state and flags."""
     report = report if isinstance(report, dict) else None
-    is_server = "server" in _text(device.get("skuFamily")).lower()
     parsed = _os_version(device.get("osVersion"))
+    is_server = (
+        "server" in _text(device.get("skuFamily")).lower()
+        and parsed is not None
+        and parsed[0] in SERVER_BUILDS
+    )
     rows = catalog.revisions.get(parsed[0], []) if parsed else []
     product, version = _product(parsed[0], rows, report) if parsed else ("", "")
     # A server shares its build with Windows 11: the catalog's dates are not its own.

@@ -329,6 +329,7 @@
   "error.windows_build_unknown_version": "Cette version de Windows 11 ne fait pas partie des versions autorisées.",
   "error.windows_build_unknown_assignment": "La stratégie a une affectation que cette page ne peut ni afficher ni conserver (un autre type de cible). Remplacer les affectations ici la supprimerait : modifiez-les dans le portail Intune.",
   "error.windows_build_changed": "La stratégie ou la proposition a changé depuis l'aperçu : consultez le nouvel aperçu avant d'appliquer.",
+  "error.windows_build_bad_range": "La stratégie de version de Windows contient une plage de builds que l'outil ne peut pas renvoyer telle quelle (une version qui n'est pas un numéro de version, ou une valeur d'un autre type). Corrigez-la dans le portail Intune : d'ici là, l'outil ne modifie pas les plages.",
   "error.windows_build_not_marked": "La stratégie de version de Windows ne porte plus le marqueur [iafd:windows-build] dans sa description : l'outil ne la modifie donc pas. Remettez le marqueur dans le portail Intune, ou supprimez la stratégie et recréez-la d'ici.",
   "nav.skip": "Aller au contenu",
   "nav.apps": "Applications Intune",

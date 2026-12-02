@@ -476,3 +476,52 @@ def test_the_history_records_only_the_settings_that_changed(tenant):
     assert store.history()[0]["settings"] == {"lag_days": 7}
     flow.change_settings(store, "admin@example.test", NOW, {**same, "lag_days": 7})
     assert len(store.history()) == 1  # nothing changed: nothing recorded
+
+
+# ----------------------------------------------------------------------------- unreadable ranges
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"description": "x", "lowestVersion": {"a": 1}, "highestVersion": "10.0.19045.65535"},
+        {"description": "x", "lowestVersion": "latest", "highestVersion": "10.0.19045.65535"},
+        {"description": "x", "lowestVersion": "10.0.19045.0"},
+        {"description": ["x"], "lowestVersion": "10.0.19045.0", "highestVersion": "10.0.19045.1"},
+        "10.0.19045.0",
+    ],
+)
+def test_a_range_the_tool_cannot_send_back_as_it_was_stops_every_write(tenant, caplog, odd):
+    """Sent back changed (a text made of an object, an empty version) or dropped, it would
+    change what the policy allows: nothing is written, the person is told why."""
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    ranges_of(intune, policy_id).append(odd)
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+
+    with caplog.at_level("WARNING", logger="iafd.windowsbuild"):
+        assert flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False) is None
+    assert flow.BAD_RANGE in caplog.text
+    for attempt in (
+        lambda: flow.apply(graph, store, "admin@example.test", False, NOW, True),
+        lambda: flow.preview(flow.state(graph, store, NOW)),
+    ):
+        with pytest.raises(FormError, match=flow.BAD_RANGE):
+            attempt()
+    assert writes(intune) == []
+
+
+def test_a_well_formed_range_the_tool_does_not_handle_stays_as_it_is(tenant):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    spanning = {
+        "@odata.type": windowsbuild.RANGE_TYPE,
+        "description": None,
+        "lowestVersion": "10.0.19045.0",
+        "highestVersion": "10.0.26100.65535",
+    }
+    ranges_of(intune, policy_id).append(spanning)
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+
+    assert flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False)
+    assert {**spanning, "description": ""} in ranges_of(intune, policy_id)

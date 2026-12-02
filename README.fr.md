@@ -740,7 +740,7 @@ Les changements de réglages et chaque modification de la stratégie sont conser
 
 **Vérifiez d'abord l'accès conditionnel** : si une stratégie d'accès conditionnel exige des appareils conformes, un poste qui sort de la conformité perd l'accès aux ressources de l'entreprise. La page répète cet avertissement à côté de la stratégie.
 
-L'outil ne modifie que les plages de builds de la stratégie qu'il a créée. Si le marqueur est retiré de sa description, la page le dit (*Marqueur absent*) et l'outil n'y écrit plus rien tant que le marqueur n'est pas remis.
+L'outil ne modifie que les plages de builds de la stratégie qu'il a créée. Si le marqueur est retiré de sa description, la page le dit (*Marqueur absent*) et l'outil n'y écrit plus rien tant que le marqueur n'est pas remis. Comme une écriture remplace toutes les plages de la stratégie, l'outil refuse aussi de modifier les plages (à la main ou automatiquement) tant que l'une d'elles ne peut pas être renvoyée telle quelle, par exemple une version qui n'est pas un numéro de version : corrigez-la dans le portail Intune.
 
 ### Appliquer la proposition à la main
 
@@ -807,7 +807,7 @@ La date est celle du **catalogue des mises à jour d'Intune**, une par version d
 
 ### Windows Server
 
-Windows Server 2025 partage la build 26100 avec Windows 11 24H2, et les dates du catalogue ne sont pas celles d'un serveur. Un appareil dont l'édition indique un serveur (`skuFamily`) est listé dans son propre groupe, **Windows Server**, en dehors des comptes de PC des versions de Windows, et **n'a jamais d'utilisateur à contacter**.
+Windows Server 2025 partage la build 26100 avec Windows 11 24H2, et les dates du catalogue ne sont pas celles d'un serveur. Un appareil dont l'édition indique un serveur (`skuFamily`) et dont la build est l'une de celles de Windows Server (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100) est listé dans son propre groupe, **Windows Server**, en dehors des comptes de PC des versions de Windows, et **n'a jamais d'utilisateur à contacter**. L'édition seule ne suffit pas : un appareil sur une build que seuls les PC ont, ou qui ne remonte pas sa version, reste avec les PC. Un serveur d'une build plus récente est compté comme un PC tant que l'outil ne connaît pas cette build.
 
 ### Les colonnes issues du script
 
