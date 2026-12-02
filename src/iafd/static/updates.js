@@ -25,6 +25,7 @@ import {
 import { flashBox } from "./scripts.js";
 import { rulesTables, showUpdateRule } from "./updaterules.js";
 import { showWindowsBuild, subTabs } from "./windowsbuild.js";
+import { showWindowsVersions } from "./windowsversions.js";
 
 // Badge class, full label, short label (tables: the full one is its tooltip).
 const SCOPES = {
@@ -558,6 +559,7 @@ function pushBar(ctx, getPackages, onPushed) {
 export async function showUpdates(flash = null, refresh = false, stay = false) {
   if (!config.updates) {
     if (config.windows_build && !stay) return showWindowsBuild();
+    if (config.windows_versions && !stay) return showWindowsVersions();
     return showLocked("updates", "updates", subTabs("winget"));
   }
   setRoute("#/updates");

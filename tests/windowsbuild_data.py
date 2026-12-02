@@ -67,11 +67,16 @@ def catalog_item(
         "productRevisions": revisions,
     }
     if exploited or severity:
-        item["cveSeverityInformation"] = {
-            "maxSeverityLevel": severity,
-            "exploitedCves": [{"cveNumber": c, "cveInformationUrl": ""} for c in exploited],
-        }
+        item["cveSeverityInformation"] = severity_info(exploited, severity)
     return item
+
+
+def severity_info(exploited: tuple[str, ...], severity: str) -> dict:
+    """The ``cveSeverityInformation`` of a quality item."""
+    return {
+        "maxSeverityLevel": severity,
+        "exploitedCves": [{"cveNumber": c, "cveInformationUrl": ""} for c in exploited],
+    }
 
 
 def feature_item(version_text: str, end: str | None) -> dict:

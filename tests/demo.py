@@ -15,11 +15,12 @@ import os
 import tempfile
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import uvicorn
 
-from iafd import appmodel, scripttemplates, updatepush
+from iafd import appmodel, scripttemplates, updatepush, windowsversionsweb
 from iafd.auth import Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, Settings
 from iafd.devicegroups import ObjectIds
@@ -486,6 +487,165 @@ def seed_windows_build(intune: FakeIntune) -> None:
         intune.windows_update_catalog.append(item)
 
 
+def _version_catalog(intune: FakeIntune, now: datetime) -> None:
+    """What the Windows versions sub-tab reads beyond the Windows sub-tab: severities and
+    exploited vulnerabilities, an older release, Windows 10's releases, and the end of
+    support of each version (23H2 and Windows 10 are past it)."""
+    data = windowsbuild_data
+    severities = {
+        "KB5072033": ((), "important"),
+        "KB5070773": (("CVE-2026-41234",), "critical"),
+        "KB5066835": (("CVE-2026-38811",), "critical"),
+    }
+    for item in intune.windows_update_catalog:
+        if item.get("kbArticleId") in severities:
+            item["cveSeverityInformation"] = data.severity_info(*severities[item["kbArticleId"]])
+    old = data.stamp(now, 80)
+    revisions = [
+        data.revision(v, b, 6584, "KB5065426", old) for v, b in (("24H2", 26100), ("25H2", 26200))
+    ]
+    intune.windows_update_catalog.append(
+        data.catalog_item("KB5065426", old, revisions, severity="important")
+    )
+    for days, kb, rev in ((5, "KB5072049", 6691), (20, "KB5070789", 6575), (50, "KB5066851", 6456)):
+        released = data.stamp(now, days)
+        revision = data.revision("22H2", 19045, rev, kb, released, product="Windows 10")
+        intune.windows_update_catalog.append(data.catalog_item(kb, released, [revision]))
+    for version, days in (
+        ("Windows 11, version 23H2", 22),
+        ("Windows 11, version 24H2", -315),
+        ("Windows 11, version 25H2", -680),
+        ("Windows 10, version 22H2", 415),
+    ):
+        intune.windows_update_catalog.append(data.feature_item(version, data.stamp(now, days)))
+
+
+def _wu_report(now: datetime, build: str, kb: str, days: int, **fields) -> dict:
+    """A Windows Update status report: last update ``kb`` to ``build`` ``days`` ago."""
+    return {
+        "DisplayVersion": "24H2",
+        "Build": build,
+        "LastUpdateKB": kb,
+        "LastUpdateDate": (now - timedelta(days=days)).strftime("%Y-%m-%d"),
+        "LastUpdateBuild": build,
+        "DaysSinceLastUpdate": days,
+        "RebootPending": False,
+        "WuauservStartType": "Manual",
+        "WuauservStatus": "Running",
+        "LastResult": "Succeeded",
+        "HotpatchEnrolled": False,
+        "VbsRunning": True,
+        **fields,
+    }
+
+
+# The PCs of the Windows versions sub-tab, one per state and flag: name, user, mail login
+# (<login>@example.test), edition, build.revision, days since the last sync.
+VERSION_PCS = [
+    ("PC-VENTE-01", "Camille Durand", "camille.durand", "Enterprise", "26100.7462", 0.3),
+    ("PC-VENTE-02", "Lucas Martin", "lucas.martin", "Professional", "26100.7171", 0.5),
+    ("PC-VENTE-03", "Inès Moreau", "ines.moreau", "Enterprise", "26100.6899", 1.2),
+    # The same person, the address spelled with capitals: copied once.
+    ("LAPTOP-MOREAU", "Inès Moreau", "Ines.Moreau", "Professional", "26200.6899", 23),
+    ("PC-LOGISTIQUE-01", "Hugo Bernard", "hugo.bernard", "Enterprise", "26200.7462", 0.2),
+    ("PC-COMPTA-05", "Élodie Bernard", "elodie.bernard", "Enterprise", "26200.6584", 2),
+    # Hotpatch revisions the catalog does not list: with a report, and without.
+    ("PC-DIRECTION-02", "Nathalie Roux", "nathalie.roux", "Enterprise", "26100.7491", 0.4),
+    ("PC-DIRECTION-03", "Paul Lefèvre", "paul.lefevre", "Enterprise", "26100.7484", 0.6),
+    ("PC-ACCUEIL-02", "Emma Girard", "emma.girard", "Professional", "22631.5472", 1.5),
+    ("PC-ENTREPOT-01", "Karim Haddad", "karim.haddad", "Professional", "19045.6575", 0.8),
+    # Intune gives the build without its revision; a shared account has no address.
+    ("PC-ATELIER-05", "Atelier (compte partagé)", "", "Enterprise", "26100", 0.7),
+    ("SRV-FICHIERS-01", "", "", "ServerDatacenter", "26100.7171", 0.1),
+]
+
+
+def _version_reports(now: datetime) -> dict[str, dict]:
+    """The Windows Update status report of each PC of ``VERSION_PCS`` that sent one."""
+    wu = partial(_wu_report, now)
+    stopped = {"WuauservStartType": "Disabled", "WuauservStatus": "Stopped"}
+    return {
+        "PC-VENTE-01": wu("26100.7462", "KB5072033", 4),
+        # 7462 is installed but waits for a restart: Windows still runs 7171.
+        "PC-VENTE-02": wu(
+            "26100.7171",
+            "KB5072033",
+            3,
+            LastUpdateBuild="26100.7462",
+            RebootPending=True,
+            VbsRunning=False,
+        ),
+        "PC-VENTE-03": wu("26100.6899", "KB5066835", 48, LastResult="Failed"),
+        "LAPTOP-MOREAU": wu("26200.6899", "KB5066835", 47, DisplayVersion="25H2"),
+        "PC-LOGISTIQUE-01": wu(
+            "26200.7462", "KB5072033", 4, DisplayVersion="25H2", HotpatchEnrolled=True
+        ),
+        "PC-COMPTA-05": wu(
+            "26200.6584", "KB5065426", 79, DisplayVersion="25H2", LastResult="Failed", **stopped
+        ),
+        "PC-DIRECTION-02": wu("26100.7491", "KB5072488", 3, HotpatchEnrolled=True),
+        "PC-ACCUEIL-02": wu("22631.5472", "KB5060999", 118, DisplayVersion="23H2"),
+        "PC-ENTREPOT-01": wu("19045.6575", "KB5070789", 19, DisplayVersion="22H2"),
+        "PC-ATELIER-05": wu("26100.7171", "KB5070773", 18),
+    }
+
+
+def _add_status_reports(intune: FakeIntune, now: datetime, reports: list[tuple]) -> None:
+    """(device id, report, age in days) added to the demo's Windows Update status script."""
+    script_id = next(
+        key
+        for key, script in intune.health_scripts.items()
+        if windowsversionsweb.is_status_script(script)
+    )
+    for device_id, report, age in reports:
+        updated = windowsbuild_data.stamp(now, age)
+        intune.health_states[script_id].append(
+            {
+                "id": f"{script_id}:{device_id}",
+                "detectionState": "success",
+                "remediationState": "unknown",
+                "lastStateUpdateDateTime": updated,
+                "lastSyncDateTime": updated,
+                "_device": device_id,
+                "preRemediationDetectionScriptOutput": json.dumps(report, separators=(",", ":")),
+            }
+        )
+
+
+def seed_windows_versions(intune: FakeIntune, now: datetime) -> None:
+    """PCs in every state of the Windows versions sub-tab, most with a status report sent
+    when they last synced.
+
+    They go straight into the fake tenant with GUID ids, so their portal link shows (the
+    ``dev-N`` ids of ``add_device`` get none). The devices already there sync recently.
+    """
+    _version_catalog(intune, now)
+    for number, device in enumerate(intune.devices.values()):
+        device["lastSyncDateTime"] = windowsbuild_data.stamp(now, 0.2 + number / 4)
+    sent = _version_reports(now)
+    reports = []
+    for number, (name, user, login, edition, build, synced) in enumerate(VERSION_PCS, start=1):
+        device_id = f"4d2a6f10-7b3c-4e5a-9d1e-{number:012d}"
+        email = f"{login}@example.test" if login else ""
+        intune.devices[device_id] = {
+            "id": device_id,
+            "azureADDeviceId": f"bbbbbbbb-0000-0000-0000-{number:012d}",
+            "deviceName": name,
+            "userPrincipalName": email.lower(),
+            "userDisplayName": user,
+            "emailAddress": email,
+            "skuFamily": edition,
+            "operatingSystem": "Windows",
+            "osVersion": f"10.0.{build}",
+            "manufacturer": "Contoso",
+            "model": "Laptop 14" if name.startswith("LAPTOP") else "Desktop 5",
+            "lastSyncDateTime": windowsbuild_data.stamp(now, synced),
+        }
+        if name in sent:
+            reports.append((device_id, sent[name], synced))
+    _add_status_reports(intune, now, reports)
+
+
 def seed_directory(intune: FakeIntune) -> None:
     """Groups of the simulated tenant, found by the search of groups by name."""
     names = [
@@ -513,10 +673,13 @@ def build(
     group_picker: bool = False,
     permissions: list[str] | None = None,
     update_rules: bool = False,
+    windows_versions: bool = False,
 ):
     """The demo application. ``permissions`` stands for what Entra grants the person.
 
-    ``update_rules`` adds winget update rules (the demo server has them; tests start without).
+    ``update_rules`` adds winget update rules, ``windows_versions`` PCs in every state of the
+    Windows versions sub-tab (the demo server has both; tests start without, so the device
+    counts of ``windowsbuild_data`` hold).
     """
     intune = FakeIntune()
     seed(intune)
@@ -525,6 +688,8 @@ def build(
     seed_updates(intune)
     # Windows 11 builds: the catalog and the devices' versions; the policy is left to create.
     seed_windows_build(intune)
+    if windows_versions:
+        seed_windows_versions(intune, datetime.now(UTC))
     seed_directory(intune)
     # WinRAR stands for an EXE whose uninstaller has no silent mode declared.
     intune.no_silent = {"WinRAR 5.91 (64-bit)"}
@@ -571,6 +736,7 @@ if __name__ == "__main__":
             if os.environ.get("LOCKED", "").lower() in ("1", "true")
             else None,
             update_rules=True,
+            windows_versions=True,
         ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),

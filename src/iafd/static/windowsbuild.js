@@ -6,6 +6,7 @@ import { api, busy, button, config, confirmInline, currentScreen, drawNav, error
 import { flashBox } from "./scripts.js";
 import { showUpdates } from "./updates.js";
 import { historyPanel, policyPanel, settingsPanel, shortVersion } from "./windowsbuildparts.js";
+import { showWindowsVersions } from "./windowsversions.js";
 
 const CHANGES = {
   same: ["ok", "winbuild.change_same"],
@@ -17,7 +18,7 @@ const CHANGES = {
 // How many devices a confirmation names before saying "and N more".
 const LISTED = 15;
 
-// The two sub-tabs of Updates; each is locked on its own.
+// The three sub-tabs of Updates; each is locked on its own.
 export function subTabs(current) {
   const tab = (key, label, open, isLocked) =>
     h(
@@ -31,6 +32,7 @@ export function subTabs(current) {
     { class: "tabs" },
     tab("winget", t("winbuild.tab_winget"), () => showUpdates(null, false, true), !config.updates),
     tab("windows", t("winbuild.tab_windows"), () => showWindowsBuild(), !config.windows_build),
+    tab("versions", t("winver.tab"), () => showWindowsVersions(), !config.windows_versions),
   );
 }
 
