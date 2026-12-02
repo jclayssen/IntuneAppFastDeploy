@@ -154,6 +154,15 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(400, {"code": str(exc), "detail": ""}) from exc
 
+    def updatable_app(session: Session, app_id: str) -> None:
+        """Before an analysis that would update this app: one the caller reaches, and not
+        the application of a rule (refused at publication too)."""
+        graph = make_graph(session)
+        try:
+            changeable_app(graph, app_id)
+        finally:
+            graph.close()
+
     def job_for(request: Request, job_id: str) -> tuple[Session, Job]:
         session = current(request)
         job = jobs.get(job_id, session.user_id)
@@ -425,6 +434,15 @@ def create_app(
             "update_rule": publish.update_rule_of(app_data, updates),
         }
 
+    def changeable_app(graph: Graph, app_id: str) -> dict:
+        """A Win32 app its page may change: not the application of a removal or winget
+        update rule, which its rule assigns and ends. Checked here, not only in the page."""
+        app_data = graph.get_app(app_id)
+        if app_data.get("@odata.type") not in (appmodel.WIN32, None):
+            raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
+        publish.refuse_rule_app(app_data, removals, updates)
+        return app_data
+
     @app.get("/api/apps/{app_id}")
     def get_app(request: Request, app_id: str) -> dict:
         app_id = identifier(app_id)
@@ -437,22 +455,25 @@ def create_app(
     @app.put("/api/apps/{app_id}/rollout")
     def save_rollout(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         app_id = identifier(app_id)
-        graph = make_graph(current(request))
+        session = current(request)
+        graph = make_graph(session)
         try:
             # These groups are assigned later, maybe with another admin's token: the
-            # caller must first reach this Win32 app in Intune with their own rights.
-            existing = graph.get_app(app_id)
+            # caller must first reach this Win32 app in Intune with their own rights,
+            # and the page says who saved them.
+            changeable_app(graph, app_id)
         finally:
             graph.close()
-        if existing.get("@odata.type") not in (appmodel.WIN32, None):
-            raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
-        return store.set(
+        saved = store.set(
             app_id,
             str(body.get("name", "")),
             body.get("pilot"),
             body.get("prod"),
             body.get("notifications"),
+            saved_by=session.login,
         )
+        app_log.info("groups of application %s saved by %s", app_id, session.login)
+        return saved
 
     @app.put("/api/apps/{app_id}/advanced")
     def save_advanced(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -460,9 +481,7 @@ def create_app(
         app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
-            existing = graph.get_app(app_id)
-            if existing.get("@odata.type") not in (appmodel.WIN32, None):
-                raise HTTPException(400, {"code": "error.not_win32", "detail": ""})
+            existing = changeable_app(graph, app_id)
             patch = appmodel.advanced_patch(existing, body)
             if patch:
                 graph.patch_app(app_id, patch)
@@ -475,6 +494,7 @@ def create_app(
         app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
+            changeable_app(graph, app_id)
             publish.promote(graph, store, app_id)
             return app_detail(graph, app_id)
         finally:
@@ -483,24 +503,39 @@ def create_app(
     @app.post("/api/apps/{app_id}/apply")
     def apply_groups(request: Request, app_id: str) -> dict:
         """Assign the saved pilot and production groups in Intune, now."""
+        app_id = identifier(app_id)
         graph = make_graph(current(request))
         try:
-            publish.apply_groups(graph, store, identifier(app_id))
+            changeable_app(graph, app_id)
+            publish.apply_groups(graph, store, app_id)
             return app_detail(graph, app_id)
         finally:
             graph.close()
 
     @app.post("/api/apps/{app_id}/uninstall")
     def app_uninstall(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Remove an Intune-managed app from some targets (no target = stop removing)."""
-        graph = make_graph(current(request))
+        """Remove an Intune-managed app from some targets (no target = stop removing).
+
+        Starting needs the exact name of the app typed and an app the protected list does
+        not hold; stopping only drops the uninstall assignments.
+        """
+        app_id = identifier(app_id)
+        session = current(request)
+        graph = make_graph(session)
         try:
+            app_data = changeable_app(graph, app_id)
             targets = publish.removal_targets(body.get("targets"))
-            current_assignments = graph.assignments(identifier(app_id))
+            if targets:
+                publish.check_app_removal(app_data, body.get("confirm"), settings.config_dir)
+            current_assignments = graph.assignments(app_id)
             graph.assign(app_id, appmodel.with_uninstall(current_assignments, targets))
-            return app_detail(graph, app_id)
+            result = app_detail(graph, app_id)
         finally:
             graph.close()
+        app_log.info(
+            "application %s uninstall targets set to %d by %s", app_id, len(targets), session.login
+        )
+        return result
 
     @app.post("/api/apps/{app_id}/delete")
     def app_delete(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -946,6 +981,8 @@ def create_app(
         older: list[dict] = []
         if app_id:
             existing = graph.get_app(app_id)
+            # Its rule assigns and ends it: a new version would take it from the rule.
+            publish.refuse_rule_app(existing, removals, updates)
             older = [
                 publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
             ]
@@ -987,7 +1024,7 @@ def create_app(
                     match = sameapp.find(graph, analysis)
                     try:
                         review = load_review(graph, job, match["chosen"])
-                    except (GraphError, httpx.HTTPError):
+                    except (GraphError, httpx.HTTPError, appmodel.FormError):
                         match = {**match, "chosen": None}
                         review = load_review(graph, job, None)
             finally:
@@ -1008,6 +1045,8 @@ def create_app(
         url = str(body.get("url", "")).strip()
         if not url:
             raise DownloadError("error.url_required")
+        if body.get("app_id"):
+            updatable_app(session, identifier(str(body.get("app_id"))))
         limit = settings.max_download_mb * 1024 * 1024
 
         def fetch(job: Job):
@@ -1031,6 +1070,8 @@ def create_app(
     ) -> dict:
         # Proven before the body was read (refuse_uploads_early); kept for the session.
         session = apps_role(current(request))
+        if app_id:
+            updatable_app(session, identifier(app_id))
         limit = upload_limit
         name = file.filename or "setup"
 
@@ -1161,6 +1202,9 @@ def create_app(
         mode = form.get("mode") if existing else "new"
         if mode not in ("new", "supersede", "inplace"):
             raise appmodel.FormError("error.bad_mode")
+        if mode != "new":
+            # A new version of a rule's application would take it from its rule.
+            publish.refuse_rule_app(existing, removals, updates)
         # Fail fast on an incomplete form, before the long upload starts.
         if mode == "new":
             appmodel.new_app_body(form, analysis)
@@ -1182,7 +1226,14 @@ def create_app(
             try:
                 if mode == "new":
                     outcome = publish.publish_new(
-                        graph, store, package, analysis, form, job.set_step, job.set_progress
+                        graph,
+                        store,
+                        package,
+                        analysis,
+                        form,
+                        job.set_step,
+                        job.set_progress,
+                        saved_by=session.login,
                     )
                 elif mode == "supersede":
                     outcome = publish.publish_supersede(

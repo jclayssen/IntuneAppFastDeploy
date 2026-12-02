@@ -359,6 +359,7 @@ def small_upload_client(tmp_path):
     upload first proves an Intune role)."""
     from fastapi.testclient import TestClient
 
+    from iafd.graph import Graph
     from iafd.web import create_app
 
     from .demo import DemoAuth

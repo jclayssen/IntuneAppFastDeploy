@@ -346,8 +346,10 @@ def test_results_degrade_gracefully_when_intune_refuses_the_report(client):
 
 def test_an_intune_app_can_be_removed_from_a_group_and_the_removal_withdrawn(client):
     intune = client.app.state.intune
+    name = intune.apps["app-2"]["displayName"]
     detail = client.post(
-        "/api/apps/app-2/uninstall", json={"targets": [{"type": "group", "id": GROUP}]}
+        "/api/apps/app-2/uninstall",
+        json={"targets": [{"type": "group", "id": GROUP}], "confirm": name},
     ).json()
     intents = sorted(item["intent"] for item in detail["assignments"])
     assert intents == ["required", "uninstall"]
