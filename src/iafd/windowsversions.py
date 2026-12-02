@@ -41,6 +41,8 @@ _FEATURE_TYPE = "#microsoft.graph.windowsFeatureUpdateCatalogItem"
 _VERSION = re.compile(r"\d{2}H\d")
 # osVersion "10.0.<build>[.<revision>]"; at most 9 digits each, so int() never refuses one.
 _OS_VERSION = re.compile(r"^\s*10\.0\.(\d{1,9})(?:\.(\d{1,9}))?\s*$")
+# LastUpdateMonth of a report: "2026-11", the month its update's title starts with.
+_REPORT_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 # Order of the groups: PCs (Windows 11, Windows 10, not reported), then servers.
 _GROUP_RANK = {"Windows 11": 0, "Windows 10": 1, "": 2, SERVER: 3}
 # Row key -> managedDevice field of whom to contact.
@@ -55,6 +57,7 @@ _REPORT_FIELDS = (
     ("Build", "build", str),
     ("LastUpdateKB", "last_kb", str),
     ("LastUpdateDate", "last_update", str),
+    ("LastUpdateMonth", "last_update_month", str),
     ("LastUpdateBuild", "last_update_build", str),
     ("DaysSinceLastUpdate", "days_since", int),
     ("RebootPending", "reboot_pending", bool),
@@ -188,7 +191,12 @@ def _iso(moment: datetime | None) -> str:
 
 
 def _month(moment: datetime) -> str:
-    return f"{moment.year:04d}-{moment.month:02d}"
+    """The UTC month of ``moment``, "2026-11" (its own month when UTC cannot hold it)."""
+    try:
+        utc = moment.astimezone(UTC)
+    except (OverflowError, ValueError):
+        utc = moment
+    return f"{utc.year:04d}-{utc.month:02d}"
 
 
 def _typed(value: object, kind: type) -> object:
@@ -196,6 +204,11 @@ def _typed(value: object, kind: type) -> object:
     if kind is int and isinstance(value, bool):
         return None
     return value if isinstance(value, kind) else None
+
+
+def _report_month(value: object) -> str | None:
+    """A report's "YYYY-MM" with a month from 01 to 12, else None."""
+    return value if isinstance(value, str) and _REPORT_MONTH.fullmatch(value) else None
 
 
 def parse_report(output: str, updated: str, now: datetime) -> dict | None:
@@ -207,9 +220,10 @@ def parse_report(output: str, updated: str, now: datetime) -> dict | None:
     if not isinstance(data, dict) or "Error" in data:
         return None
     report = {key: _typed(data.get(name), kind) for name, key, kind in _REPORT_FIELDS}
+    month = _report_month(report["last_update_month"])
     reported = parse_date(updated)
     fresh = reported is not None and now - reported <= timedelta(days=REPORT_FRESH_DAYS)
-    return {**report, "reported_at": _iso(reported), "fresh": fresh}
+    return {**report, "last_update_month": month, "reported_at": _iso(reported), "fresh": fresh}
 
 
 # --------------------------------------------------------------------------- one device
@@ -266,17 +280,18 @@ def _first_reason(
     return ""
 
 
-def _settles(exact: str, report: dict | None) -> bool:
-    """Whether the report is about this exact build.revision, last updated to it on a
-    known date, on a device not known to be off hotpatch."""
+def _settled_month(exact: str, report: dict | None) -> str | None:
+    """The month a report settles an unlisted revision to: the month in the title of its last
+    update, when the report is about this exact build.revision, last updated to it, on a
+    device not known to be off hotpatch. The install date is no proof: a device off over
+    Patch Tuesday installs last month's update in this one."""
     if report is None:
-        return False
-    return (
-        report.get("build") == exact
-        and report.get("last_update_build") == exact
-        and parse_date(report.get("last_update")) is not None
-        and report.get("hotpatch") is not False
-    )
+        return None
+    if report.get("build") != exact or report.get("last_update_build") != exact:
+        return None
+    if report.get("hotpatch") is False:
+        return None
+    return _report_month(report.get("last_update_month"))
 
 
 def _patch_level(
@@ -286,15 +301,17 @@ def _patch_level(
     (an unlisted revision), and the reason when there is none."""
     monthly = [r for r in rows if r.security and r.monthly]
     if any(r.revision == revision for r in rows):
-        found, settled = [r for r in monthly if r.revision <= revision], False
-    elif _settles(f"{build}.{revision}", report):
-        day = parse_date(report["last_update"]).date()
-        found, settled = [r for r in monthly if r.released.date() <= day], True
-    else:
-        return None, False, "revision_not_in_catalog"
+        found = [r for r in monthly if r.revision <= revision]
+        if not found:
+            return None, False, "older_than_catalog"
+        return max(found, key=lambda r: (r.released, r.revision)), False, ""
+    month = _settled_month(f"{build}.{revision}", report)
+    found = [r for r in monthly if month is not None and _month(r.released) == month]
     if not found:
-        return None, settled, "older_than_catalog"
-    return max(found, key=lambda r: (r.released, r.revision)), settled, ""
+        return None, False, "revision_not_in_catalog"
+    # Two releases in one month (never seen): the title cannot tell them apart, so the
+    # device is credited with the earlier one only.
+    return min(found, key=lambda r: (r.released, r.revision)), True, ""
 
 
 def _missing_summary(missing: list[CatalogRevision], lag_days: int, now: datetime) -> dict:

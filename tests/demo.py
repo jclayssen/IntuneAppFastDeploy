@@ -273,6 +273,7 @@ def seed_scripts(intune: FakeIntune) -> None:
             "Build": build,
             "LastUpdateKB": kb,
             "LastUpdateDate": day,
+            "LastUpdateMonth": day[:7],
             "LastUpdateBuild": build if kb else "",
             "DaysSinceLastUpdate": since,
             "RebootPending": reboot,
@@ -520,13 +521,28 @@ def _version_catalog(intune: FakeIntune, now: datetime) -> None:
         intune.windows_update_catalog.append(data.feature_item(version, data.stamp(now, days)))
 
 
+# Days since the release of each KB the reports name: the month its title starts with
+# (KB5070881 is the hotpatch of the month of KB5070773).
+_KB_RELEASED = {
+    "KB5072033": 5,
+    "KB5070773": 20,
+    "KB5070881": 20,
+    "KB5070789": 20,
+    "KB5066835": 50,
+    "KB5065426": 80,
+    "KB5060999": 120,
+}
+
+
 def _wu_report(now: datetime, build: str, kb: str, days: int, **fields) -> dict:
     """A Windows Update status report: last update ``kb`` to ``build`` ``days`` ago."""
+    released = now - timedelta(days=_KB_RELEASED.get(kb, days))
     return {
         "DisplayVersion": "24H2",
         "Build": build,
         "LastUpdateKB": kb,
         "LastUpdateDate": (now - timedelta(days=days)).strftime("%Y-%m-%d"),
+        "LastUpdateMonth": released.strftime("%Y-%m"),
         "LastUpdateBuild": build,
         "DaysSinceLastUpdate": days,
         "RebootPending": False,
@@ -549,8 +565,9 @@ VERSION_PCS = [
     ("LAPTOP-MOREAU", "Inès Moreau", "Ines.Moreau", "Professional", "26200.6899", 23),
     ("PC-LOGISTIQUE-01", "Hugo Bernard", "hugo.bernard", "Enterprise", "26200.7462", 0.2),
     ("PC-COMPTA-05", "Élodie Bernard", "elodie.bernard", "Enterprise", "26200.6584", 2),
-    # Hotpatch revisions the catalog does not list: with a report, and without.
-    ("PC-DIRECTION-02", "Nathalie Roux", "nathalie.roux", "Enterprise", "26100.7491", 0.4),
+    # Hotpatch revisions the catalog does not list: with a report (the hotpatch of the month
+    # of KB5070773, settled by its title), and without.
+    ("PC-DIRECTION-02", "Nathalie Roux", "nathalie.roux", "Enterprise", "26100.7208", 0.4),
     ("PC-DIRECTION-03", "Paul Lefèvre", "paul.lefevre", "Enterprise", "26100.7484", 0.6),
     ("PC-ACCUEIL-02", "Emma Girard", "emma.girard", "Professional", "22631.5472", 1.5),
     ("PC-ENTREPOT-01", "Karim Haddad", "karim.haddad", "Professional", "19045.6575", 0.8),
@@ -583,7 +600,7 @@ def _version_reports(now: datetime) -> dict[str, dict]:
         "PC-COMPTA-05": wu(
             "26200.6584", "KB5065426", 79, DisplayVersion="25H2", LastResult="Failed", **stopped
         ),
-        "PC-DIRECTION-02": wu("26100.7491", "KB5072488", 3, HotpatchEnrolled=True),
+        "PC-DIRECTION-02": wu("26100.7208", "KB5070881", 18, HotpatchEnrolled=True),
         "PC-ACCUEIL-02": wu("22631.5472", "KB5060999", 118, DisplayVersion="23H2"),
         "PC-ENTREPOT-01": wu("19045.6575", "KB5070789", 19, DisplayVersion="22H2"),
         "PC-ATELIER-05": wu("26100.7171", "KB5070773", 18),

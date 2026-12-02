@@ -122,13 +122,15 @@ def _row(os_version, items=None, report=None, **fields):
     return windowsversions.classify(_device(os_version, **fields), catalog, report, LAG, NOW)
 
 
-def _report(build="26100.7300", day=None, updated=None, **fields):
-    """A Windows Update status report as the script writes it, parsed."""
+def _report(build="26100.7300", day=None, month=None, updated=None, drop=(), **fields):
+    """A Windows Update status report as the script writes it, parsed; ``drop``: keys an
+    older script did not write."""
     data = {
         "DisplayVersion": "24H2",
         "Build": build,
         "LastUpdateKB": "KB5072033",
         "LastUpdateDate": day or (NOW - timedelta(days=4)).strftime("%Y-%m-%d"),
+        "LastUpdateMonth": month or (NOW - timedelta(days=4)).strftime("%Y-%m"),
         "LastUpdateBuild": build,
         "DaysSinceLastUpdate": 4,
         "RebootPending": False,
@@ -139,7 +141,25 @@ def _report(build="26100.7300", day=None, updated=None, **fields):
         "VbsRunning": True,
         **fields,
     }
-    return windowsversions.parse_report(json.dumps(data), updated or stamp(NOW, 1), NOW)
+    written = {key: value for key, value in data.items() if key not in drop}
+    return windowsversions.parse_report(json.dumps(written), updated or stamp(NOW, 1), NOW)
+
+
+def _on(kb, rev, released, **kwargs):
+    """One Windows 11 24H2 catalog item released at ``released``, for one revision."""
+    return catalog_item(kb, released, [revision("24H2", 26100, rev, kb, released)], **kwargs)
+
+
+# One monthly security release a month (MONTHLY has two in November).
+ONE_A_MONTH = (
+    ("KB5065426", 6584, "2026-09-09T17:00:00Z"),
+    ("KB5066835", 6899, "2026-10-14T17:00:00Z"),
+    ("KB5070773", 7171, "2026-11-11T17:00:00Z"),
+)
+
+
+def _one_a_month(*extra):
+    return [_on(kb, rev, when) for kb, rev, when in ONE_A_MONTH] + list(extra)
 
 
 def test_a_device_on_the_newest_old_enough_release_is_up_to_date():
@@ -213,22 +233,61 @@ def test_a_revision_not_in_the_catalog_is_never_behind_on_its_build_alone():
     assert row["behind"] == 0
 
 
-def test_a_hotpatch_report_settles_the_patch_level():
-    day = (NOW - timedelta(days=4)).strftime("%Y-%m-%d")  # one day after the 7462 release
+def test_a_hotpatch_report_settles_the_patch_level_to_the_month_of_its_title():
     for enrolled in (True, None):
-        row = _row("10.0.26100.7300", report=_report(day=day, HotpatchEnrolled=enrolled))
-        assert row["patch"]["kb"] == "KB5072033"
+        report = _report(month="2026-11", HotpatchEnrolled=enrolled)
+        row = _row("10.0.26100.7300", _one_a_month(), report)
+        assert (row["patch"]["kb"], row["patch"]["month"]) == ("KB5070773", "2026-11")
         assert (row["state"], row["reason"]) == ("up_to_date", "")
         assert row["hotpatch"] is enrolled
+    # The install date plays no part: only the month of the title does.
+    undated = _row("10.0.26100.7300", _one_a_month(), _report(month="2026-11", LastUpdateDate=None))
+    assert undated["patch"]["kb"] == "KB5070773"
+
+
+def test_a_late_install_of_the_previous_months_hotpatch_is_behind():
+    # October's hotpatch installed the day after November's release (off over Patch Tuesday):
+    # the install date would credit November, the title says October.
+    items = [
+        _on("KB5066835", 7171, "2026-10-14T17:00:00Z"),
+        _on("KB5070773", 7462, "2026-11-11T17:00:00Z", exploited=("CVE-2026-1111",)),
+    ]
+    row = _row("10.0.26100.7300", items, _report(month="2026-10", day="2026-11-12"))
+    assert (row["patch"]["kb"], row["patch"]["month"]) == ("KB5066835", "2026-10")
+    assert (row["state"], row["behind"], row["oldest_missing"]) == ("behind", 1, "2026-11")
+    assert row["exploited"] == ["CVE-2026-1111"]
+
+
+def test_a_month_with_two_monthly_releases_settles_to_the_earliest():
+    # MONTHLY releases 7171 and 7462 in November: the title cannot tell them apart.
+    report = _report(month="2026-11")
+    row = _row("10.0.26100.7300", _items(cves={7462: ("CVE-2026-1111",)}), report)
+    assert row["patch"]["kb"] == "KB5070773"
+    assert row["exploited"] == ["CVE-2026-1111"]
+    assert (row["state"], row["behind"]) == ("up_to_date", 0)  # 7462 is younger than the delay
 
 
 def test_a_settled_hotpatch_misses_every_security_release_after_its_level():
-    day = (NOW - timedelta(days=19)).strftime("%Y-%m-%d")  # one day after the 7171 release
-    out_of_band = _release("KB5072999", 7200, 10, cadence="outOfBand", exploited=("CVE-3",))
-    row = _row("10.0.26100.7300", _items(out_of_band), report=_report(day=day))
-    assert row["patch"]["kb"] == "KB5070773"
+    out_of_band = _on(
+        "KB5067999", 7200, "2026-10-28T17:00:00Z", cadence="outOfBand", exploited=("CVE-3",)
+    )
+    row = _row("10.0.26100.7300", _one_a_month(out_of_band), _report(month="2026-10"))
+    assert row["patch"]["kb"] == "KB5066835"
     assert row["exploited"] == ["CVE-3"]  # 7200 is below 7300, yet published after the level
-    assert row["state"] == "up_to_date"  # 7462 is younger than the delay
+    assert (row["state"], row["behind"]) == ("behind", 1)  # November's, 20 days old
+
+
+def test_a_month_without_a_release_of_the_build_settles_nothing():
+    for month in ("2026-08", "2026-12"):
+        row = _row("10.0.26100.7300", _one_a_month(), _report(month=month))
+        assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
+        assert row["patch"] is None
+
+
+def test_a_report_of_an_older_script_without_the_month_settles_nothing():
+    row = _row("10.0.26100.7300", _one_a_month(), _report(drop=("LastUpdateMonth",)))
+    assert row["report"]["last_update_month"] is None
+    assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
 
 
 def test_a_report_that_does_not_describe_the_device_settles_nothing():
@@ -237,11 +296,14 @@ def test_a_report_that_does_not_describe_the_device_settles_nothing():
         _report(HotpatchEnrolled=False),
         _report(LastUpdateBuild=""),
         _report(LastUpdateBuild="26100.7171"),
-        _report(LastUpdateDate="yesterday"),
-        _report(LastUpdateDate=None),
+        _report(LastUpdateMonth=""),
+        _report(LastUpdateMonth=None),
+        _report(LastUpdateMonth="2026-13"),
+        _report(LastUpdateMonth="11-2026"),
+        _report(LastUpdateMonth=202611),
     ]
     for report in reports:
-        row = _row("10.0.26100.7300", report=report)
+        row = _row("10.0.26100.7300", _one_a_month(), report)
         assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
         assert row["patch"] is None
 
@@ -334,7 +396,13 @@ def test_wrong_types_anywhere_never_raise():
         "userDisplayName": True,
         "emailAddress": 1.5,
     }
-    report = {"build": 5, "last_update_build": [], "last_update": 3, "hotpatch": "yes"}
+    report = {
+        "build": 5,
+        "last_update_build": [],
+        "last_update": 3,
+        "last_update_month": 7,
+        "hotpatch": "yes",
+    }
     catalog = windowsversions.read_catalog(_items())
     devices = (odd, {}, {"osVersion": "10.0.26100.7300"}, {"osVersion": "10.0.22000.1"})
     for device in devices:
@@ -391,15 +459,17 @@ def test_parse_report_reads_known_fields_and_rejects_the_rest():
         assert windowsversions.parse_report(output, stamp(NOW, 1), NOW) is None
     sample = (
         '{"DisplayVersion":"24H2","Build":"26100.4946","LastUpdateKB":"KB5046617",'
-        '"LastUpdateDate":"2026-11-20","LastUpdateBuild":"26100.4946","DaysSinceLastUpdate":11,'
-        '"RebootPending":false,"WuauservStartType":"Manual","WuauservStatus":"Running",'
-        '"LastResult":"Succeeded","HotpatchEnrolled":true,"VbsRunning":null}'
+        '"LastUpdateDate":"2026-11-20","LastUpdateMonth":"2026-11","LastUpdateBuild":"26100.4946",'
+        '"DaysSinceLastUpdate":11,"RebootPending":false,"WuauservStartType":"Manual",'
+        '"WuauservStatus":"Running","LastResult":"Succeeded","HotpatchEnrolled":true,'
+        '"VbsRunning":null}'
     )
     assert windowsversions.parse_report(sample, stamp(NOW, 1), NOW) == {
         "version": "24H2",
         "build": "26100.4946",
         "last_kb": "KB5046617",
         "last_update": "2026-11-20",
+        "last_update_month": "2026-11",
         "last_update_build": "26100.4946",
         "days_since": 11,
         "reboot_pending": False,
@@ -414,6 +484,10 @@ def test_parse_report_reads_known_fields_and_rejects_the_rest():
     odd = _report(RebootPending="yes", DaysSinceLastUpdate=True, Build=26100, VbsRunning=1)
     assert odd["reboot_pending"] is None
     assert (odd["days_since"], odd["build"], odd["vbs"]) == (None, None, None)
+    for month in ("2026-00", "2026-13", "2026-1", " 2026-11", "2026-11-05", "", 202611, None):
+        assert _report(LastUpdateMonth=month)["last_update_month"] is None
+    for month in ("2026-01", "2026-12"):
+        assert _report(LastUpdateMonth=month)["last_update_month"] == month
     assert _report(updated=stamp(NOW, 4))["fresh"] is False
     assert _report(updated=stamp(NOW, 3))["fresh"] is True
     unknown_date = windowsversions.parse_report('{"Build":"1"}', "", NOW)

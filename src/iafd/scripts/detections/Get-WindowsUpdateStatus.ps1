@@ -5,18 +5,21 @@
   Writes one line of compact JSON and always exits 0: it reports, it finds no issue.
 
     {"DisplayVersion":"24H2","Build":"26100.4946","LastUpdateKB":"KB5046617","LastUpdateDate":"2026-11-20",
-     "DaysSinceLastUpdate":11,"RebootPending":false,"WuauservStartType":"Manual","WuauservStatus":"Running",
-     "LastResult":"Succeeded","HotpatchEnrolled":true,"VbsRunning":true}
+     "LastUpdateMonth":"2026-11","LastUpdateBuild":"26100.4946","DaysSinceLastUpdate":11,"RebootPending":false,
+     "WuauservStartType":"Manual","WuauservStatus":"Running","LastResult":"Succeeded","HotpatchEnrolled":true,
+     "VbsRunning":true}
 
   An update is found by its title, whatever the language: a KB number plus the build of the
   device in parentheses, "(KB5070000) (26100.7462)" (LastUpdateBuild is that 26100.7462), or,
   for older titles, "cumulative"/"kumulativ" plus a KB number (LastUpdateBuild is then empty).
   Build is CurrentBuild.UBR. LastUpdateKB is the newest cumulative update of the Windows Update
-  history that succeeded; LastResult is the outcome of the newest cumulative update attempt
-  (Succeeded, Failed, ...). The history is read, never changed, through the update agent (COM):
-  if it cannot be read, LastUpdateKB, LastUpdateDate and LastResult are empty and the rest is
-  still reported. RebootPending is true when Component Based Servicing, Windows Update or a
-  pending file rename asks for a restart.
+  history that succeeded; LastUpdateMonth is the YYYY-MM its title starts with ("2026-11 Security
+  Hotpatch Update ..."), the same prefix in every language, or empty when the title has none.
+  LastResult is the outcome of the newest cumulative update attempt (Succeeded, Failed, ...).
+  The history is read, never changed, through the update agent (COM): if it cannot be read,
+  LastUpdateKB, LastUpdateDate, LastUpdateMonth and LastResult are empty and the rest is still
+  reported. RebootPending is true when Component Based Servicing, Windows Update or a pending
+  file rename asks for a restart.
 
   HotpatchEnrolled is true when the hotpatch policy (Update/AllowRebootlessUpdates) is 1 on the
   device. Microsoft documents that setting (Hotpatch updates) but not where Windows stores it:
@@ -68,6 +71,17 @@ function Get-TitleBuild {
     return "$CurrentBuild.$($found.Groups[1].Value)"
 }
 
+# The month a title starts with, "2026-11" in "2026-11 Security Hotpatch Update ...": the same
+# prefix in every display language. '' when the title has none or its month is not 01 to 12.
+function Get-TitleMonth {
+    param([string]$Title)
+    $found = [regex]::Match($Title, '^\s*([0-9]{4})-([0-9]{2})\b')
+    if (-not $found.Success) { return '' }
+    $month = [int]$found.Groups[2].Value
+    if ($month -lt 1 -or $month -gt 12) { return '' }
+    return "$($found.Groups[1].Value)-$($found.Groups[2].Value)"
+}
+
 # An update of the operating system of this device: a KB number and this device's build in
 # parentheses, whatever the language of the title (Defender "2267602 Ko" has no KB number).
 # Older titles ("Cumulative Update ... (KB5060000)") have no build: the word is the fallback.
@@ -94,11 +108,13 @@ function Get-UpdateStatus {
     $kb = ''
     $updateBuild = ''
     $date = ''
+    $month = ''
     $days = $null
     if ($null -ne $lastGood) {
         $kb = ([regex]::Match($lastGood.Title, 'KB\d+', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)).Value.ToUpperInvariant()
         $updateBuild = Get-TitleBuild -Title $lastGood.Title -CurrentBuild ([string]$Registry.CurrentBuild)
         $date = $lastGood.Date.ToString('yyyy-MM-dd', $Invariant)
+        $month = Get-TitleMonth -Title $lastGood.Title
         $days = [int][math]::Floor(($Now - $lastGood.Date).TotalDays)
     }
     $result = ''
@@ -114,6 +130,7 @@ function Get-UpdateStatus {
         Build               = $build
         LastUpdateKB        = $kb
         LastUpdateDate      = $date
+        LastUpdateMonth     = $month
         LastUpdateBuild     = $updateBuild
         DaysSinceLastUpdate = $days
         RebootPending       = (Test-RebootPending -ComponentServicing $Reboot.ComponentServicing -WindowsUpdate $Reboot.WindowsUpdate -FileRename $Reboot.FileRename)

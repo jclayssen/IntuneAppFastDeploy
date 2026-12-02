@@ -127,6 +127,44 @@ Describe 'Windows Update status' {
         $only.LastResult | Should -Be ''
     }
 
+    It 'reads the month at the start of the title of the last update, whatever the language' {
+        $cases = @(
+            @('2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5046617) (26100.4946)', '2026-11'),
+            @(('2026-10 Mise ' + [char]0xE0 + ' jour cumulative pour Windows 11 Version 24H2 pour syst' + [char]0xE8 + 'mes x64 (KB5044284) (26100.4946)'), '2026-10'),
+            @('2026-11 Security Hotpatch Update for Windows 11 Version 24H2 for x64-based Systems (KB5046700) (26100.4950)', '2026-11'),
+            @('  2026-09 Cumulative Update (KB5043080) (26100.4946)', '2026-09')
+        )
+        foreach ($case in $cases) {
+            $history = @((New-Entry -Title $case[0] -Date ([datetime]'2026-11-20T03:00:00')))
+            $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+            $report.LastUpdateMonth | Should -Be $case[1]
+        }
+    }
+
+    It 'leaves the month empty when the title does not start with one' {
+        $titles = @(
+            'Security Update for Windows 11 Version 24H2 (KB5046617) (26100.4946)',
+            '2026-13 Cumulative Update (KB5046617) (26100.4946)',
+            '2026-00 Cumulative Update (KB5046617) (26100.4946)',
+            '2026-111 Cumulative Update (KB5046617) (26100.4946)',
+            'Update 2026-11 (KB5046617) (26100.4946)'
+        )
+        foreach ($title in $titles) {
+            $history = @((New-Entry -Title $title -Date ([datetime]'2026-11-20T03:00:00')))
+            $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+            $report.LastUpdateKB | Should -Be 'KB5046617'
+            $report.LastUpdateMonth | Should -Be ''
+        }
+    }
+
+    It 'leaves the month empty when there is no last good update' {
+        $failed = @((New-Entry -Title '2026-11 Cumulative Update (KB5046617) (26100.4946)' -Date ([datetime]'2026-11-20T03:00:00') -ResultCode 4))
+        foreach ($entries in @($failed, @())) {
+            $report = Get-UpdateStatus -Registry $script:Registry -History $entries -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
+            $report.LastUpdateMonth | Should -Be ''
+        }
+    }
+
     It 'writes the KB in upper case, whatever the case of the title' {
         $history = @((New-Entry -Title '2026-12 Security Update (kb5070000) (26100.7462)' -Date ([datetime]'2026-11-20T03:00:00')))
         $report = Get-UpdateStatus -Registry $script:Registry -History $history -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
@@ -206,7 +244,7 @@ Describe 'Windows Update status' {
 
     It 'has exactly the documented keys, in order' {
         $report = Get-UpdateStatus -Registry $script:Registry -History @() -Reboot $script:NoReboot -Service $script:Service -Now $script:Now
-        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'LastUpdateBuild', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult', 'HotpatchEnrolled', 'VbsRunning')
+        @($report.Keys) | Should -Be @('DisplayVersion', 'Build', 'LastUpdateKB', 'LastUpdateDate', 'LastUpdateMonth', 'LastUpdateBuild', 'DaysSinceLastUpdate', 'RebootPending', 'WuauservStartType', 'WuauservStatus', 'LastResult', 'HotpatchEnrolled', 'VbsRunning')
     }
 
     It 'reads the history through a reader, and a COM failure gives an empty history' {
