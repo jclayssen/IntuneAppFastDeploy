@@ -11,6 +11,7 @@
   "action.back": "Back",
   "action.back_to_list": "Back to the list",
   "action.cancel": "Cancel",
+  "action.retry": "Try again",
   "action.analyze": "Download and analyze",
   "action.publish": "Publish to Intune",
   "action.download_package": "Download the .intunewin",

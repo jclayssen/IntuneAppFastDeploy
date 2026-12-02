@@ -16,8 +16,16 @@ let fallback = {};
 
 // ---------------------------------------------------------------- helpers
 
+// A text of the language files, by its own key only: "constructor" or "__proto__" coming
+// from a server answer must not reach what every object inherits.
+const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
+
+export function hasText(key) {
+  return own(strings, key) !== undefined || own(fallback, key) !== undefined;
+}
+
 export function t(key, vars = {}) {
-  let text = strings[key] ?? fallback[key] ?? key;
+  let text = own(strings, key) ?? own(fallback, key) ?? key;
   // A function as replacement: "$&" or "$1" in a device or app name stays as typed.
   for (const [name, value] of Object.entries(vars)) text = text.replaceAll(`{${name}}`, () => String(value));
   return text;
@@ -238,8 +246,12 @@ function stepper(current) {
 // ---------------------------------------------------------------- language
 
 async function loadLanguage(code) {
-  const response = await fetch(`/locales/${code}.json`);
-  return response.ok ? response.json() : {};
+  try {
+    const response = await fetch(`/locales/${code}.json`);
+    return response.ok ? await response.json() : {};
+  } catch {
+    return {}; // the keys show instead of the texts, the page still works
+  }
 }
 
 async function setLanguage(code) {
@@ -336,7 +348,9 @@ function showLogin(reason) {
       { class: "panel" },
       h("h1", {}, t("login.title")),
       h("p", { class: "muted" }, t("login.text")),
-      reason ? h("div", { class: "notice error", role: "alert" }, t(reason)) : null,
+      // The reason comes from the address: only a known error key is shown, never the
+      // text someone put in a link.
+      reason ? h("div", { class: "notice error", role: "alert" }, t(/^error\.[a-z_]+$/.test(reason) && hasText(reason) ? reason : "error.login_failed")) : null,
       h("a", { class: "btn", href: "/auth/login" }, t("action.sign_in")),
     ),
   );
@@ -526,9 +540,23 @@ function rich(text) {
   });
 }
 
-// Short explanations, one per line; what is absent is skipped.
+// A text of the language files with its markup (see rich), and values put in as plain
+// text: a name read from Intune or a device may hold `, ** or an https link, never taken
+// as markup or turned into a link. A placeholder must stand outside any markup of the
+// text (not inside **…** or `…`): the text is cut at the placeholders first.
+export function richT(key, vars = {}) {
+  const template = own(strings, key) ?? own(fallback, key) ?? key;
+  return template.split(/(\{[a-z_]+\})/).flatMap((part) => {
+    const name = /^\{([a-z_]+)\}$/.exec(part)?.[1];
+    if (name && Object.hasOwn(vars, name)) return [String(vars[name])];
+    return rich(part);
+  });
+}
+
+// Short explanations, one per line; what is absent is skipped. A string is a text of the
+// language files (with its markup); a list of nodes or strings is used as it is (richT).
 export function notes(...texts) {
-  return h("ul", { class: "ge-notes" }, texts.filter(Boolean).map((text) => h("li", {}, rich(text))));
+  return h("ul", { class: "ge-notes" }, texts.filter(Boolean).map((text) => h("li", {}, typeof text === "string" ? rich(text) : text)));
 }
 
 // The long explanations of a panel, folded: what is always on screen stays short.
@@ -1120,9 +1148,10 @@ function askDeleteApp(detail, appId, host, trigger) {
     notes(
       t("app.delete_keeps_software"),
       detail.assignments.length ? t("app.delete_assignments", { count: detail.assignments.length }) : null,
-      detail.newer.length ? t("app.delete_newer", { names: versions(detail.newer) }) : null,
-      detail.older.length ? t("app.delete_older", { names: versions(detail.older) }) : null,
-      detail.depends_on.length ? t("app.delete_depends", { names: versions(detail.depends_on) }) : null,
+      // Names read from Intune: plain text, never a link (richT).
+      detail.newer.length ? richT("app.delete_newer", { names: versions(detail.newer) }) : null,
+      detail.older.length ? richT("app.delete_older", { names: versions(detail.older) }) : null,
+      detail.depends_on.length ? richT("app.delete_depends", { names: versions(detail.depends_on) }) : null,
     ),
     field(t("app.delete_type"), typed),
   );
@@ -2261,7 +2290,7 @@ async function showRemoval(ruleId) {
   const message = h("div", {});
   const targets = stageEditor(t("removal.targets"), t("removal.targets_hint"), { targets: rule.targets }, { noIntent: true });
   const STATE_CLASS = { removed: "ok", failed: "failed", pending: "pilot", absent: "idle", not_applicable: "idle" };
-  const badge = (state) => h("span", { class: `badge ${STATE_CLASS[state] || "idle"}` }, t(`removal.state_${state}`));
+  const badge = (state) => h("span", { class: `badge ${own(STATE_CLASS, state) || "idle"}` }, t(`removal.state_${state}`));
   const counts = results.available
     ? Object.entries(results.counts)
         .map(([state, count]) => `${t(`removal.state_${state}`)} : ${count}`)
@@ -2337,8 +2366,33 @@ async function showRemoval(ruleId) {
 
 // ---------------------------------------------------------------- start
 
+// Before the language files are read, nothing can be translated: both languages.
+function showUnreachable() {
+  const title = h("h1", { tabIndex: -1 }, "IntuneAppFastDeploy");
+  main.replaceChildren(
+    h(
+      "div",
+      { class: "panel" },
+      title,
+      h("p", { role: "alert" }, "The server cannot be reached. / Le serveur ne répond pas."),
+      h("button", { type: "button", class: "btn", onclick: () => location.reload() }, "Try again / Réessayer"),
+    ),
+  );
+  title.focus();
+}
+
 async function start() {
-  config = await (await fetch("/api/config")).json();
+  try {
+    const response = await fetch("/api/config");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    config = await response.json();
+    // A proxy may answer 200 with something else: without the languages nothing can start.
+    if (!config || typeof config.languages !== "object" || config.languages === null) throw new Error("not the tool's settings");
+  } catch {
+    // A blank page told nothing: say the server does not answer, and offer to try again.
+    showUnreachable();
+    return;
+  }
   fallback = await loadLanguage("en");
   const language = document.getElementById("language");
   language.replaceChildren(...Object.entries(config.languages).map(([code, name]) => h("option", { value: code }, name)));
@@ -2372,6 +2426,25 @@ async function start() {
   boot();
 }
 
+// The server answered with an error, or not at all: the person is perhaps still signed
+// in, so the sign-in page would mislead. Says so and offers to try again.
+function showServerError(status) {
+  screenNumber += 1;
+  show(
+    h(
+      "div",
+      { class: "panel" },
+      h("h1", { role: "alert" }, t(status ? "error.http" : "error.network")),
+      status ? h("p", { class: "muted mono" }, `HTTP ${status}`) : null,
+      // Off while it waits: a second click would start a second check.
+      button(t("action.retry"), (event) => {
+        event.target.disabled = true;
+        boot();
+      }),
+    ),
+  );
+}
+
 async function boot() {
   const loginError = new URLSearchParams(location.search).get("login_error");
   if (loginError) {
@@ -2382,10 +2455,12 @@ async function boot() {
   let me;
   try {
     const response = await fetch("/api/me");
-    if (!response.ok) return showLogin(null);
+    // Only 401 means signed out; any other failure is the server's, not a sign-out.
+    if (response.status === 401) return showLogin(null);
+    if (!response.ok) return showServerError(response.status);
     me = await response.json();
   } catch {
-    return showLogin("error.network");
+    return showServerError(0);
   }
   // The optional sections this person can use: the Entra app registration decides.
   signedIn = true;
