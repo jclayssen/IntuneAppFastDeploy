@@ -75,6 +75,9 @@ export function flashBox(flash) {
   return h("div", { class: `notice ${flash.error ? "error" : "ok"}`, role: flash.error ? "alert" : "status" }, flash.text);
 }
 
+// The separator a CSV export asks the server for: ";" for a French spreadsheet, else ",".
+export const csvSeparator = () => (document.documentElement.lang === "fr" ? ";" : ",");
+
 // ---------------------------------------------------------------- list
 
 // How many devices are in each state, as a bar and as words.
@@ -317,8 +320,7 @@ function resultsPanel(script) {
     return values;
   };
   const syncExport = () => {
-    const sep = document.documentElement.lang === "fr" ? ";" : ",";
-    exportLink.href = `/api/scripts/${encodeURIComponent(script.id)}/results.csv?${params({ sep })}`;
+    exportLink.href = `/api/scripts/${encodeURIComponent(script.id)}/results.csv?${params({ sep: csvSeparator() })}`;
   };
   const sortBy = (key) => {
     state.desc = state.sort === key ? !state.desc : false;

@@ -4,7 +4,7 @@
 // Names, users, versions and what the devices reported come from Graph: only ever set as text.
 
 import { api, busy, button, config, currentScreen, drawNav, errorBox, field, h, responseError, select, setRoute, show, showLocked, t, when } from "./app.js";
-import { flashBox } from "./scripts.js";
+import { csvSeparator, flashBox } from "./scripts.js";
 import { subTabs } from "./windowsbuild.js";
 import { STATES, deviceTable, groupLabel, hotpatchNote, scriptsNote, summaryPanel } from "./windowsversionsparts.js";
 
@@ -98,11 +98,11 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// The server writes the CSV of the ids sent, in their order, with the headers of the page's language.
-// A refusal is shown as api() shows it; an expired session opens the sign-in.
+// The server writes the CSV of the ids sent, in their order, in the page's language and with the
+// separator of the Scripts export. A refusal is shown as api() shows it; an expired session opens the sign-in.
 async function exportCsv(rows, host) {
   host.replaceChildren();
-  const body = { device_ids: rows.map((row) => row.id), language: document.documentElement.lang };
+  const body = { device_ids: rows.map((row) => row.id), language: document.documentElement.lang, sep: csvSeparator() };
   let blob;
   try {
     const response = await fetch(EXPORT_URL, { method: "POST", headers: { "X-IAFD": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });

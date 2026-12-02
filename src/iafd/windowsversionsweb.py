@@ -7,8 +7,6 @@ reports are kept the same few minutes.
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
 from collections.abc import Callable
@@ -18,7 +16,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
-from . import healthscripts, sessioncache, windowsversions
+from . import csvexport, healthscripts, sessioncache, windowsversions
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
@@ -32,15 +30,35 @@ log = logging.getLogger("iafd.windowsversions")
 
 REPORTS_KEY = "windows_versions:reports"
 LOCALES = Path(__file__).parent / "locales"
-MAX_EXPORT_IDS = 5000
-FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
-# Header key of each column of the export.
+# Text key of each code the page translates (the same as windowsversionsparts.js).
+STATE_TEXTS = {
+    "out_of_support": "winver.state_out_of_support",
+    "behind": "winver.state_behind",
+    "unknown": "winver.state_unknown",
+    "up_to_date": "winver.state_up_to_date",
+}
+REASON_TEXTS = {
+    "not_reported": "winver.reason_not_reported",
+    "no_revision": "winver.reason_no_revision",
+    "catalog_unavailable": "winver.reason_catalog_unavailable",
+    "build_not_in_catalog": "winver.reason_build_not_in_catalog",
+    "older_than_catalog": "winver.reason_older_than_catalog",
+    "revision_not_in_catalog": "winver.reason_revision_not_in_catalog",
+}
+SEVERITY_TEXTS = {
+    "low": "winver.severity_low",
+    "moderate": "winver.severity_moderate",
+    "important": "winver.severity_important",
+    "critical": "winver.severity_critical",
+}
+# Header key of each column of the export, in the order of the cells of ``_csv_row``.
 CSV_COLUMNS = (
     "winver.csv_device",
     "winver.csv_user",
     "winver.csv_email",
     "winver.csv_version",
     "winver.csv_build",
+    "winver.csv_os_version",
     "winver.csv_state",
     "winver.csv_reason",
     "winver.csv_patch_month",
@@ -51,11 +69,16 @@ CSV_COLUMNS = (
     "winver.csv_severity",
     "winver.csv_end_of_support",
     "winver.csv_last_sync",
+    "winver.csv_not_syncing",
     "winver.csv_hotpatch",
+    "winver.csv_vbs",
     "winver.csv_reboot_pending",
     "winver.csv_service",
+    "winver.csv_service_start",
     "winver.csv_last_result",
     "winver.csv_last_kb",
+    "winver.csv_last_update_month",
+    "winver.csv_days_since_update",
     "winver.csv_report_date",
     "winver.csv_edition",
     "winver.csv_portal",
@@ -97,19 +120,14 @@ def status_reports(graph: Graph, now: datetime) -> dict[str, dict]:
 # ------------------------------------------------------------------------------ the export
 
 
-def csv_cell(value: object) -> str:
-    """Text safe to open in a spreadsheet: what would run as a formula gets a leading ``'``."""
-    text = "" if value is None else str(value)
-    return "'" + text if text.startswith(FORMULA_STARTS) else text
-
-
 def _bad_export() -> HTTPException:
     return HTTPException(400, {"code": "error.windows_versions_bad_export", "detail": ""})
 
 
 def _export_ids(body: object) -> list[str]:
+    """The ids asked for: a list of at most as many as the Scripts export holds rows."""
     ids = body.get("device_ids") if isinstance(body, dict) else None
-    if not isinstance(ids, list) or len(ids) > MAX_EXPORT_IDS:
+    if not isinstance(ids, list) or len(ids) > csvexport.MAX_ROWS:
         raise _bad_export()
     if not all(isinstance(item, str) for item in ids):
         raise _bad_export()
@@ -129,48 +147,71 @@ def _labels(body: dict, default_language: str) -> dict:
 
 
 def _yes_no(value: object, texts: dict) -> str:
-    if value is None:
+    """A flag as the page shows it: Yes, No, or nothing when unknown."""
+    if not isinstance(value, bool):
         return ""
-    return texts.get("winver.csv_yes" if value else "winver.csv_no", str(value))
+    return texts.get("winver.yes" if value else "winver.no", str(value))
+
+
+def _label(texts: dict, keys: dict[str, str], value: str) -> str:
+    """The text the page shows for a code of the server; a code it does not know as it came."""
+    return texts.get(keys[value], value) if value in keys else value
+
+
+def _group_label(group: str, texts: dict) -> str:
+    """The version group as the page names it: "Windows 11 24H2", "Windows Server"..."""
+    if group == windowsversions.NOT_REPORTED:
+        return texts.get("winver.group_not_reported", group)
+    return group
+
+
+def _report_cells(report: dict, texts: dict) -> list[object]:
+    """What the Windows Update status report adds, from restart pending to the report date."""
+    return [
+        _yes_no(report.get("reboot_pending"), texts),
+        report.get("service_status"),
+        report.get("service_start"),
+        report.get("last_result"),
+        report.get("last_kb"),
+        report.get("last_update_month"),
+        report.get("days_since"),
+        report.get("reported_at"),
+    ]
 
 
 def _csv_row(row: dict, texts: dict) -> list[object]:
-    report = row["report"] or {}
+    """One device, its cells in the order of CSV_COLUMNS, codes in the export's language."""
     patch = row["patch"] or {}
     return [
         row["name"],
         row["user_name"],
         row["email"],
-        row["version"],
+        _group_label(row["group"], texts),
         row["build"],
-        row["state"],
-        row["reason"],
+        row["os_version"],
+        _label(texts, STATE_TEXTS, row["state"]),
+        _label(texts, REASON_TEXTS, row["reason"]),
         patch.get("month"),
         patch.get("kb"),
         row["behind"],
         row["oldest_missing"],
         " ".join(row["exploited"]),
-        row["severity"],
+        _label(texts, SEVERITY_TEXTS, row["severity"]),
         row["end_of_support"],
         row["last_sync"],
+        _yes_no(row["not_syncing"], texts),
         _yes_no(row["hotpatch"], texts),
-        _yes_no(report.get("reboot_pending"), texts),
-        report.get("service_status"),
-        report.get("last_result"),
-        report.get("last_kb"),
-        report.get("reported_at"),
+        _yes_no((row["report"] or {}).get("vbs"), texts),
+        *_report_cells(row["report"] or {}, texts),
         row["edition"],
         row["portal_url"],
     ]
 
 
-def _csv_text(rows: list[dict], texts: dict) -> str:
-    out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow([csv_cell(texts.get(key, key)) for key in CSV_COLUMNS])
-    for row in rows:
-        writer.writerow([csv_cell(value) for value in _csv_row(row, texts)])
-    return out.getvalue()
+def _csv_text(rows: list[dict], texts: dict, sep: object) -> str:
+    """The export: the headers, then one line per device, split as the Scripts export."""
+    header = [texts.get(key, key) for key in CSV_COLUMNS]
+    return csvexport.text([header, *(_csv_row(row, texts) for row in rows)], sep)
 
 
 # ------------------------------------------------------------------------------ the page
@@ -247,9 +288,9 @@ def register(
         ids = _export_ids(body)
         by_id = {row["id"]: row for row in page(session, False)["devices"]}
         rows = [by_id[item] for item in ids if item in by_id]
-        text = _csv_text(rows, _labels(body, default_language))
+        text = _csv_text(rows, _labels(body, default_language), body.get("sep"))
         return Response(
-            "﻿" + text,
+            text,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="windows-versions.csv"'},
         )

@@ -8,12 +8,12 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from iafd import scripttemplates, windowsversionsweb
+from iafd import csvexport, scripttemplates, windowsversions, windowsversionsweb
 from iafd.graph import Graph, GraphError
 
 from .demo import build
 from .fake_intune import BASE, FakeIntune
-from .windowsbuild_data import seed
+from .windowsbuild_data import seed, severity_info
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -151,7 +151,7 @@ INVENTORY = "DeviceManagementManagedDevices.Read.All"
 CONFIGURATION = "DeviceManagementConfiguration.Read.All"
 PAGE = "/api/windows-versions"
 EXPORT = "/api/windows-versions/export"
-COLUMNS = 23
+COLUMNS = 29
 
 
 def make_client(**kwargs):
@@ -167,16 +167,30 @@ def client():
         yield test_client
 
 
-def export(client, ids, language=None):
+def export(client, ids, language=None, sep=None):
     body = {"device_ids": ids}
     if language:
         body["language"] = language
+    if sep:
+        body["sep"] = sep
     return client.post(EXPORT, json=body)
 
 
-def rows_of(answer) -> list[list[str]]:
+def rows_of(answer, delimiter=",") -> list[list[str]]:
     assert answer.status_code == 200, answer.text
-    return list(csv.reader(io.StringIO(answer.content.decode("utf-8-sig"))))
+    text = answer.content.decode("utf-8-sig")
+    return list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
+
+
+def texts_of(language: str) -> dict:
+    return json.loads((windowsversionsweb.LOCALES / f"{language}.json").read_text("utf-8"))
+
+
+def exported(client, language, sep) -> tuple[dict, dict]:
+    """The page's devices by name, and the export of all of them: by name, {header: cell}."""
+    devices = {d["name"]: d for d in client.get(PAGE).json()["devices"]}
+    rows = rows_of(export(client, [d["id"] for d in devices.values()], language, sep), sep)
+    return devices, {row[0]: dict(zip(rows[0], row, strict=True)) for row in rows[1:]}
 
 
 @pytest.mark.parametrize("method, path", [("GET", PAGE), ("POST", EXPORT)])
@@ -250,20 +264,71 @@ def test_both_sub_tabs_share_the_cached_catalog(client):
     assert len(client.app.state.intune.catalog_queries) == 1
 
 
-def test_the_export_neutralises_formulas_and_quotes(client):
+def test_the_export_neutralises_formulas_quotes_and_line_breaks(client):
     intune = client.app.state.intune
-    first = intune.devices[next(iter(intune.devices))]
+    first, second = (intune.devices[key] for key in list(intune.devices)[:2])
     first["deviceName"] = '=HYPERLINK("x")'
     first["userDisplayName"] = "-a,b"
-    answer = export(client, [first["id"]])
+    second["deviceName"] = "PC-1\n=cmd"
+    answer = export(client, [first["id"], second["id"]])
     assert answer.content.startswith(b"\xef\xbb\xbf")
     assert "windows-versions.csv" in answer.headers["content-disposition"]
     assert answer.headers["content-type"].startswith("text/csv")
     rows = rows_of(answer)
-    assert len(rows) == 2 and len(rows[0]) == len(rows[1]) == COLUMNS
+    assert len(rows) == 3 and {len(row) for row in rows} == {COLUMNS}
     assert rows[1][0] == '\'=HYPERLINK("x")' and rows[1][1] == "'-a,b"
-    for line in answer.content.decode("utf-8-sig").splitlines():
-        assert line[:1] not in "=+-@"
+    # The line break stays inside its quoted cell: "=cmd" never starts a cell of its own.
+    assert rows[2][0] == "PC-1\n=cmd"
+    assert '"PC-1\n=cmd"' in answer.content.decode("utf-8-sig")
+    for row in rows:
+        assert not any(cell.startswith(("=", "+", "-", "@", "\t", "\r")) for cell in row)
+
+
+def test_a_french_export_is_split_with_semicolons_and_an_english_one_with_commas(client):
+    ids = list(client.app.state.intune.devices)[:2]
+    french = rows_of(export(client, ids, "fr", ";"), ";")
+    assert len(french) == 3 and {len(row) for row in french} == {COLUMNS}
+    assert french[0][0] == texts_of("fr")["winver.csv_device"]
+    english = rows_of(export(client, ids, "en", ","))
+    assert len(english) == 3 and {len(row) for row in english} == {COLUMNS}
+    assert english[0][0] == texts_of("en")["winver.csv_device"]
+    # Anything but ";" is a comma, as in the export of the Scripts tab.
+    assert rows_of(export(client, ids, "en", "|")) == english
+
+
+def test_the_export_writes_the_values_as_the_page_shows_them(client):
+    intune = client.app.state.intune
+    intune.devices[next(iter(intune.devices))]["skuFamily"] = "ServerDatacenter"
+    intune.windows_update_catalog[0]["cveSeverityInformation"] = severity_info((), "Critical")
+    devices, cells = exported(client, "fr", ";")
+    text = texts_of("fr").__getitem__
+
+    def column(name: str, key: str) -> str:
+        return cells[name][text(f"winver.csv_{key}")]
+
+    def yes_no(value: object) -> str:
+        return "" if value is None else text("winver.yes" if value else "winver.no")
+
+    for name, device in devices.items():
+        group, reason, severity = device["group"], device["reason"], device["severity"]
+        report = device["report"] or {}
+        not_reported = text("winver.group_not_reported")
+        assert column(name, "version") == (not_reported if group == "not_reported" else group)
+        assert column(name, "state") == text(f"winver.state_{device['state']}")
+        assert column(name, "reason") == (text(f"winver.reason_{reason}") if reason else "")
+        assert column(name, "severity") == (text(f"winver.severity_{severity}") if severity else "")
+        assert column(name, "os_version") == device["os_version"]
+        assert column(name, "not_syncing") == yes_no(device["not_syncing"])
+        assert column(name, "hotpatch") == yes_no(device["hotpatch"])
+        assert column(name, "vbs") == yes_no(report.get("vbs"))
+        assert column(name, "service_start") == (report.get("service_start") or "")
+        assert column(name, "last_update_month") == (report.get("last_update_month") or "")
+        days = report.get("days_since")
+        assert column(name, "days_since_update") == ("" if days is None else str(days))
+    shown = {cell for row in cells.values() for cell in row.values()}
+    expected = {"Windows Server", "Windows 11 24H2", "Version non remontée", "En retard"}
+    assert expected | {"Indéterminé", "Critique", "Oui", "Non", "Disabled", "2026-11"} <= shown
+    assert {"behind", "unknown", "critical", "not_reported"}.isdisjoint(shown)
 
 
 def test_the_export_keeps_the_order_and_skips_unknown_ids(client):
@@ -284,15 +349,28 @@ def test_the_export_headers_follow_the_language_asked(client):
     assert rows_of(export(client, [], "../x"))[0] == french
 
 
-@pytest.mark.parametrize("ids", ["x", [1], ["a"] * 5001, None])
+@pytest.mark.parametrize("ids", ["x", [1], ["a"] * (csvexport.MAX_ROWS + 1), None])
 def test_a_bad_export_body_is_refused(client, ids):
     answer = client.post(EXPORT, json={"device_ids": ids})
     assert answer.status_code == 400
     assert answer.json()["error"]["code"] == "error.windows_versions_bad_export"
 
 
+def test_the_export_takes_as_many_devices_as_the_scripts_export(client):
+    ids = list(client.app.state.intune.devices)
+    rows = rows_of(export(client, ids + ["nobody"] * (csvexport.MAX_ROWS - len(ids))))
+    assert len(rows) == len(ids) + 1
+
+
+def test_the_export_has_a_text_for_every_code_of_the_classification():
+    assert set(windowsversionsweb.STATE_TEXTS) == set(windowsversions.STATES)
+    assert set(windowsversionsweb.REASON_TEXTS) == set(windowsversions.REASONS)
+    assert set(windowsversionsweb.SEVERITY_TEXTS) == set(windowsversions.SEVERITIES)
+
+
 def test_csv_cell_only_prefixes_what_a_spreadsheet_would_run():
-    cell = windowsversionsweb.csv_cell
+    cell = csvexport.cell
     risky = ["=1", "+1", "-1", "@a", "\tx", "\rx"]
     assert [cell(v) for v in risky] == [f"'{v}" for v in risky]
     assert cell("plain") == "plain" and cell(None) == "" and cell(12) == "12"
+    assert cell("a\n=b") == "a\n=b"
