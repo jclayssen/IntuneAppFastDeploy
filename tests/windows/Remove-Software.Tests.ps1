@@ -703,7 +703,10 @@ Describe 'Who can change an uninstaller' {
         # An uninstaller in "chain N\app", so the rights of the folders above it can be set.
         function New-NestedUninstaller {
             $script:RightsCounter++
-            $top = Join-Path $script:Work ("chain $($script:RightsCounter)")
+            # The folders in the form the script reports them: it judges the path given by
+            # GetFullPath, which on Windows PowerShell gives the long form of an 8.3 short
+            # name, and TEMP is one on the CI runners (C:\Users\RUNNER~1\...).
+            $top = Join-Path ([System.IO.Path]::GetFullPath($script:Work)) ("chain $($script:RightsCounter)")
             $folder = Join-Path $top 'app'
             New-Item -ItemType Directory -Path $folder -Force | Out-Null
             $file = Join-Path $folder 'unins000.exe'
