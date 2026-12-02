@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Renovate only opens pull requests. It never merges: a person reviews and merges each one."
+    "Renovate only opens pull requests. It never merges: a person reviews and merges each one.",
+    "New versions wait 7 days. A version whose registry gives no release date (GHCR) is proposed with a warning instead of being held for good."
   ],
   "extends": [
     "config:recommended",
@@ -11,6 +12,7 @@
   "automerge": false,
   "platformAutomerge": false,
   "rangeStrategy": "update-lockfile",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -24,10 +26,18 @@
     ],
     "schedule": [
       "at any time"
-    ]
+    ],
+    "minimumReleaseAge": null
   },
   "osvVulnerabilityAlerts": true,
   "packageRules": [
+    {
+      "description": "A new version is proposed once it has been published for 7 days: time for a broken or unwanted release to be withdrawn first",
+      "matchPackageNames": [
+        "*"
+      ],
+      "minimumReleaseAge": "7 days"
+    },
     {
       "description": "One pull request for routine Python updates instead of one per package",
       "matchManagers": [
@@ -45,6 +55,43 @@
         "github-actions"
       ],
       "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Base images of the Dockerfile stay pinned to a digest, so a rebuilt base image goes through the pull request checks before it is published. docker-compose.yml keeps its tags: each installation keeps its own copy of that file, and a digest there would hold it on the images of the day it was copied.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "pinDigests": true
+    },
+    {
+      "description": "The same uv in CI (setup-uv) and in the Dockerfile, moved forward in one pull request",
+      "matchPackageNames": [
+        "astral-sh/uv",
+        "ghcr.io/astral-sh/uv"
+      ],
+      "groupName": "uv",
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "No wait where Renovate has no release date to count from (lock file refresh, a rebuilt base image under the same tag): it would hold these updates for good",
+      "matchUpdateTypes": [
+        "lockFileMaintenance",
+        "digest",
+        "pinDigest"
+      ],
+      "minimumReleaseAge": null
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions set by hand in the workflows, each marked by a renovate comment on the line above (the uv given to setup-uv)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+version: \"(?<currentValue>[^\"]+)\""
+      ]
     }
   ]
 }

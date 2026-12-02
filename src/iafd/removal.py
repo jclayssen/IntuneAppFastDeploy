@@ -123,6 +123,17 @@ def clean_config(raw: dict) -> dict:
     }
 
 
+def confirmation(names: list[str]) -> str:
+    """What a person types to confirm a rule: its first name, then ``+`` and how many
+    others it holds (``7-Zip +2``), so a name after the first is never confirmed unseen."""
+    return names[0] if len(names) == 1 else f"{names[0]} +{len(names) - 1}"
+
+
+def confirmed(names: list[str], typed: object) -> bool:
+    """Whether the text typed is the confirmation of these names, ignoring case."""
+    return str(typed or "").strip().casefold() == confirmation(names).casefold()
+
+
 def _seconds(value, default: int, low: int, high: int) -> int:
     try:
         number = int(value)
@@ -307,6 +318,40 @@ def app_body(config: dict, permanent: bool) -> dict:
 def is_removal_app(app: dict) -> bool:
     """An application summary (``appmodel.summarize``) that looks like a removal rule."""
     return app.get("publisher") == PUBLISHER and str(app.get("name") or "").startswith(NAME_PREFIX)
+
+
+# The Entra group of the devices picked one by one for a rule, as the tool creates it.
+GROUP_NAME = "IntuneAppFastDeploy removal - "  # start of its display name
+GROUP_NICKNAME = "iafd-removal-"  # start of its mail nickname, which ends with "-<app id[:8]>"
+GROUP_DESCRIPTION = (
+    "Devices picked one by one for a software removal. Created by IntuneAppFastDeploy; "
+    "deleted when the removal rule ends."
+)
+
+
+def group_nickname(label: str, app_id: str) -> str:
+    return GROUP_NICKNAME + slug(label)[:30] + "-" + app_id[:8]
+
+
+def is_device_group(details: dict, app_id: str) -> bool:
+    """The group the tool created for the devices of this application's rule.
+
+    ``details`` as ``graph.group_details`` returns them. Its name, nickname and
+    description must be the ones the tool sets, and it must still be the kind of group
+    the tool creates: security, not mail-enabled, members added one by one (not a
+    dynamic or Microsoft 365 group). Any of them changed in Entra ID makes it another
+    group: it is not taken up, and not deleted when the rule ends.
+    """
+    nickname = str(details.get("mailNickname") or "").casefold()
+    return (
+        nickname.startswith(GROUP_NICKNAME)
+        and nickname.endswith("-" + app_id[:8].casefold())
+        and str(details.get("displayName") or "").startswith(GROUP_NAME)
+        and details.get("description") == GROUP_DESCRIPTION
+        and details.get("securityEnabled") is True
+        and details.get("mailEnabled") is False
+        and not details.get("groupTypes")
+    )
 
 
 def duration_of(text: object) -> bool | None:

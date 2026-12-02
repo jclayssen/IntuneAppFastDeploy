@@ -57,10 +57,18 @@ services:
     # redémarre pendant une publication.
     mem_limit: 2g
     pids_limit: 512
+    ulimits:
+      nofile: 4096
+    # Nothing in the container can be changed while it runs: the tool writes only in
+    # ./config and in /tmp. Rien n'est modifiable dans le conteneur, sauf ces deux dossiers.
+    read_only: true
     volumes:
       # Plain folder next to this file: pilot/production groups are saved in
       # ./config/rollout.json. Dossier simple à côté de ce fichier.
       - ./config:/config
+      # Downloads, uploads and packages being built: on disk, since an installer can
+      # weigh several GB. Téléchargements et paquets en cours, sur le disque.
+      - tmp:/tmp
     ports:
       # Reachable from this machine only. For colleagues, use the https
       # service below, or a reverse proxy you already have (README).
@@ -88,6 +96,9 @@ services:
       #   "you@example.com"                   Let's Encrypt (public DNS name, ports 80/443 open)
       TLS: "internal"
     ports:
+      # On every address of the server, and Docker's rules pass before ufw or firewalld:
+      # publish on one address ("10.0.0.12:443:443") or filter in the DOCKER-USER chain (README).
+      # Sur toutes les adresses, et Docker passe avant le pare-feu de la machine (README).
       - "80:80"
       - "443:443"
     configs:
@@ -99,6 +110,11 @@ services:
       # authority of "internal": keep this folder (README).
       # Certificats de Caddy et son autorité : gardez ce dossier (README).
       - ./config/caddy:/data
+
+volumes:
+  # /tmp of the app service. Temporary files only, emptied of old jobs at each start:
+  # nothing to back up. Fichiers temporaires seulement, rien à sauvegarder.
+  tmp:
 
 configs:
   caddyfile:

@@ -29,6 +29,8 @@
     timeout         winget did not answer within 300 seconds; its processes were ended
     parse_failed    winget printed a table of which no row could be read, or this script
                     failed in a way it did not expect (d: the code of the exception)
+    run_as_system   the user scope, started as SYSTEM: winget would list SYSTEM's own
+                    packages, never the user's, so nothing is run (no us)
   Settings: collector (winget_updates), v (the collector's version), scope (machine, user).
 #>
 param(
@@ -73,7 +75,7 @@ function Format-WingetError {
     # The line for a run that could not list the updates.
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateSet('no_winget', 'winget_too_old', 'winget_failed', 'timeout', 'parse_failed')]
+        [ValidateSet('no_winget', 'winget_too_old', 'winget_failed', 'timeout', 'parse_failed', 'run_as_system')]
         [string]$Code,
         [AllowEmptyString()][string]$Detail = '',
         [AllowEmptyString()][string]$Winget = '',
@@ -282,6 +284,10 @@ function Invoke-Collector {
         [Parameter(Mandatory = $true)][ValidateSet('machine', 'user')][string]$Scope,
         [ValidateRange(1, 86400)][int]$TimeoutSeconds = 300
     )
+    # As SYSTEM, the user scope would run winget as SYSTEM and report SYSTEM's own packages
+    # under the device's account: refused before anything runs, as the update script does
+    # (Test-ScopeAllowed). USERNAME is then the device's account: no user is reported.
+    if ($Scope -eq 'user' -and (Test-RunningAsSystem)) { return Format-WingetError -Code 'run_as_system' }
     $user = ''
     if ($Scope -eq 'user') { $user = [string]$env:USERNAME }
     if ([string]::IsNullOrEmpty($WingetPath) -or -not [System.IO.File]::Exists($WingetPath)) {

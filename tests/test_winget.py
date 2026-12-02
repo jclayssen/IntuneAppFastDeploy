@@ -82,6 +82,11 @@ def test_an_error_report_keeps_its_code() -> None:
     assert (report.kind, report.error, report.detail) == ("error", "no_winget", "0x8A15000F")
 
 
+def test_a_user_scope_collector_run_as_system_is_its_own_error() -> None:
+    report = winget.parse_report('{"v":1,"e":"run_as_system","d":""}')
+    assert (report.kind, report.error, report.detail) == ("error", "run_as_system", "")
+
+
 def test_an_error_detail_that_is_not_a_hex_code_is_dropped() -> None:
     for detail in ["0x8A15000F\n", "<b>", "0x123456789", "8A15000F", 5]:
         report = winget.parse_report(json.dumps({"v": 1, "e": "winget_failed", "d": detail}))

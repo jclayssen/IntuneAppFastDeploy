@@ -26,6 +26,13 @@ PUBLISHER = removal.PUBLISHER
 MARKER = (
     "Update rule by IntuneAppFastDeploy: it ends once its devices are up to date, or after 30 days."
 )
+# What that end depends on, right after the marker (which stays as it is, being what a
+# later version reads back): the tool checks at an administrator's sign-in, from the
+# config folder that holds the rule; Intune alone never ends it.
+END_NOTE = (
+    "The tool ends it when an administrator signs in, as long as its config folder"
+    " still holds the rule."
+)
 NICKNAME = "iafd-update-"
 GROUP_NAME = "IntuneAppFastDeploy update - "
 EXPIRY_DAYS = 30
@@ -117,7 +124,7 @@ def script_file_name(config: dict) -> str:
 def description(config: dict, reported_name: str) -> str:
     config = clean_config(config)
     text = (
-        f"{MARKER} Brings {config['package_id']} to {config['target']} or later "
+        f"{MARKER} {END_NOTE} Brings {config['package_id']} to {config['target']} or later "
         f"({config['scope']} scope)."
     )
     name = winget.clean_text(str(reported_name), _NAME_LIMIT)

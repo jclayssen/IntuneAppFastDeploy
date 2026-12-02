@@ -20,14 +20,29 @@ from uvicorn.config import LOGGING_CONFIG
 ACCESS_ARGS = 5
 TARGET = 2
 
+log = logging.getLogger(__name__)
+
 
 class PathOnlyAccessLog(logging.Filter):
     """Cut the request target of an access record down to its path."""
 
+    def __init__(self, name: str = "") -> None:
+        super().__init__(name)
+        self._warned = False
+
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         if not isinstance(args, tuple) or len(args) != ACCESS_ARGS:
-            # Not the shape Uvicorn uses today: better no line than a leaking one.
+            # Not the shape Uvicorn uses today: better no line than a leaking one. Said
+            # once, so that an empty access log after an upgrade has an explanation; the
+            # warning names the shape only, never the record and its query string.
+            if not self._warned:
+                self._warned = True
+                log.warning(
+                    "access log lines are dropped: a record has %s instead of %d values",
+                    len(args) if isinstance(args, tuple) else type(args).__name__,
+                    ACCESS_ARGS,
+                )
             return False
         target = str(args[TARGET]).partition("?")[0]
         record.args = (*args[:TARGET], target, *args[TARGET + 1 :])
