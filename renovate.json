@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Renovate only opens pull requests. It never merges: a person reviews and merges each one."
+    "Renovate only opens pull requests. It never merges: a person reviews and merges each one.",
+    "New versions wait 7 days. A version whose registry gives no release date (GHCR) is proposed with a warning instead of being held for good."
   ],
   "extends": [
     "config:recommended",
@@ -11,6 +12,7 @@
   "automerge": false,
   "platformAutomerge": false,
   "rangeStrategy": "update-lockfile",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -24,10 +26,18 @@
     ],
     "schedule": [
       "at any time"
-    ]
+    ],
+    "minimumReleaseAge": null
   },
   "osvVulnerabilityAlerts": true,
   "packageRules": [
+    {
+      "description": "A new version is proposed once it has been published for 7 days: time for a broken or unwanted release to be withdrawn first",
+      "matchPackageNames": [
+        "*"
+      ],
+      "minimumReleaseAge": "7 days"
+    },
     {
       "description": "One pull request for routine Python updates instead of one per package",
       "matchManagers": [
@@ -60,6 +70,15 @@
         "ghcr.io/astral-sh/uv"
       ],
       "groupName": "uv"
+    },
+    {
+      "description": "No wait where Renovate has no release date to count from (lock file refresh, a rebuilt base image under the same tag): it would hold these updates for good",
+      "matchUpdateTypes": [
+        "lockFileMaintenance",
+        "digest",
+        "pinDigest"
+      ],
+      "minimumReleaseAge": null
     }
   ],
   "customManagers": [
