@@ -8,7 +8,8 @@
 
   Environment variables are expanded (%SystemRoot%, %ProgramData%...). Files that
   cannot be read (rights, locks) are left out of the total, and folders that are
-  junctions or links are not followed (they would count the same files twice).
+  junctions or links are not followed (they would count the same files twice). A folder
+  given in the settings that is itself a junction or a link is reported as "link".
   Settings: paths (the folders, as typed in the tool).
 #>
 param(
@@ -68,6 +69,14 @@ function Get-FolderReport {
         $path = [System.Environment]::ExpandEnvironmentVariables($label)
         if (-not (Test-Path -LiteralPath $path -PathType Container)) {
             $report[$label] = 'absent'
+            continue
+        }
+        # A folder that is itself a junction or a link is not followed either, as below it
+        # (Get-FolderByte): it could lead where the account running this script can read
+        # and the one who made the link cannot.
+        $root = New-Object System.IO.DirectoryInfo $path
+        if (($root.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $report[$label] = 'link'
             continue
         }
         $report[$label] = Format-Size -Bytes (Get-FolderByte -Path $path)
