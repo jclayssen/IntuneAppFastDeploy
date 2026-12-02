@@ -275,6 +275,7 @@
   "error.bad_msi": "Le fichier MSI est illisible",
   "error.graph": "Intune a refusé la requête",
   "error.graph_forbidden": "Votre compte n'a pas les droits pour cette action dans Intune",
+  "error.intune_role_required": "Votre compte n'a aucun rôle Intune qui couvre cette section : demandez-en un à un administrateur Intune",
   "error.not_win32": "Ce n'est pas une application Win32",
   "error.app_confirm": "Le nom tapé n'est pas celui de l'application",
   "error.app_is_removal": "Cette application appartient à une règle de désinstallation : terminez la règle depuis l'onglet Désinstallations",

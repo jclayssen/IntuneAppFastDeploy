@@ -52,6 +52,9 @@ class FakeIntune:
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_group_read = False  # GET of a group answers 403
         self.refuse_app_list = False  # the list of applications answers 503
+        # The signed-in person holds no Intune role: every Intune request answers 403
+        # (Entra, /groups and /devices, still answers).
+        self.no_intune_role = False
         self.refuse_app_delete = False  # DELETE of an application answers 403
         self.refuse_app_patch = False  # PATCH of an application answers 403
         self.fail_assign = False  # assign of an application answers 500
@@ -72,6 +75,7 @@ class FakeIntune:
         self.compliance_policies: dict[str, dict] = {}
         self.compliance_assignments: dict[str, list[dict]] = {}
         self.compliance_requests: list[tuple[str, str, dict]] = []  # method, path, body
+        self.refuse_compliance_list = False  # the list of policies answers 503
         self.refuse_compliance_create = False  # POST of a policy answers 403
         self.refuse_compliance_patch = False  # PATCH of a policy answers 403
         self.refuse_compliance_assign = False  # assign of a policy answers 403
@@ -621,6 +625,8 @@ class FakeIntune:
         self.compliance_requests.append((method, request.url.path.removeprefix("/beta"), body))
         denied = httpx.Response(403, json={"error": {"code": "Forbidden", "message": path}})
         if path == "":
+            if method == "GET" and self.refuse_compliance_list:
+                return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             if method == "GET":
                 return httpx.Response(200, json={"value": list(self.compliance_policies.values())})
             assert method == "POST"
@@ -713,6 +719,11 @@ class FakeIntune:
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
 
+    @staticmethod
+    def _no_role() -> httpx.Response:
+        """Intune refusing a person who holds none of its roles (not seen on a tenant yet)."""
+        return httpx.Response(403, json={"error": {"code": "Forbidden", "message": "no role"}})
+
     def _with_counts(self, app: dict) -> dict:
         """The app with the supersedence counts Intune computes (as seen on a real tenant):
         ``supersededAppCount`` on the app that supersedes (how many it replaces) and
@@ -777,9 +788,13 @@ class FakeIntune:
             return self._directory(request)
         if request.url.path.startswith("/beta/deviceManagement/"):
             self.calls.append((request.method, request.url.path.removeprefix("/beta")))
+            if self.no_intune_role:
+                return self._no_role()
             return self._inventory(request)
         path = request.url.path.removeprefix("/beta/deviceAppManagement/mobileApps")
         self.calls.append((request.method, path))
+        if self.no_intune_role:
+            return self._no_role()
         body = json.loads(request.content) if request.content else {}
         method = request.method
 
