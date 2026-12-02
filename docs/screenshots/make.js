@@ -164,7 +164,7 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
 
   // 10. One device and its software.
   await page.locator(`main .tabs button:has-text("${t("inventory.by_device")}")`).click();
-  await page.waitForFunction(() => document.querySelectorAll("main tbody tr").length === 8);
+  await page.waitForFunction(() => document.querySelectorAll("main tbody tr").length >= 8);
   await page.locator("main tbody button.linkish").nth(2).click();
   await page.waitForSelector("dl.facts");
   await shot("10-device");
@@ -274,7 +274,7 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   // 28. The Windows sub-tab: the minimum build per Windows 11 version, the policy still to create, the settings.
   await page.locator(`#nav button:has-text("${t("nav.updates")}")`).click();
   await page.waitForSelector("main tbody tr");
-  await page.locator(`main .tabs button:has-text("${t("winbuild.tab_windows")}")`).click();
+  await page.locator(`main .tabs button:text-is("${t("winbuild.tab_windows")}")`).click();
   await page.waitForSelector("main .panel h2");
   await page.waitForSelector("main tbody tr");
   await page.mouse.move(0, 0);
@@ -299,6 +299,13 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   await shot("29-windows-build-apply");
+
+  // 30. The Windows versions sub-tab: every Windows device by version, most behind first.
+  await page.locator(`main .tabs button:text-is("${t("winver.tab")}")`).click();
+  await page.waitForSelector("main .wv-count:not(:empty)");
+  await page.waitForSelector("main tbody tr");
+  await page.mouse.move(0, 0);
+  await shot("30-windows-versions");
 
   await browser.close();
 })().catch((error) => {

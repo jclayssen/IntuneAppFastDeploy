@@ -47,6 +47,7 @@ In scope:
 - the removal script the tool deploys to the devices, and the list of protected software;
 - the winget update collection: the detection script the tool puts on the devices and the way the server reads what the devices report;
 - pushing winget updates: the update script the tool deploys to the devices, and the server-side checks of what is pushed and to which devices;
+- the Windows versions list: what the server reads from Intune (catalog, devices, Windows Update status reports) and the CSV export built from it;
 - the build and publication workflows of this repository.
 
 Out of scope:
@@ -71,6 +72,7 @@ Out of scope:
   - The server only pushes to devices that reported the update: the browser sends the winget Id, the scope and the device ids; the server validates the Id, checks that every device id is a GUID among the devices that reported this update to the collection (read again from Intune when older than five minutes), and takes the version and the name from that report, never from the browser. In the user scope, whose report the signed-in user controls, the version is the one most of the pushed devices reported (the higher on a tie), not the highest, so one user cannot set the target of every device of the rule. At most 20 packages per push and 2000 devices per package. The update is assigned to a group holding only those devices.
   - Logs on the device: as SYSTEM only in `%ProgramData%\Microsoft\IntuneManagementExtension\Logs` (writable by administrators only), as the user only in the user's own `%TEMP%`; never in `C:\Windows\Temp`, where a standard account could plant a link SYSTEM would follow. Without such a folder nothing is logged. The log starts afresh past 1 MB.
   - Pushing needs `Group.ReadWrite.All`; see the recommendations below.
+- **The Windows versions list only reads.** It needs `DeviceManagementConfiguration.Read.All` (the update catalog) and the device inventory permission; the Windows Update status columns also need the Scripts read permission, and are left out without it. Nothing is written to Intune from it. What the devices and the reports contain is shown as text, never as markup. The CSV export is built by the server from the device ids the browser names, each looked up among the devices of the list (an unknown id is dropped, at most 5000 are taken), and a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so that a device or user name cannot run as a formula when the file is opened in a spreadsheet.
 
 ## Recommendations for your deployment
 
@@ -136,6 +138,7 @@ Dans le périmètre :
 - le script de désinstallation que l'outil déploie sur les postes, et la liste des logiciels protégés ;
 - la collecte des mises à jour winget : le script de détection que l'outil place sur les postes et la manière dont le serveur lit ce que les postes rapportent ;
 - le déploiement des mises à jour winget : le script de mise à jour que l'outil déploie sur les postes, et les vérifications par le serveur de ce qui est déployé et vers quels postes ;
+- la liste des versions de Windows : ce que le serveur lit dans Intune (catalogue, appareils, rapports d'état de Windows Update) et l'export CSV qui en est tiré ;
 - les workflows de construction et de publication de ce dépôt.
 
 Hors périmètre :
@@ -160,6 +163,7 @@ Hors périmètre :
   - Le serveur ne déploie que vers les postes qui ont signalé la mise à jour : le navigateur envoie l'Id winget, la portée et les identifiants des postes ; le serveur valide l'Id, vérifie que chaque identifiant de poste est un GUID parmi les postes qui ont signalé cette mise à jour à la collecte (relus dans Intune quand ils datent de plus de cinq minutes), et prend la version et le nom dans ce rapport, jamais dans le navigateur. Dans la portée utilisateur, dont le rapport est entre les mains de l'utilisateur connecté, la version est celle que la plupart des postes déployés ont rapportée (la plus haute en cas d'égalité), pas la plus haute, si bien qu'un utilisateur ne peut pas fixer la cible de tous les postes de la règle. Au plus 20 paquets par déploiement et 2000 postes par paquet. La mise à jour est affectée à un groupe qui ne contient que ces postes.
   - Journaux sur le poste : en SYSTEM uniquement dans `%ProgramData%\Microsoft\IntuneManagementExtension\Logs` (accessible en écriture aux seuls administrateurs), sous l'utilisateur uniquement dans son propre `%TEMP%` ; jamais dans `C:\Windows\Temp`, où un compte standard pourrait placer un lien que SYSTEM suivrait. Sans un tel dossier, rien n'est journalisé. Le journal repart de zéro au-delà de 1 Mo.
   - Déployer demande `Group.ReadWrite.All` ; voir les recommandations ci-dessous.
+- **La liste des versions de Windows ne fait que lire.** Elle demande `DeviceManagementConfiguration.Read.All` (le catalogue des mises à jour) et l'autorisation de l'inventaire des postes ; les colonnes de l'état de Windows Update demandent aussi l'autorisation de lecture des scripts, et sont omises sans elle. Rien n'est écrit dans Intune depuis cette liste. Ce que contiennent les appareils et les rapports est affiché comme du texte, jamais comme du balisage. L'export CSV est construit par le serveur à partir des identifiants d'appareils que nomme le navigateur, chacun cherché parmi les appareils de la liste (un identifiant inconnu est écarté, 5000 au plus sont pris), et une cellule qui commence par `=`, `+`, `-`, `@`, une tabulation ou un retour chariot reçoit une apostrophe devant, pour qu'un nom d'appareil ou d'utilisateur ne s'exécute pas comme une formule à l'ouverture du fichier dans un tableur.
 
 ## Recommandations pour votre déploiement
 
