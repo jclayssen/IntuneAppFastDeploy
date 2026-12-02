@@ -31,6 +31,8 @@ REASONS = (
 )
 STALE_SYNC_DAYS = 7
 REPORT_FRESH_DAYS = 3
+# Intune gives a device that never synced 0001-01-01T00:00:00Z: an earlier date is no sync.
+FIRST_REAL_SYNC = datetime(2000, 1, 1, tzinfo=UTC)
 PORTAL_DEVICE = (
     "https://intune.microsoft.com/#view/Microsoft_Intune_Devices/DeviceSettingsMenuBlade"
     "/~/overview/mdmDeviceId/"
@@ -393,8 +395,11 @@ def _group(parsed: tuple | None, product: str, version: str, is_server: bool) ->
 
 
 def _sync(value: object, now: datetime) -> dict:
-    """Last Intune sync, its age in whole days, and whether the device stopped syncing."""
+    """Last Intune sync, its age in whole days, and whether the device stopped syncing; a
+    date before FIRST_REAL_SYNC is Intune's "never synced"."""
     synced = parse_date(value)
+    if synced is not None and synced < FIRST_REAL_SYNC:
+        synced = None
     days = max(0, (now - synced).days) if synced is not None else None
     not_syncing = days is None or days > STALE_SYNC_DAYS
     return {"last_sync": _iso(synced), "sync_days": days, "not_syncing": not_syncing}

@@ -226,6 +226,20 @@ def test_a_non_security_revision_keeps_the_security_level_below():
     assert row["state"] == "up_to_date"
 
 
+def test_a_missing_out_of_band_release_older_than_the_delay_is_not_behind():
+    out_of_band = _release("KB5071999", 7200, 16, cadence="outOfBand", exploited=("CVE-3",))
+    row = _row("10.0.26100.7171", _items(out_of_band))
+    assert (row["state"], row["behind"], row["oldest_missing"]) == ("up_to_date", 0, "")
+    assert row["exploited"] == ["CVE-3"]
+
+
+def test_a_missing_non_security_release_older_than_the_delay_is_not_behind():
+    other = _release("KB5071111", 7250, 15)
+    other["classification"] = "nonSecurity"
+    row = _row("10.0.26100.7171", _items(other))
+    assert (row["state"], row["behind"], row["oldest_missing"]) == ("up_to_date", 0, "")
+
+
 def test_a_revision_not_in_the_catalog_is_never_behind_on_its_build_alone():
     row = _row("10.0.26100.7300")
     assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
@@ -288,6 +302,14 @@ def test_a_report_of_an_older_script_without_the_month_settles_nothing():
     row = _row("10.0.26100.7300", _one_a_month(), _report(drop=("LastUpdateMonth",)))
     assert row["report"]["last_update_month"] is None
     assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
+
+
+def test_a_report_about_another_build_settles_nothing_even_if_its_last_update_matches():
+    report = _report(month="2026-11", Build="26100.7171")
+    assert report["last_update_build"] == "26100.7300"
+    row = _row("10.0.26100.7300", _one_a_month(), report)
+    assert (row["state"], row["reason"]) == ("unknown", "revision_not_in_catalog")
+    assert row["patch"] is None
 
 
 def test_a_report_that_does_not_describe_the_device_settles_nothing():
@@ -425,6 +447,16 @@ def test_sync_age_and_hotpatch_flags():
     reported = _row("10.0.26100.7171", report=_report(build="26100.7171", HotpatchEnrolled=False))
     assert reported["hotpatch"] is False
     assert reported["report"]["reboot_pending"] is False
+
+
+def test_a_device_that_never_synced_is_not_syncing():
+    # Intune gives 0001-01-01T00:00:00Z to a device that never synced.
+    for never in ("0001-01-01T00:00:00Z", "1999-12-31T23:59:59Z", "0001-01-01T00:00:00+05:00"):
+        row = _row("10.0.26100.7171", lastSyncDateTime=never)
+        assert (row["last_sync"], row["sync_days"], row["not_syncing"]) == ("", None, True)
+    first = _row("10.0.26100.7171", lastSyncDateTime="2000-01-01T00:00:00Z")
+    assert first["last_sync"] == "2000-01-01T00:00:00Z"
+    assert first["sync_days"] > 9000 and first["not_syncing"] is True
 
 
 def test_a_windows_10_device_is_grouped_as_windows_10():
