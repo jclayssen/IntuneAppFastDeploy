@@ -69,7 +69,8 @@
         "astral-sh/uv",
         "ghcr.io/astral-sh/uv"
       ],
-      "groupName": "uv"
+      "groupName": "uv",
+      "minimumReleaseAge": "7 days"
     },
     {
       "description": "No wait where Renovate has no release date to count from (lock file refresh, a rebuilt base image under the same tag): it would hold these updates for good",
