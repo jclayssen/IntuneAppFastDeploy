@@ -22,6 +22,11 @@ LOGIN_TTL = 600
 # Sign-ins started and not finished yet. /auth/login is public: beyond this, the oldest
 # ones are forgotten, so that a flood of requests cannot fill the memory.
 MAX_PENDING_LOGINS = 500
+# Sign-ins one address may have started and not finished: past it, its own oldest are
+# forgotten first, so that it cannot push out the sign-in someone else is finishing.
+MAX_PENDING_PER_SOURCE = 20
+# Seconds MSAL waits for each answer of Entra.
+MSAL_TIMEOUT = 30
 TOKEN_MARGIN = 300  # a token this close to its end is renewed before being used
 _NOT_PERMISSIONS = {"openid", "profile", "offline_access", "email", ".default"}
 
@@ -71,17 +76,27 @@ class Session:
 class Auth:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # Guards the sessions and the sign-ins in progress. Never held while Entra
+        # answers: one slow answer would hold every request of every person.
         self._lock = threading.RLock()
+        self._client_lock = threading.Lock()
         self._client: msal.ClientApplication | None = None
-        self._flows: dict[str, tuple[float, dict, str | None]] = {}
+        # state -> (expires, flow, browser binding, source address)
+        self._flows: dict[str, tuple[float, dict, str | None, str]] = {}
         self._sessions: dict[str, Session] = {}
+        # One per account: two requests of one person renew its token once.
+        self._renewing: dict[str, threading.Lock] = {}
 
     @property
     def redirect_uri(self) -> str:
         return f"{self.settings.public_url}/auth/callback"
 
     def _app(self) -> msal.ClientApplication:
-        with self._lock:
+        client = self._client
+        if client is not None:
+            return client
+        # Building it may reach Entra: under a lock of its own, not the sessions' one.
+        with self._client_lock:
             if self._client is None:
                 authority = f"{self.settings.authority_host}/{self.settings.tenant_id}"
                 if self.settings.client_secret:
@@ -89,32 +104,40 @@ class Auth:
                         self.settings.client_id,
                         client_credential=self.settings.client_secret,
                         authority=authority,
+                        timeout=MSAL_TIMEOUT,
                     )
                 else:
                     self._client = msal.PublicClientApplication(
-                        self.settings.client_id, authority=authority
+                        self.settings.client_id, authority=authority, timeout=MSAL_TIMEOUT
                     )
             return self._client
 
-    def begin_login(self, browser_binding: str | None = None) -> str:
-        """Return the Microsoft sign-in URL to send the browser to."""
+    def begin_login(self, browser_binding: str | None = None, source: str = "") -> str:
+        """Return the Microsoft sign-in URL to send the browser to.
+
+        ``source``: the address the request came from (see MAX_PENDING_PER_SOURCE).
+        """
         if not self.settings.configured:
             raise AuthError("error.not_configured")
+        try:
+            flow = self._app().initiate_auth_code_flow(
+                self.settings.scopes, redirect_uri=self.redirect_uri, prompt="select_account"
+            )
+        except Exception as exc:  # noqa: BLE001 - wrong tenant id, no network, ...
+            raise AuthError("error.login_unreachable", type(exc).__name__) from exc
+        if "auth_uri" not in flow:
+            raise AuthError("error.login_failed", str(flow.get("error_description", "")))
         with self._lock:
             now = time.time()
             self._flows = {k: v for k, v in self._flows.items() if v[0] > now}
-            try:
-                flow = self._app().initiate_auth_code_flow(
-                    self.settings.scopes, redirect_uri=self.redirect_uri, prompt="select_account"
-                )
-            except Exception as exc:  # noqa: BLE001 - wrong tenant id, no network, ...
-                raise AuthError("error.login_unreachable", type(exc).__name__) from exc
-            if "auth_uri" not in flow:
-                raise AuthError("error.login_failed", str(flow.get("error_description", "")))
+            # Dicts keep insertion order: the first ones are the oldest.
+            mine = [state for state, entry in self._flows.items() if entry[3] == source]
+            for state in mine[: max(0, len(mine) - MAX_PENDING_PER_SOURCE + 1)]:
+                del self._flows[state]
             while len(self._flows) >= MAX_PENDING_LOGINS:
-                del self._flows[next(iter(self._flows))]  # the oldest: dicts keep insertion order
-            self._flows[flow["state"]] = (now + LOGIN_TTL, flow, browser_binding)
-            return flow["auth_uri"]
+                del self._flows[next(iter(self._flows))]
+            self._flows[flow["state"]] = (now + LOGIN_TTL, flow, browser_binding, source)
+        return flow["auth_uri"]
 
     def finish_login(self, query: dict[str, str], browser_binding: str | None = None) -> Session:
         with self._lock:
@@ -126,47 +149,68 @@ class Auth:
             if entry[2] is not None and not secrets.compare_digest(entry[2], browser_binding or ""):
                 raise AuthError("error.login_expired")
             self._flows.pop(state)
-            try:
-                result = self._app().acquire_token_by_auth_code_flow(entry[1], query)
-            except Exception as exc:  # noqa: BLE001 - state mismatch, no network, ...
-                raise AuthError("error.login_failed", type(exc).__name__) from exc
-            if "access_token" not in result:
-                raise AuthError("error.login_failed", str(result.get("error_description", "")))
-            claims = result.get("id_token_claims") or {}
-            if not claims.get("oid"):
-                # Jobs and sessions belong to this identifier: never share an empty one.
-                raise AuthError("error.login_failed", "no object id")
-            login = str(claims.get("preferred_username", "")).lower()
-            allowed = self.settings.allowed_users
-            if allowed and login not in allowed:
-                raise AuthError("error.user_not_allowed", login)
-            permissions = granted_permissions(result.get("scope"), self.settings.resource)
-            # Without it every screen would fail: say so now. An answer that lists no
-            # permission at all is not judged.
-            if permissions and not is_granted(BASE_PERMISSION, permissions):
-                raise AuthError("error.base_permission_missing", BASE_PERMISSION)
-            if not permissions:
-                log.warning(
-                    "The sign-in answer lists no permission: every optional section is locked"
-                )
-            home_account_id = ""
-            for account in self._app().get_accounts():
-                if account.get("local_account_id") == claims.get("oid"):
-                    home_account_id = account.get("home_account_id", "")
-            session = Session(
-                id=secrets.token_urlsafe(32),
-                user_id=str(claims.get("oid", "")),
-                user_name=str(claims.get("name") or login),
-                login=login,
-                home_account_id=home_account_id,
-                expires=time.time() + self.settings.session_hours * 3600,
-                permissions=permissions,
-                access_token=result["access_token"],
-                token_expires=time.time() + _lifetime(result),
-            )
+        # Entra answers outside the lock.
+        try:
+            result = self._app().acquire_token_by_auth_code_flow(entry[1], query)
+        except Exception as exc:  # noqa: BLE001 - state mismatch, no network, ...
+            raise AuthError("error.login_failed", type(exc).__name__) from exc
+        if "access_token" not in result:
+            raise AuthError("error.login_failed", str(result.get("error_description", "")))
+        claims = result.get("id_token_claims") or {}
+        try:
+            session = self._new_session(result, claims)
+        except AuthError:
+            # Refused: the refresh token MSAL just cached for this person goes too.
+            with self._lock:
+                self._drop_account(str(claims.get("oid") or ""))
+            raise
+        with self._lock:
             self._sweep()
             self._sessions[session.id] = session
-            return session
+        return session
+
+    def _new_session(self, result: dict, claims: dict) -> Session:
+        """The session of a sign-in Entra accepted, or AuthError when the tool refuses it."""
+        if not claims.get("oid"):
+            # Jobs and sessions belong to this identifier: never share an empty one.
+            raise AuthError("error.login_failed", "no object id")
+        login = str(claims.get("preferred_username", "")).lower()
+        allowed = self.settings.allowed_users
+        if allowed and login not in allowed:
+            raise AuthError("error.user_not_allowed", login)
+        permissions = granted_permissions(result.get("scope"), self.settings.resource)
+        # Without it every screen would fail: say so now. An answer that lists no
+        # permission at all is not judged.
+        if permissions and not is_granted(BASE_PERMISSION, permissions):
+            raise AuthError("error.base_permission_missing", BASE_PERMISSION)
+        if not permissions:
+            log.warning("The sign-in answer lists no permission: every optional section is locked")
+        home_account_id = ""
+        for account in self._app().get_accounts():
+            if account.get("local_account_id") == claims.get("oid"):
+                home_account_id = account.get("home_account_id", "")
+        return Session(
+            id=secrets.token_urlsafe(32),
+            user_id=str(claims.get("oid", "")),
+            user_name=str(claims.get("name") or login),
+            login=login,
+            home_account_id=home_account_id,
+            expires=time.time() + self.settings.session_hours * 3600,
+            permissions=permissions,
+            access_token=result["access_token"],
+            token_expires=time.time() + _lifetime(result),
+        )
+
+    def _drop_account(self, oid: str) -> None:
+        """Remove from MSAL's cache the account of ``oid`` unless a session still uses it."""
+        if not oid or self._client is None:
+            return
+        for account in self._client.get_accounts():
+            if account.get("local_account_id") != oid:
+                continue
+            home = account.get("home_account_id")
+            if not any(item.home_account_id == home for item in self._sessions.values()):
+                self._client.remove_account(account)
 
     def session(self, session_id: str | None) -> Session | None:
         with self._lock:
@@ -197,28 +241,59 @@ class Auth:
             return
         if any(item.home_account_id == session.home_account_id for item in self._sessions.values()):
             return
+        self._renewing.pop(session.home_account_id, None)
         for account in self._client.get_accounts():
             if account.get("home_account_id") == session.home_account_id:
                 self._client.remove_account(account)
 
     def token(self, session: Session) -> str:
-        """A valid Graph token for this session, refreshed when needed."""
+        """A valid Graph token for this session, refreshed when needed.
+
+        Only for a session still signed in: one that ended gets nothing, even when the
+        same person's account is still in MSAL's cache for another session.
+        """
         with self._lock:
-            if session.access_token and session.token_expires - TOKEN_MARGIN > time.time():
-                return session.access_token
-            account = next(
-                (
-                    item
-                    for item in self._app().get_accounts()
-                    if item.get("home_account_id") == session.home_account_id
-                ),
-                None,
+            valid = self._valid_token(session)
+            if valid:
+                return valid
+            renewing = self._renewing.setdefault(
+                session.home_account_id or session.id, threading.Lock()
             )
+        with renewing:
+            with self._lock:
+                valid = self._valid_token(session)  # renewed meanwhile by another request
+                if valid:
+                    return valid
+                account = next(
+                    (
+                        item
+                        for item in self._app().get_accounts()
+                        if item.get("home_account_id") == session.home_account_id
+                    ),
+                    None,
+                )
+            # Entra answers outside the lock of the sessions.
             result = (
                 self._app().acquire_token_silent(self.settings.scopes, account=account)
                 if account
                 else None
             )
+            return self._renewed(session, result)
+
+    def _valid_token(self, session: Session) -> str:
+        """The token of a session still signed in while it is good, '' when it must be
+        renewed; AuthError when the session ended. Called with the lock held."""
+        if self._sessions.get(session.id) is not session:
+            session.access_token, session.token_expires = "", 0.0
+            raise AuthError("error.session_expired")
+        if session.access_token and session.token_expires - TOKEN_MARGIN > time.time():
+            return session.access_token
+        return ""
+
+    def _renewed(self, session: Session, result: dict | None) -> str:
+        with self._lock:
+            if self._sessions.get(session.id) is not session:
+                raise AuthError("error.session_expired")  # signed out while Entra answered
             if not result or "access_token" not in result:
                 self._forget(session)
                 raise AuthError("error.session_expired")

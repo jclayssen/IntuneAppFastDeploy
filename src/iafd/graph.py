@@ -94,13 +94,21 @@ class Graph:
         else:
             url = f"{self._base}{path}"
         for attempt in range(5):
-            response = self._client.request(
-                method,
-                url,
-                json=json,
-                params=params,
-                headers={**(headers or {}), "Authorization": f"Bearer {self._token()}"},
-            )
+            try:
+                response = self._client.request(
+                    method,
+                    url,
+                    json=json,
+                    params=params,
+                    headers={**(headers or {}), "Authorization": f"Bearer {self._token()}"},
+                )
+            except httpx.TransportError as exc:
+                # No answer. A read is tried again; a write may have been applied (a POST
+                # sent again could make a second app), so it is reported as it is.
+                if method.upper() in IDEMPOTENT and attempt < 4:
+                    self._sleep(_retry_delay(None, attempt))
+                    continue
+                raise GraphError(0, "unreachable", type(exc).__name__) from exc
             # A 5xx after a POST may come once the app was made: sending it again
             # would make a second one. A 429 means Graph did nothing yet.
             retry = response.status_code == 429 or (
