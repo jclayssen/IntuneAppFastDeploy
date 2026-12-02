@@ -338,11 +338,13 @@ def _older_than_catalog(
     at least all of them: behind by at least that many once one is older than the delay
     (still "cannot tell" before that, never up to date)."""
     missing = [r for r in rows if r.security and r.revision > revision]
+    summary = _missing_summary(missing, lag_days, now)
+    # "At least" bounds a count: with nothing late yet there is no count to bound.
     return {
         "reason": "older_than_catalog",
         "patch": None,
-        "behind_at_least": True,
-        **_missing_summary(missing, lag_days, now),
+        "behind_at_least": summary["behind"] > 0,
+        **summary,
     }
 
 

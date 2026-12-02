@@ -356,15 +356,25 @@ def test_what_cannot_be_told_is_never_up_to_date():
         assert (row["state"], row["reason"]) == ("unknown", reason)
         assert row["patch"] is None
         assert row["behind"] == 0
+        assert row["behind_at_least"] is False
     assert rows["not_reported"]["group"] == "not_reported"
     assert _row("Windows 11")["reason"] == "not_reported"
     assert _row("10.0." + "9" * 5000)["reason"] == "not_reported"
 
 
 def test_a_listed_revision_below_every_monthly_release_is_older_than_the_catalog():
-    early = _release("KB5060000", 6000, 70, cadence="outOfBand")
+    early = _release("KB5060000", 6000, 70, cadence="outOfBand", exploited=("CVE-2026-0001",))
     row = _row("10.0.26100.6000", _items(early))
     assert (row["state"], row["reason"]) == ("behind", "older_than_catalog")
+    assert (row["behind"], row["behind_at_least"]) == (2, True)
+    # The out-of-band release it runs is not missing.
+    assert "CVE-2026-0001" not in row["exploited"]
+
+
+def test_out_of_support_keeps_the_at_least_count():
+    ended = feature_item("Windows 11, version 24H2", stamp(NOW, 1))
+    row = _row("10.0.26100.100", _items(ended))
+    assert (row["state"], row["reason"]) == ("out_of_support", "older_than_catalog")
     assert (row["behind"], row["behind_at_least"]) == (2, True)
     assert row["patch"] is None
 
