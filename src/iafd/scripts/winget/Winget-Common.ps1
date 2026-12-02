@@ -270,13 +270,10 @@ function Invoke-Winget {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $Path
     $start.Arguments = Join-WingetArgument -Arguments $Arguments
-    $temp = $null
-    if ($Scope -eq 'machine' -or (Test-RunningAsSystem)) {
+    $restricted = $Scope -eq 'machine' -or (Test-RunningAsSystem)
+    if ($restricted) {
         $start.EnvironmentVariables['PATH'] = Get-WingetSearchPath -WingetPath $Path
         $start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($Path)
-        $temp = New-PrivateFolder -Prefix 'iafd-winget-temp-'
-        $start.EnvironmentVariables['TEMP'] = $temp
-        $start.EnvironmentVariables['TMP'] = $temp
     }
     else {
         $start.WorkingDirectory = Join-Path (Get-WindowsFolder) 'System32'
@@ -287,7 +284,15 @@ function Invoke-Winget {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
-    try { $process = [System.Diagnostics.Process]::Start($start) }
+    $temp = $null
+    try {
+        if ($restricted) {
+            $temp = New-PrivateFolder -Prefix 'iafd-winget-temp-'
+            $start.EnvironmentVariables['TEMP'] = $temp
+            $start.EnvironmentVariables['TMP'] = $temp
+        }
+        $process = [System.Diagnostics.Process]::Start($start)
+    }
     catch {
         if ($null -ne $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
         throw

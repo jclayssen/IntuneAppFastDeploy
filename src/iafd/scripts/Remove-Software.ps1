@@ -184,14 +184,19 @@ function Get-RegistrySoftware {
     return , $found
 }
 
+function Test-PackageKept {
+    # A Store package signed as part of Windows, or one Windows will not remove: not
+    # software to take away, whatever its name.
+    param($Package)
+    return ([string]$Package.SignatureKind -eq 'System' -or $Package.NonRemovable -eq $true)
+}
+
 function Get-StoreSoftware {
     $found = @()
     foreach ($package in @(Get-AppxPackage -AllUsers)) {
         if (-not (Test-NameWanted -Name ([string]$package.Name))) { continue }
         if (-not (Test-VersionWanted -Version ([string]$package.Version))) { continue }
-        # A package signed as part of Windows, or one Windows will not remove, is not
-        # software to take away: whatever its name, it is left alone.
-        if ([string]$package.SignatureKind -eq 'System' -or $package.NonRemovable -eq $true) { continue }
+        if (Test-PackageKept -Package $package) { continue }
         $found += [pscustomobject]@{
             Name            = [string]$package.Name
             Version         = [string]$package.Version
@@ -319,7 +324,11 @@ function Get-UninstallPlan {
     $command = [string]$Config.command
     if (-not [string]::IsNullOrWhiteSpace($command)) {
         $line = $command.Replace('{UninstallString}', $Entry.UninstallString).Replace('{InstallLocation}', $Entry.InstallLocation)
-        return [pscustomobject]@{ Method = 'command'; File = $null; Line = $line }
+        # What the registry put into the command: checked before it runs.
+        $inserted = @()
+        if ($command.Contains('{UninstallString}')) { $inserted += [string]$Entry.UninstallString }
+        if ($command.Contains('{InstallLocation}')) { $inserted += [string]$Entry.InstallLocation }
+        return [pscustomobject]@{ Method = 'command'; File = $null; Line = $line; Inserted = $inserted }
     }
     if (-not [string]::IsNullOrWhiteSpace($Entry.QuietUninstallString)) {
         return [pscustomobject]@{ Method = 'quiet'; File = $null; Line = $Entry.QuietUninstallString }
@@ -395,27 +404,43 @@ function Get-WriteRisk {
 # The extensions cmd adds, in its order, to a program named without one.
 $ProgramExtensions = @('.com', '.exe', '.bat', '.cmd')
 
+# %VAR:~n,m% and %VAR:a=b%: cmd expands them, ExpandEnvironmentVariables does not.
+$CmdOnlyExpansion = '%[^%]*:[^%]*%'
+
 function Get-LineProgramName {
-    # The program name cmd reads at the start of a line, after it has expanded %VAR%:
-    # between quotes, or up to the first space. $null when there is none.
+    # The program name cmd reads at the start of a line, once it has expanded %VAR%:
+    # between quotes, or up to the first space or tab; either way the name must end
+    # there (cmd would glue "a"b into ab). $null when it cannot be told.
     param([string]$Line)
-    $text = [Environment]::ExpandEnvironmentVariables($Line).TrimStart()
-    if ($text -match '^"([^"]*)"') { return $Matches[1] }
-    if ($text -match '^([^\s"]+)') { return $Matches[1] }
+    $text = [Environment]::ExpandEnvironmentVariables($Line).TrimStart(' ', "`t")
+    if ($text -match $CmdOnlyExpansion) { return $null }
+    if ($text -match '^"([^"]*)"(?=[ \t]|$)') {
+        # Between quotes cmd keeps ( ) , ; = & ^ as they are; no path holds * ? < > |.
+        if ($Matches[1] -match '[*?<>|]') { return $null }
+        return $Matches[1]
+    }
+    if ($text -match '^([^ \t"]+)(?=[ \t]|$)') {
+        # Outside quotes, characters cmd reads as something else than a path.
+        if ($Matches[1] -match '[&|<>^(),;=/*?]') { return $null }
+        return $Matches[1]
+    }
     return $null
 }
 
 function Resolve-LineProgram {
-    # The file cmd starts for a line: a full path to a file that exists, or $null when
-    # it cannot be told. cmd completes a name without extension (.com, .exe, .bat, .cmd)
-    # and looks for a bare name in its working folder first: Invoke-Plan starts it in
-    # System32, which only administrators change. Elsewhere (PATH) is not judged.
+    # The file cmd starts for a program name: a full local path to a file that exists,
+    # or $null when it cannot be told. cmd completes a name without extension (.com,
+    # .exe, .bat, .cmd) and looks for a bare name in its working folder first:
+    # Invoke-Plan starts it in System32, which only administrators change. Elsewhere
+    # (PATH, a network share, an alternate data stream) is not judged.
     param([string]$Name)
-    # Characters cmd gives another meaning to, or no program path holds.
-    if ([string]::IsNullOrWhiteSpace($Name) -or $Name -match '[&|<>^(),;=/*?"]') { return $null }
-    if ($Name -match '^([A-Za-z]:\\|\\\\)') { $base = $Name }
-    elseif ($Name -notmatch '[\\:]') { $base = Join-Path $env:SystemRoot ('System32\' + $Name) }
-    else { return $null }   # a path relative to a folder that cannot be told
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
+    if ($Name -match '^[A-Za-z]:\\') {
+        if ($Name.Substring(2).Contains(':')) { return $null }   # file:stream
+        $base = $Name
+    }
+    elseif ($Name -notmatch '[\\/:]') { $base = Join-Path $env:SystemRoot ('System32\' + $Name) }
+    else { return $null }   # a relative path, or a network share
     $extension = [System.IO.Path]::GetExtension($base).ToLowerInvariant()
     if ($ProgramExtensions -contains $extension) { $candidates = @($base) }
     else { $candidates = @($ProgramExtensions | ForEach-Object { $base + $_ }) }
@@ -426,11 +451,22 @@ function Resolve-LineProgram {
 }
 
 function Test-ChainedLine {
-    # Would cmd run or redirect more than the one program of this line? & | < > outside
-    # double quotes, once %VAR% are expanded.
+    # Would cmd run or redirect more than one program for this line, once it has expanded
+    # %VAR%? & | < > outside double quotes, read as cmd reads them: outside quotes ^ makes
+    # the next character plain, so ^" does not open quotes. A line cmd alone can expand,
+    # or with a line break, cannot be judged and counts as chained.
     param([string]$Line)
-    $outside = [regex]::Replace([Environment]::ExpandEnvironmentVariables($Line), '"[^"]*("|$)', '')
-    return ($outside -match '[&|<>]')
+    $text = [Environment]::ExpandEnvironmentVariables($Line)
+    if ($text -match $CmdOnlyExpansion -or $text -match "[`r`n]") { return $true }
+    $quoted = $false
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        $char = $text[$i]
+        if ($char -eq '"') { $quoted = -not $quoted; continue }
+        if ($quoted) { continue }
+        if ($char -eq '^') { $i++; continue }
+        if ('&|<>'.IndexOf($char) -ge 0) { return $true }
+    }
+    return $false
 }
 
 function Get-UnsafeUninstaller {
@@ -445,9 +481,13 @@ function Get-UnsafeUninstaller {
         $line = [string]$Plan.Line
         if ([string]::IsNullOrWhiteSpace($line)) { return $null }   # starts nothing
         # A line read from the registry starts one program. A command typed in the tool
-        # is the administrator's own, chained programs included.
-        if ($Plan.Method -ne 'command' -and (Test-ChainedLine -Line $line)) {
-            return 'its uninstall line would start more than one program: & | < or > outside quotes'
+        # is the administrator's own, chained programs included, but not what the
+        # registry puts into it ({UninstallString}, {InstallLocation}).
+        if ($Plan.Method -eq 'command') { $checked = @($Plan.Inserted) } else { $checked = @($line) }
+        foreach ($text in $checked) {
+            if (Test-ChainedLine -Line ([string]$text)) {
+                return 'its uninstall line would start more than one program: & | < > or a line break outside quotes'
+            }
         }
         $name = Get-LineProgramName -Line $line
         $path = Resolve-LineProgram -Name $name
@@ -507,6 +547,8 @@ function Invoke-Plan {
         # in System32: a bare program name is found there first, where it was judged.
         $arguments = '/d /s /c "' + $Plan.Line + '"'
         $system32 = Join-Path $env:SystemRoot 'System32'
+        # With this variable set, cmd would skip its working folder for a bare name.
+        Remove-Item -Path Env:\NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
         $process = Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList $arguments -WorkingDirectory $system32 -PassThru -WindowStyle Hidden
     }
     # Reading the handle now is what makes ExitCode available once the process has ended.
@@ -603,9 +645,16 @@ function Remove-StoreSoftware {
         $failed++
     }
     foreach ($provisioned in $provisionedPackages) {
-        if (-not (Test-NameWanted -Name ([string]$provisioned.DisplayName))) { continue }
+        $name = [string]$provisioned.DisplayName
+        if (-not (Test-NameWanted -Name $name)) { continue }
         if (-not (Test-VersionWanted -Version (Get-ProvisionedVersion -Package $provisioned))) { continue }
         try {
+            # Not the provisioned copy of a package Windows keeps (Test-PackageKept).
+            $kept = @(Get-AppxPackage -AllUsers -Name $name | Where-Object { Test-PackageKept -Package $_ })
+            if ($kept.Count -gt 0) {
+                Write-Log ($provisioned.PackageName + ': provisioned copy of a package Windows keeps, left alone')
+                continue
+            }
             Remove-AppxProvisionedPackage -Online -PackageName $provisioned.PackageName -ErrorAction Stop | Out-Null
             Write-Log ($provisioned.PackageName + ': provisioned package removed')
         }
