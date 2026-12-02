@@ -51,6 +51,10 @@ BUILT_IN = [
 ]
 
 _BUILT_IN = [re.compile(pattern, re.IGNORECASE) for pattern in BUILT_IN]
+# Longer than any real program name (a removal refuses names over 300 characters), and
+# the patterns above take time that grows with the square of the length: such a name,
+# as a device may report it, is not checked but taken as protected.
+MAX_NAME = 300
 
 
 def load_extra(config_dir: Path) -> list[re.Pattern]:
@@ -75,6 +79,8 @@ def load_extra(config_dir: Path) -> list[re.Pattern]:
 
 
 def is_protected(name: str, extra: list[re.Pattern] | None = None) -> bool:
+    if len(name) > MAX_NAME:
+        return True
     # Full-width letters and other compatibility forms are read as the plain name.
     name = unicodedata.normalize("NFKC", name).strip()
     return any(pattern.search(name) for pattern in [*_BUILT_IN, *(extra or [])])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mmap
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +62,12 @@ _SIGNATURES: list[tuple[str, tuple[bytes, ...]]] = [
 ]
 
 
+# Every signature in one expression: the file is read once, not once per needle.
+_SCAN = re.compile(b"|".join(re.escape(needle) for _, needles in _SIGNATURES for needle in needles))
+_KIND_OF = {needle: key for key, needles in _SIGNATURES for needle in needles}
+_ORDER = [key for key, _ in _SIGNATURES]
+
+
 @dataclass
 class ExeInfo:
     product_name: str = ""
@@ -79,11 +86,14 @@ def _detect_type(path: Path, pe: pefile.PE) -> str | None:
         return "burn"
     if path.stat().st_size == 0:
         return None
+    found: set[str] = set()
     with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        for key, needles in _SIGNATURES:
-            if any(data.find(needle) != -1 for needle in needles):
-                return key
-    return None
+        for match in _SCAN.finditer(data):
+            found.add(_KIND_OF[match.group()])
+            if _ORDER[0] in found:
+                break  # nothing comes before it
+    # The order of _SIGNATURES decides, not the place in the file.
+    return next((key for key in _ORDER if key in found), None)
 
 
 def read_exe(path: Path) -> ExeInfo:

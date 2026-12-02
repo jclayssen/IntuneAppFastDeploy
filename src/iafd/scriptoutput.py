@@ -59,16 +59,21 @@ def _pairs(text: str) -> dict[str, str] | None:
     return fields or None
 
 
+# Intune keeps about 2048 characters of an output: anything far longer did not come
+# from it, and is shown as text rather than read as JSON.
+MAX_JSON_CHARS = 100_000
+
+
 def parse(output: str | None) -> dict:
     """What a script wrote, as ``kind`` (json, list, kv, text or empty) with its fields."""
     raw = (output or "").strip()
     result = {"kind": "empty", "fields": {}, "items": [], "raw": raw}
     if not raw:
         return result
-    if raw[0] in "{[":
+    if raw[0] in "{[" and len(raw) <= MAX_JSON_CHARS:
         try:
             value = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # nested deeper than Python reads
             value = None
         if isinstance(value, dict):
             return {**result, "kind": "json", "fields": _flatten(value)}

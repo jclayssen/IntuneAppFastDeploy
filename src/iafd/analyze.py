@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,16 @@ class Analysis:
         return asdict(self)
 
 
+# Text read from an installer anyone may have built, shown and sent back on every poll
+# of the job: no real product name, publisher or version is this long.
+MAX_TEXT = 256
+_GUID = re.compile(r"\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}")
+
+
+def _clip(value: object) -> str:
+    return str(value or "")[:MAX_TEXT]
+
+
 def analyze(result: DownloadResult) -> Analysis:
     path: Path = result.path
     kind = "msi" if result.file_name.lower().endswith(".msi") else "exe"
@@ -39,9 +50,10 @@ def analyze(result: DownloadResult) -> Analysis:
     if kind == "msi":
         properties = msi.read_properties(path)
         product_code = msi.product_code(properties.get("ProductCode", ""))
-        analysis.product_name = properties.get("ProductName", "")
-        analysis.publisher = properties.get("Manufacturer", "")
-        analysis.version = properties.get("ProductVersion", "")
+        upgrade_code = str(properties.get("UpgradeCode") or "").strip()
+        analysis.product_name = _clip(properties.get("ProductName"))
+        analysis.publisher = _clip(properties.get("Manufacturer"))
+        analysis.version = _clip(properties.get("ProductVersion"))
         analysis.architecture = msi.architecture_from_template(properties.get("_Template", ""))
         analysis.install_command = f'msiexec /i "{result.file_name}" /qn /norestart'
         if product_code:
@@ -49,14 +61,15 @@ def analyze(result: DownloadResult) -> Analysis:
         analysis.installer_label = "Windows Installer (MSI)"
         analysis.msi = {
             "product_code": product_code,
-            "upgrade_code": properties.get("UpgradeCode", ""),
+            # Written into the .intunewin and compared with other apps: a GUID or nothing.
+            "upgrade_code": upgrade_code if _GUID.fullmatch(upgrade_code) else "",
             "package_type": msi.package_type(properties.get("ALLUSERS")),
         }
     else:
         info = exe.read_exe(path)
-        analysis.product_name = info.product_name
-        analysis.publisher = info.publisher
-        analysis.version = info.version
+        analysis.product_name = _clip(info.product_name)
+        analysis.publisher = _clip(info.publisher)
+        analysis.version = _clip(info.version)
         # A 32-bit setup stub often installs a 64-bit program, so "x86" proves nothing.
         analysis.architecture = info.architecture if info.architecture != "x86" else "any"
         analysis.installer_type = info.installer_type

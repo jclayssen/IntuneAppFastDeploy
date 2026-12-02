@@ -51,6 +51,12 @@ services:
     # Owner of the ./config folder (Linux: the output of `id -u` and `id -g`).
     # Propriétaire du dossier ./config (Linux : résultat de `id -u` et `id -g`).
     user: "1000:1000"
+    # Bounds on what the tool may take from this machine. Packages are built from disk,
+    # not in memory. Raise them if the container restarts while publishing.
+    # Limites de ce que l'outil peut prendre à cette machine ; à relever si le conteneur
+    # redémarre pendant une publication.
+    mem_limit: 2g
+    pids_limit: 512
     volumes:
       # Plain folder next to this file: pilot/production groups are saved in
       # ./config/rollout.json. Dossier simple à côté de ce fichier.

@@ -213,24 +213,29 @@ def download(
                 reserve(total)
                 booked = total
             name = _name_from_headers(response)
+            head = b""
             with tmp.open("wb") as out:
-                for chunk in response.iter_bytes(CHUNK):
-                    if size == 0:
-                        kind = sniff_kind(chunk[:8])
-                        if kind is None:
-                            raise DownloadError("error.not_installer")
+                # As the bytes arrive, so the deadline is checked after every read: a
+                # server sending a byte now and then must not keep a job busy for good.
+                for chunk in response.iter_bytes():
+                    if kind is None:
+                        head = (head + chunk)[:8]
+                        if len(head) >= 8:
+                            kind = sniff_kind(head)
+                            if kind is None:
+                                raise DownloadError("error.not_installer")
                     size += len(chunk)
                     if size > max_bytes:
                         raise DownloadError("error.too_large")
                     if reserve and size > booked:
                         booked = min(size + RESERVE_STEP, max_bytes)
                         reserve(booked)
-                    if time.monotonic() > deadline:
-                        raise DownloadError("error.download_slow")
                     digest.update(chunk)
                     out.write(chunk)
                     if progress:
                         progress(size, total)
+                    if time.monotonic() > deadline:
+                        raise DownloadError("error.download_slow")
     except httpx.HTTPError as exc:
         tmp.unlink(missing_ok=True)
         raise DownloadError("error.download_failed", type(exc).__name__) from exc

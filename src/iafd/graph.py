@@ -32,6 +32,8 @@ STORAGE_SUFFIXES = (
 )
 # Asking again is safe for these: the server did nothing, or doing it twice changes nothing.
 IDEMPOTENT = {"GET", "HEAD", "PUT", "DELETE"}
+# Pages of one list read at most: a nextLink that never ends must not hold a request.
+MAX_PAGES = 1000
 MAX_WAIT = 60
 
 
@@ -123,14 +125,19 @@ class Graph:
         return response.json()
 
     def get_all(self, path: str, params: dict | None = None) -> list[dict]:
+        """Every page of a list; past MAX_PAGES the list is refused, not cut short."""
         items: list[dict] = []
         page = self.request("GET", path, params=params)
-        while True:
+        for _ in range(MAX_PAGES - 1):
             items.extend(page.get("value", []))
             next_link = page.get("@odata.nextLink")
             if not next_link:
                 return items
             page = self.request("GET", next_link)
+        items.extend(page.get("value", []))
+        if not page.get("@odata.nextLink"):
+            return items
+        raise GraphError(0, "too_many_pages", path)
 
     def peek(self, path: str) -> list[dict]:
         """The first item of a list at most: the smallest read of it Graph allows."""
