@@ -19,7 +19,6 @@ import base64
 import hashlib
 import hmac
 import os
-import re
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -119,12 +118,23 @@ def build_package(
 
 # What XML 1.0 cannot hold, even escaped: C0 controls other than tab, line feed and
 # carriage return, lone surrogates, U+FFFE and U+FFFF. Text read from an installer may
-# carry them, and Detection.xml would then no longer parse.
-_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+# carry them, and Detection.xml would then no longer parse. A table for str.translate
+# (code point -> None drops it), listed by number rather than as a pattern.
+_NOT_XML = dict.fromkeys(
+    [
+        *range(0x00, 0x09),
+        0x0B,
+        0x0C,
+        *range(0x0E, 0x20),
+        *range(0xD800, 0xE000),
+        0xFFFE,
+        0xFFFF,
+    ]
+)
 
 
 def _xml_text(value: str) -> str:
-    return escape(_NOT_XML.sub("", value))
+    return escape(value.translate(_NOT_XML))
 
 
 def detection_xml(package: Package, msi: dict[str, str] | None = None) -> str:

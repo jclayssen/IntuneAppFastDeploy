@@ -83,7 +83,7 @@ def test_detection_xml_leaves_out_characters_xml_cannot_hold(tmp_path, setup_fil
             "product_code": "{A-B}",
             "version": "1.2\x00\x1b.3",
             "package_type": "perMachine",
-            "publisher": "Acme\x01\x08\x0b\x0c\x1f\ufffe Corp\tLtd",
+            "publisher": "Acme\x01\x08\x0b\x0c\x0e\x10\x1f\ud800\udfff\ufffe\uffff Corp\tLtd",
             "upgrade_code": "",
         },
     )
