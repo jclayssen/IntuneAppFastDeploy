@@ -113,7 +113,7 @@ def clean_config(raw: dict) -> dict:
         if not values:
             raise RemovalError("error.removal_bad_versions")
         if len(values) > MAX_VERSIONS or any(len(value) > MAX_VERSION_LENGTH for value in values):
-            raise RemovalError("error.removal_too_many_versions")
+            raise RemovalError("error.removal_versions_limit")
         rule = {"mode": "list", "values": values}
     elif mode == "below":
         value = str(versions.get("value") or "").strip()

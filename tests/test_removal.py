@@ -119,7 +119,7 @@ def test_a_version_list_is_bounded():
         [*most, "2.0"],
         ["1." + "0" * removal.MAX_VERSION_LENGTH],
     ):
-        with pytest.raises(removal.RemovalError, match="error.removal_too_many_versions"):
+        with pytest.raises(removal.RemovalError, match="error.removal_versions_limit"):
             removal.clean_config({"names": ["a"], "versions": {"mode": "list", "values": values}})
 
 
