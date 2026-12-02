@@ -554,3 +554,30 @@ def test_an_application_that_would_remove_protected_software_is_not_adopted(clie
     result = removals(client)
 
     assert result["rules"] == [] and result["unreadable"] == ["Removal - Microsoft Edge"]
+
+
+def test_a_rule_whose_script_file_kept_an_older_name_is_still_read_back(client):
+    """The names of a rule may change: Intune may keep the file name it was given first."""
+    intune = client.app.state.intune
+    app = removal_app(intune, committedContentVersion="1", createdDateTime="2026-11-01T08:00:00Z")
+    old = "Remove-zoom.ps1"
+    intune.apps[app["id"]]["setupFilePath"] = old
+    intune.apps[app["id"]]["uninstallCommandLine"] = (
+        "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+        f'-File "{old}" -Mode Uninstall'
+    )
+
+    assert [rule["id"] for rule in removals(client)["rules"]] == [app["id"]]
+
+
+def test_a_rule_whose_commands_were_changed_in_intune_never_ends_by_itself(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    rule = stored(client)[rule_id]
+    intune.apps[rule_id]["uninstallCommandLine"] = r"cmd.exe /c C:\Users\Public\other.exe"
+    graph = graph_of(client)
+    try:
+        store = RemovalStore(client.app.state.settings.config_dir)
+        assert removalsync.still_as_stored(graph, store, rule, True) is False
+    finally:
+        graph.close()

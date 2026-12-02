@@ -1084,20 +1084,27 @@ def create_app(
         # in the same folder at the same time.
         if not jobs.claim(job, "ready", "packaging"):
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
+        out = job.work_dir / f"download-{secrets.token_hex(8)}.intunewin"
         try:
+            # A download the browser gave up leaves its file: cleared before a new one.
+            for left in job.work_dir.glob("download-*.intunewin"):
+                left.unlink(missing_ok=True)
             analysis = job.data["analysis"]
             package = ensure_package(job)
             name = appmodel.intunewin_name(analysis["file_name"])
             # A name of its own, removed once sent: another download never overwrites it.
-            out = intunewin.write_intunewin(
+            intunewin.write_intunewin(
                 package,
-                job.work_dir / f"download-{secrets.token_hex(8)}.intunewin",
+                out,
                 {
                     **analysis.get("msi", {}),
                     "version": analysis["version"],
                     "publisher": analysis["publisher"],
                 },
             )
+        except Exception:
+            out.unlink(missing_ok=True)
+            raise
         finally:
             job.state = "ready"
         return FileResponse(

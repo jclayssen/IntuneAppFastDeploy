@@ -779,7 +779,8 @@ def test_a_new_app_whose_groups_cannot_be_saved_is_published_with_the_step_left_
     outcome = publish.publish_new(graph, store, package, analysis, form, step, progress)
 
     assert outcome["app_id"] in intune.apps
-    assert outcome["unfinished"] == {"step": "step.groups", "code": "error.config_not_writable"}
+    assert outcome["unfinished"]["step"] == "step.groups"
+    assert outcome["unfinished"]["code"] == "error.config_not_writable"
 
 
 def test_a_new_version_whose_assignment_fails_keeps_the_older_ones_and_says_so(
@@ -846,6 +847,9 @@ def test_an_old_version_another_app_needs_is_kept_with_its_supersedence(
 
     assert oldest["id"] in intune.apps
     assert [item["id"] for item in outcome["cleanup_failed"]] == [oldest["id"]]
+    # The application that needs it is named.
+    assert outcome["cleanup_failed"][0]["error"] == "error.app_needed_by"
+    assert outcome["cleanup_failed"][0]["detail"] == "Plugin"
     assert outcome["removed"] == []
     # Not deleted, still superseded by the version it was: its link is not lost.
     assert intune.relationships[current["id"]] == [link]
@@ -905,3 +909,69 @@ def test_a_removal_rule_whose_record_cannot_be_saved_leaves_nothing_in_intune(
         )
 
     assert intune.apps == {}
+
+
+def supersede_with_oldest(intune, store, package, **form_changes):
+    oldest = existing_app(intune, "0.9", "{AAAAAAAA-0000-0000-0000-000000000000}")
+    current = existing_app(intune)
+    link = {
+        "@odata.type": appmodel.SUPERSEDENCE,
+        "targetId": oldest["id"],
+        "supersedenceType": "update",
+    }
+    intune.relationships[current["id"]] = [link]
+    analysis = msi_analysis()
+    form = appmodel.propose_form(analysis, current)
+    form.update(mode="supersede", rollout="none", cleanup_old=True, **form_changes)
+    return oldest, current, link, analysis, form
+
+
+def test_an_old_version_intune_refuses_to_delete_keeps_its_supersedence(
+    intune, graph, store, package
+):
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+    intune.refuse_app_delete = True
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert oldest["id"] in intune.apps
+    assert [item["id"] for item in outcome["cleanup_failed"]] == [oldest["id"]]
+    assert intune.relationships[current["id"]] == [link]
+
+
+def test_when_the_current_version_cannot_be_unlinked_nothing_is_deleted(
+    intune, graph, store, package
+):
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+    intune.refuse_relationship_update_for = {current["id"]}
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert oldest["id"] in intune.apps
+    assert [item["id"] for item in outcome["cleanup_failed"]] == [oldest["id"]]
+    assert outcome["removed"] == []
+
+
+def test_a_new_version_whose_groups_cannot_follow_it_says_so_and_deletes_nothing(
+    intune, graph, store, package, monkeypatch
+):
+    oldest, current, link, analysis, form = supersede_with_oldest(intune, store, package)
+
+    def refuse(*args, **kwargs):
+        raise StoreError("error.config_not_writable")
+
+    monkeypatch.setattr(store, "move", refuse)
+    seen, step, progress = steps()
+
+    outcome = publish.publish_supersede(
+        graph, store, package, analysis, form, current, step, progress
+    )
+
+    assert outcome["unfinished"]["step"] == "step.groups"
+    assert oldest["id"] in intune.apps and outcome["removed"] == []

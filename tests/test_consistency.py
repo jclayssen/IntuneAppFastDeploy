@@ -137,3 +137,15 @@ def test_write_checks_made_together_do_not_disturb_each_other(tmp_path):
 
     assert results and all(results)
     assert list((tmp_path / "config").iterdir()) == []
+
+
+def test_an_older_download_left_behind_is_removed_by_the_next_one(client):
+    """A download the browser gave up leaves its file: the next one clears it."""
+    job = ready_job(client)
+    work = client.app.state.settings.work_dir / job["id"]
+    (work / "download-0123456789abcdef.intunewin").write_bytes(b"left over")
+
+    response = client.get(f"/api/jobs/{job['id']}/intunewin")
+
+    assert response.status_code == 200
+    assert not list(work.glob("download*.intunewin"))

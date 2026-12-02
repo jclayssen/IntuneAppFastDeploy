@@ -439,7 +439,11 @@ def _clean_older(
 
 def _unfinished(step: str, exc: Exception) -> dict:
     """A step left to do after the app was made in Intune, with a translation key."""
-    return {"step": step, "code": describe_error(exc)["code"]}
+    error = describe_error(exc)
+    app_log.warning(
+        "publication: %s did not go through (%s)", step, error["detail"] or error["code"]
+    )
+    return {"step": step, "code": error["code"], "detail": error["detail"]}
 
 
 def _delete_unlinked(graph: Graph, app_id: str) -> None:
@@ -714,6 +718,8 @@ def _old(item: dict, error: Exception | None = None) -> dict:
     }
     if error is not None:
         result["error"] = str(error)
+        if isinstance(error, appmodel.FormError) and error.detail:
+            result["detail"] = error.detail  # what it is about, e.g. the apps that need it
     return result
 
 

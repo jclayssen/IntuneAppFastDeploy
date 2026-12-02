@@ -48,8 +48,25 @@ class Recovery:
     unreadable: list[str]
 
 
-# What Intune runs for a removal application: set by the tool from the settings alone.
-_RUN_FIELDS = ("setupFilePath", "installCommandLine", "uninstallCommandLine")
+# What Intune runs for a removal application, as the tool sets it. The script file is
+# named after the first name of the rule (removal.script_file_name); a rule whose names
+# changed may keep the name it was given first, so any such name is accepted, the same in
+# both fields.
+_INSTALL = "cmd.exe /c exit 0"
+_UNINSTALL = re.compile(
+    r"powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+    r'-File "(Remove-[a-z0-9-]{1,40}\.ps1)" -Mode Uninstall'
+)
+
+
+def _runs_the_tools_script(app: dict) -> bool:
+    """Whether Intune runs, for this application, the commands the tool sets."""
+    uninstall = _UNINSTALL.fullmatch(str(app.get("uninstallCommandLine") or ""))
+    return (
+        app.get("installCommandLine") == _INSTALL
+        and uninstall is not None
+        and app.get("setupFilePath") == uninstall.group(1)
+    )
 
 
 class _NotTheToolsScript(Exception):
@@ -225,8 +242,7 @@ def _fetch_rule(graph: Graph, app_id: str, can_groups: bool, devices: _Devices) 
         raise _NotTheToolsScript(app_id)
     # What Intune runs must be what the tool sets for these settings: the script alone
     # can be copied into an application that runs something else.
-    expected = removal.content_fields(config, None)
-    if any(app.get(key) != expected[key] for key in _RUN_FIELDS):
+    if not _runs_the_tools_script(app):
         log.warning("removal application %s not read back: its commands are not the tool's", app_id)
         raise _NotTheToolsScript(app_id)
     assignments = graph.assignments(app_id)
