@@ -542,7 +542,8 @@ function rich(text) {
 
 // A text of the language files with its markup (see rich), and values put in as plain
 // text: a name read from Intune or a device may hold `, ** or an https link, never taken
-// as markup or turned into a link.
+// as markup or turned into a link. A placeholder must stand outside any markup of the
+// text (not inside **…** or `…`): the text is cut at the placeholders first.
 export function richT(key, vars = {}) {
   const template = own(strings, key) ?? own(fallback, key) ?? key;
   return template.split(/(\{[a-z_]+\})/).flatMap((part) => {
@@ -2367,15 +2368,17 @@ async function showRemoval(ruleId) {
 
 // Before the language files are read, nothing can be translated: both languages.
 function showUnreachable() {
+  const title = h("h1", { tabIndex: -1 }, "IntuneAppFastDeploy");
   main.replaceChildren(
     h(
       "div",
-      { class: "panel", role: "alert" },
-      h("h1", {}, "IntuneAppFastDeploy"),
-      h("p", {}, "The server cannot be reached. / Le serveur ne répond pas."),
+      { class: "panel" },
+      title,
+      h("p", { role: "alert" }, "The server cannot be reached. / Le serveur ne répond pas."),
       h("button", { type: "button", class: "btn", onclick: () => location.reload() }, "Try again / Réessayer"),
     ),
   );
+  title.focus();
 }
 
 async function start() {
@@ -2383,6 +2386,8 @@ async function start() {
     const response = await fetch("/api/config");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     config = await response.json();
+    // A proxy may answer 200 with something else: without the languages nothing can start.
+    if (!config || typeof config.languages !== "object" || config.languages === null) throw new Error("not the tool's settings");
   } catch {
     // A blank page told nothing: say the server does not answer, and offer to try again.
     showUnreachable();
@@ -2428,10 +2433,14 @@ function showServerError(status) {
   show(
     h(
       "div",
-      { class: "panel", role: "alert" },
-      h("h1", {}, t(status ? "error.http" : "error.network")),
+      { class: "panel" },
+      h("h1", { role: "alert" }, t(status ? "error.http" : "error.network")),
       status ? h("p", { class: "muted mono" }, `HTTP ${status}`) : null,
-      button(t("action.retry"), () => boot()),
+      // Off while it waits: a second click would start a second check.
+      button(t("action.retry"), (event) => {
+        event.target.disabled = true;
+        boot();
+      }),
     ),
   );
 }
