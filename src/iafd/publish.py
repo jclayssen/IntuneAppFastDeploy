@@ -63,6 +63,7 @@ def publish_new(
     form: dict,
     step: Step,
     progress: Progress,
+    saved_by: str | None = None,
 ) -> dict:
     body = appmodel.new_app_body(form, analysis)
     check_rollout(form, new_app=True)
@@ -78,7 +79,12 @@ def publish_new(
         _discard(graph, app_id)
         raise
     config = store.set(
-        app_id, body["displayName"], form.get("pilot"), form.get("prod"), form.get("notifications")
+        app_id,
+        body["displayName"],
+        form.get("pilot"),
+        form.get("prod"),
+        form.get("notifications"),
+        saved_by=saved_by,
     )
     assignments = _initial_assignments(graph, form.get("rollout", "none"), config, None)
     if assignments:

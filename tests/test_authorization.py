@@ -36,7 +36,7 @@ def test_an_analysis_from_a_link_needs_the_applications_of_intune(client, monkey
 
     response = client.post("/api/analyze", json={"url": "https://example.test/setup.exe"})
 
-    assert response.status_code == 502
+    assert response.status_code == 403
     assert error_of(response) == "error.graph_forbidden"
     assert fetched == []
 
@@ -46,7 +46,7 @@ def test_an_uploaded_installer_needs_the_applications_of_intune(client):
 
     response = client.post("/api/analyze/upload", files={"file": ("setup.exe", EXE)}, data={})
 
-    assert response.status_code == 502
+    assert response.status_code == 403
     assert error_of(response) == "error.graph_forbidden"
 
 
@@ -58,7 +58,7 @@ def test_the_package_is_only_handed_to_who_reads_the_applications_of_intune(clie
 
     response = client.get(f"/api/jobs/{job['id']}/intunewin")
 
-    assert response.status_code == 502
+    assert response.status_code == 403
     assert error_of(response) == "error.graph_forbidden"
 
 
@@ -72,6 +72,26 @@ def test_the_probe_is_the_documented_read_of_the_applications(client):
 
     assert intune.calls[0] == ("GET", "")
     assert intune.list_params[0] == {}
+
+
+def test_an_upload_without_the_applications_of_intune_is_refused_before_its_body_is_read(client):
+    """The body would be spooled to disk before the route runs: the check comes first."""
+    read = []
+
+    def chunks():
+        read.append(1)
+        yield b"x" * 1024
+
+    client.app.state.intune.no_intune_role = True
+    response = client.post(
+        "/api/analyze/upload",
+        content=chunks(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+
+    assert response.status_code == 403
+    assert error_of(response) == "error.graph_forbidden"
+    assert read == []
 
 
 # ------------------------------------------- applications that belong to a rule
@@ -116,14 +136,35 @@ def test_the_page_of_a_removal_rule_app_says_so(client):
     assert detail["removal_rule"] is True
 
 
-def test_a_new_version_does_not_replace_the_application_of_a_rule(client):
+def test_an_update_of_the_application_of_a_rule_is_refused_before_the_analysis(client, monkeypatch):
+    fetched = []
+    monkeypatch.setattr("iafd.web.download", lambda *args, **kwargs: fetched.append(args))
+    removal_app, update_app = rule_apps(client)
+
+    for app, code in ((removal_app, "error.app_is_removal"), (update_app, "error.app_is_update")):
+        link = client.post(
+            "/api/analyze", json={"url": "https://example.test/setup.exe", "app_id": app["id"]}
+        )
+        upload = client.post(
+            "/api/analyze/upload", files={"file": ("setup.exe", EXE)}, data={"app_id": app["id"]}
+        )
+        for response in (link, upload):
+            assert response.status_code == 400, response.text
+            assert error_of(response) == code
+    assert fetched == []
+
+
+def test_a_new_version_does_not_replace_the_application_of_a_rule(client, monkeypatch):
+    """Even when the review was opened on it before the check existed (a job still held)."""
     removal_app, _ = rule_apps(client)
+    monkeypatch.setattr("iafd.publish.refuse_rule_app", lambda *args: None)
     started = client.post(
         "/api/analyze/upload",
         files={"file": ("setup.exe", EXE)},
         data={"app_id": removal_app["id"]},
     )
     job = wait(client, started.json()["id"], {"ready", "error"})
+    monkeypatch.undo()
     assert job["state"] == "ready", job
     form = {**job["result"]["form"], "mode": "supersede", "rollout": "none", "version": "2.0"}
 
@@ -210,6 +251,26 @@ def test_saved_groups_say_who_saved_them_and_when(client):
 
     assert rollout["saved_by"] == "admin@example.test"
     assert rollout["saved_at"].startswith("20")
+
+
+def test_groups_chosen_when_publishing_a_new_application_name_who_published_it(client):
+    started = client.post(
+        "/api/analyze/upload",
+        files={"file": ("npp.8.7.0.Installer.x64.exe", EXE)},
+        data={"app_id": "app-3"},
+    )
+    job = wait(client, started.json()["id"], {"ready", "error"})
+    assert job["state"] == "ready", job
+    form = {**job["result"]["form"], "mode": "new", "rollout": "none", "version": "8.7.0"}
+    form["detection"]["value"] = "8.7.0"
+
+    published = client.post(f"/api/jobs/{job['id']}/publish", json=form)
+    assert published.status_code == 200, published.text
+    done = wait(client, job["id"], {"done", "ready"})
+    assert done["state"] == "done", done
+
+    new_id = done["result"]["outcome"]["app_id"]
+    assert client.get(f"/api/apps/{new_id}").json()["rollout"]["saved_by"] == "admin@example.test"
 
 
 def test_groups_never_saved_from_the_page_have_no_author(client):

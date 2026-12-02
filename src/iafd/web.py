@@ -14,6 +14,7 @@ import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
@@ -156,6 +157,19 @@ def create_app(
         graph = make_graph(session)
         try:
             graph.probe_apps()
+        except GraphError as exc:
+            if exc.status not in (401, 403):
+                raise
+            raise HTTPException(403, {"code": "error.graph_forbidden", "detail": ""}) from exc
+        finally:
+            graph.close()
+
+    def updatable_app(session: Session, app_id: str) -> None:
+        """Before an analysis that would update this app: one the caller reaches, and not
+        the application of a rule (refused at publication too)."""
+        graph = make_graph(session)
+        try:
+            changeable_app(graph, app_id)
         finally:
             graph.close()
 
@@ -199,12 +213,17 @@ def create_app(
 
     @app.middleware("http")
     async def refuse_anonymous_uploads(request: Request, call_next):
-        """Refuse an upload before its body is read when the route would refuse it anyway."""
+        """Refuse an upload before its body is read when the route would refuse it anyway:
+        no session, or no access to the applications of Intune (Starlette spools the whole
+        body to disk before the route runs)."""
         if request.method == "POST" and request.url.path == UPLOAD_PATH:
             try:
-                current(request)
+                session = current(request)
+                await run_in_threadpool(can_read_apps, session)
             except HTTPException as exc:
                 return http_error(request, exc)
+            except (GraphError, AuthError) as exc:
+                return known_error(request, exc)
         return await call_next(request)
 
     @app.middleware("http")
@@ -954,6 +973,8 @@ def create_app(
         older: list[dict] = []
         if app_id:
             existing = graph.get_app(app_id)
+            # Its rule assigns and ends it: a new version would take it from the rule.
+            publish.refuse_rule_app(existing, removals, updates)
             older = [
                 publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
             ]
@@ -995,7 +1016,7 @@ def create_app(
                     match = sameapp.find(graph, analysis)
                     try:
                         review = load_review(graph, job, match["chosen"])
-                    except (GraphError, httpx.HTTPError):
+                    except (GraphError, httpx.HTTPError, appmodel.FormError):
                         match = {**match, "chosen": None}
                         review = load_review(graph, job, None)
             finally:
@@ -1016,6 +1037,8 @@ def create_app(
         if not url:
             raise DownloadError("error.url_required")
         can_read_apps(session)
+        if body.get("app_id"):
+            updatable_app(session, identifier(str(body.get("app_id"))))
         limit = settings.max_download_mb * 1024 * 1024
 
         def fetch(job: Job):
@@ -1037,8 +1060,9 @@ def create_app(
         file: UploadFile = File(...),  # noqa: B008
         app_id: str = Form(""),
     ) -> dict:
-        session = current(request)
-        can_read_apps(session)
+        session = current(request)  # refuse_anonymous_uploads checked the access first
+        if app_id:
+            updatable_app(session, identifier(app_id))
         limit = upload_limit
         name = file.filename or "setup"
 
@@ -1192,7 +1216,14 @@ def create_app(
             try:
                 if mode == "new":
                     outcome = publish.publish_new(
-                        graph, store, package, analysis, form, job.set_step, job.set_progress
+                        graph,
+                        store,
+                        package,
+                        analysis,
+                        form,
+                        job.set_step,
+                        job.set_progress,
+                        saved_by=session.login,
                     )
                 elif mode == "supersede":
                     outcome = publish.publish_supersede(

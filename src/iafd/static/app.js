@@ -1018,6 +1018,8 @@ async function showApp(appId, flash = null) {
         detail.sync[kind].map((item) => h("li", {}, `${t(`sync.${kind}`)} — ${assignmentText(item)}`)),
       ),
     ),
+    // Whose groups these are: another administrator may have saved them.
+    savedBy(detail.rollout),
   ];
   show(
     h(
@@ -1096,7 +1098,7 @@ async function showApp(appId, flash = null) {
           : null,
         detail.can_promote
           ? button(t("action.promote"), () =>
-              confirmInline(message, t("rollout.confirm_promote", { name: app.name }), t("action.promote"), (control) =>
+              confirmInline(message, h("div", {}, h("p", {}, t("rollout.confirm_promote", { name: app.name })), savedBy(detail.rollout)), t("action.promote"), (control) =>
                 assignInIntune(appId, "promote", "rollout.promoted", message, control)))
           : null,
       ),
