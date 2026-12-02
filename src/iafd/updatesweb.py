@@ -44,16 +44,12 @@ def _bad_id() -> HTTPException:
 def _collector_of(graph: Graph, script: dict) -> dict | None:
     """The collector a listed script is, with its (valid) id.
 
-    The list may leave the script content out, or give it as null or empty: the script is
-    then read on its own, otherwise every collector would be missed (and set up again).
-    Raises GraphError when that read fails.
+    Raises GraphError when the script has to be read on its own and that read fails.
     """
-    try:
-        script_id = inventory.safe_id(script.get("id", ""))
-    except ValueError:
+    full = healthscripts.full_script(graph, script)
+    if full is None:
         return None
-    if not script.get("detectionScriptContent"):
-        script = graph.health_script(script_id)
+    script_id, script = full
     info = winget.collector(script)
     return {**info, "id": script_id} if info else None
 

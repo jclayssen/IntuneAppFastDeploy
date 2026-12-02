@@ -6,8 +6,6 @@ changing, assigning and deleting need the ReadWrite one (section ``scripts_write
 
 from __future__ import annotations
 
-import csv
-import io
 import logging
 import re
 from collections.abc import Callable
@@ -16,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
-from . import healthscripts, inventory, scriptoutput, scripttemplates, sessioncache
+from . import csvexport, healthscripts, inventory, scriptoutput, scripttemplates, sessioncache
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
@@ -26,15 +24,7 @@ log = logging.getLogger("iafd.scripts")
 KEPT_RESULTS = 5
 SUMMARY_WORKERS = 4
 MAX_QUERY = 100
-MAX_CSV_ROWS = 100_000
 SORTABLE = ("device", "user", "detection", "remediation", "updated")
-# A spreadsheet runs a cell that starts like a formula: such text is kept as text.
-FORMULA = ("=", "+", "-", "@", "\t", "\r")
-
-
-def csv_cell(value) -> str:
-    text = "" if value is None else str(value)
-    return f"'{text}" if text.startswith(FORMULA) else text
 
 
 def expand(rows: list[dict]) -> list[dict]:
@@ -257,22 +247,19 @@ def register(
         session = reader(request)
         script_id = identifier(script_id)
         entry = results(session, script_id, False)
-        rows = chosen_rows(entry, view, q, sort, desc)[:MAX_CSV_ROWS]
+        rows = chosen_rows(entry, view, q, sort, desc)[: csvexport.MAX_ROWS]
         fields = scriptoutput.columns([row["fields"] for row in rows])
         head = ["device", "user", "device_id", "detection", "remediation", "updated"]
         tail = ["output", "pre_output", "detection_error", "remediation_error", "post_error"]
-        buffer = io.StringIO()
-        writer_ = csv.writer(buffer, delimiter=";" if sep == ";" else ",", lineterminator="\r\n")
-        writer_.writerow([csv_cell(cell) for cell in [*head, *fields, *tail]])
+        lines = [[*head, *fields, *tail]]
         for row in rows:
             values = [row[key] for key in head]
             values += [row["fields"].get(name, "") for name in fields]
             values += [row[key] for key in tail]
-            writer_.writerow([csv_cell(value) for value in values])
+            lines.append(values)
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", script_id)[:80]
         return Response(
-            # The byte order mark lets Excel read accents correctly.
-            ("﻿" + buffer.getvalue()).encode("utf-8"),
+            csvexport.text(lines, sep).encode("utf-8"),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="script-{name}.csv"'},
         )

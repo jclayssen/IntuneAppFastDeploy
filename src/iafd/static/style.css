@@ -937,3 +937,23 @@ td.wb-details { overflow-wrap: anywhere; }
 .panel .notice p.notice { margin: 0 0 12px; }
 .panel .notice.confirm { margin-top: 12px; }
 .notice.confirm ul { margin: 4px 0 12px; }
+
+/* ================================================================ windows versions sub-tab
+   Every Windows device with its patch level: the filters, the list, the details of a row. */
+.wv-locked { margin-bottom: 16px; }
+.wv-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+.wv-flags { gap: 0 24px; }
+.wv-actions { margin: 4px 0 12px; }
+.wv-count { flex: 1 1 auto; margin: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Ten columns in the width of the page: names on one line, less room between cells. */
+td.wv-device { white-space: nowrap; }
+td.wv-device a { font-weight: 500; }
+@media (min-width: 641px) {
+  .wv-list tr:not(.sc-detail) > :is(th, td) { padding-left: 5px; padding-right: 5px; }
+  .wv-list th { white-space: normal; }
+  .wv-list tr:not(.sc-detail) > :first-child { padding-left: 0; }
+  .wv-list tr:not(.sc-detail) > :last-child { padding-right: 0; }
+}
+.wv-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.wv-reason { font-size: 12px; }
+.wv-emails { margin-bottom: 12px; font-family: var(--font-mono); font-size: 13px; }

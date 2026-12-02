@@ -47,6 +47,11 @@ def test_each_section_names_the_permissions_it_needs():
         "updates": {"available": False, "missing": [SCRIPTS, INVENTORY]},
         # The Windows build section reads the inventory and writes configuration policies.
         "windows_build": {"available": False, "missing": [INVENTORY, CONFIGURATION]},
+        # The Windows versions section reads the inventory and the configuration (read only).
+        "windows_versions": {
+            "available": False,
+            "missing": [INVENTORY, "DeviceManagementConfiguration.Read.All"],
+        },
     }
 
 

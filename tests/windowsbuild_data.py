@@ -30,12 +30,14 @@ def stamp(now: datetime, days: float) -> str:
     return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def revision(version: str, build: int, rev: int, kb: str, released: str) -> dict:
+def revision(
+    version: str, build: int, rev: int, kb: str, released: str, product: str = "Windows 11"
+) -> dict:
     return {
-        "displayName": f"Windows 11, version {version}, build {build}.{rev}",
+        "displayName": f"{product}, version {version}, build {build}.{rev}",
         "releaseDateTime": released,
         "versionName": version,
-        "productName": "Windows 11",
+        "productName": product,
         "osBuild": {
             "majorVersionNumber": 10,
             "minorVersionNumber": 0,
@@ -46,8 +48,15 @@ def revision(version: str, build: int, rev: int, kb: str, released: str) -> dict
     }
 
 
-def catalog_item(kb: str, released: str, revisions: list[dict], cadence="monthly") -> dict:
-    return {
+def catalog_item(
+    kb: str,
+    released: str,
+    revisions: list[dict],
+    cadence="monthly",
+    exploited: tuple[str, ...] = (),
+    severity: str = "",
+) -> dict:
+    item = {
         "@odata.type": "#microsoft.graph.windowsQualityUpdateCatalogItem",
         "id": f"item-{kb}",
         "displayName": f"{kb} security update",
@@ -56,6 +65,27 @@ def catalog_item(kb: str, released: str, revisions: list[dict], cadence="monthly
         "classification": "security",
         "qualityUpdateCadence": cadence,
         "productRevisions": revisions,
+    }
+    if exploited or severity:
+        item["cveSeverityInformation"] = severity_info(exploited, severity)
+    return item
+
+
+def severity_info(exploited: tuple[str, ...], severity: str) -> dict:
+    """The ``cveSeverityInformation`` of a quality item."""
+    return {
+        "maxSeverityLevel": severity,
+        "exploitedCves": [{"cveNumber": c, "cveInformationUrl": ""} for c in exploited],
+    }
+
+
+def feature_item(version_text: str, end: str | None) -> dict:
+    return {
+        "@odata.type": "#microsoft.graph.windowsFeatureUpdateCatalogItem",
+        "id": f"feature-{version_text}",
+        "displayName": version_text,
+        "version": version_text,
+        "endOfSupportDate": end,
     }
 
 

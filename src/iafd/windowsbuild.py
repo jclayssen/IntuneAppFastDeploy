@@ -36,7 +36,7 @@ class Release:
     released: datetime
 
 
-def _parse_date(value: object) -> datetime | None:
+def parse_date(value: object) -> datetime | None:
     """ISO date with up to 7 fractional digits and an optional Z."""
     if not isinstance(value, str):
         return None
@@ -50,27 +50,46 @@ def _parse_date(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+@dataclass(frozen=True)
+class RevisionFields:
+    product: str
+    version: str
+    build: int
+    revision: int
+    kb: str
+    released: datetime
+
+
 def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _release_of(rev: object) -> Release | None:
-    """One product revision as a Windows 11 release, or None when unusable."""
-    if not isinstance(rev, dict) or rev.get("productName") != _PRODUCT:
+def revision_fields(rev: object) -> RevisionFields | None:
+    """Product, version, build, revision, KB and date of a product revision, or None."""
+    if not isinstance(rev, dict):
         return None
-    version = rev.get("versionName")
-    build = rev.get("osBuild")
-    released = _parse_date(rev.get("releaseDateTime"))
-    if not isinstance(version, str) or not version or not isinstance(build, dict):
+    product, version, build = rev.get("productName"), rev.get("versionName"), rev.get("osBuild")
+    released = parse_date(rev.get("releaseDateTime"))
+    if not isinstance(product, str) or not isinstance(version, str) or not version:
+        return None
+    if not isinstance(build, dict):
         return None
     number, revision = _int(build.get("buildNumber")), _int(build.get("updateBuildRevision"))
     if number is None or revision is None or released is None:
         return None
-    if number < WINDOWS_11_FIRST_BUILD:
-        return None
     article = rev.get("knowledgeBaseArticle")
     kb = article.get("articleId") if isinstance(article, dict) else None
-    return Release(version, number, revision, kb if isinstance(kb, str) else "", released)
+    return RevisionFields(
+        product, version, number, revision, kb if isinstance(kb, str) else "", released
+    )
+
+
+def _release_of(rev: object) -> Release | None:
+    """One product revision as a Windows 11 release, or None when unusable."""
+    fields = revision_fields(rev)
+    if fields is None or fields.product != _PRODUCT or fields.build < WINDOWS_11_FIRST_BUILD:
+        return None
+    return Release(fields.version, fields.build, fields.revision, fields.kb, fields.released)
 
 
 def releases(items: list[dict]) -> dict[str, list[Release]]:
