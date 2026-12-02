@@ -8,4 +8,7 @@ __pycache__/
 dist/
 data/
 certs/
+# Local state of a container run from this checkout (docker-compose.dev.yml): rules,
+# settings and, with the https profile, the private key of Caddy's authority.
+/config/
 tests/.samples/
