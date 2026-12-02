@@ -1210,6 +1210,9 @@ def create_app(
             for left in job.work_dir.glob("download-*.intunewin"):
                 left.unlink(missing_ok=True)
             analysis = job.data["analysis"]
+            # One more copy of the installer: booked against the space really left, which
+            # also counts a .intunewin still being sent to the browser.
+            jobs.reserve(job, analysis["size"])
             package = ensure_package(job)
             name = appmodel.intunewin_name(analysis["file_name"])
             # A name of its own, removed once sent: another download never overwrites it.

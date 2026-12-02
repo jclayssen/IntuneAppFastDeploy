@@ -97,6 +97,24 @@ def test_a_downloaded_package_leaves_nothing_behind_and_the_job_ready(client):
     assert not list(work.glob("download*.intunewin"))
 
 
+def test_a_package_is_not_built_without_room_for_it_and_the_job_stays_ready(client, monkeypatch):
+    """The .intunewin is one more copy of the installer: the disk is checked again first."""
+    job = ready_job(client)
+    jobs = client.app.state.jobs
+
+    class Full:
+        free = 0
+
+    monkeypatch.setattr("iafd.jobs.shutil.disk_usage", lambda _: Full)
+    response = client.get(f"/api/jobs/{job['id']}/intunewin")
+
+    assert response.status_code == 507
+    assert response.json()["error"]["code"] == "error.disk_full"
+    assert jobs.get(job["id"], "demo-user").state == "ready"
+    work = client.app.state.settings.work_dir / job["id"]
+    assert not list(work.glob("download*.intunewin"))
+
+
 def test_a_package_is_not_built_while_the_job_is_busy(client):
     """Two builds in the same folder would mix their files: one waits for the other."""
     job = ready_job(client)

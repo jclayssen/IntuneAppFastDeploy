@@ -1,12 +1,14 @@
 """Limits that keep one person, a hostile file or a bad answer from hurting everyone."""
 
+import os
+import threading
 import time
 
 import httpx
 import pytest
 
+from iafd import intunewin, protected, removal
 from iafd import jobs as jobs_module
-from iafd import protected, removal
 from iafd.config import Settings
 from iafd.download import DownloadError, download
 from iafd.graph import Graph, GraphError
@@ -97,7 +99,7 @@ def test_expired_ready_job_is_removed_on_access(tmp_path):
     manager = JobManager(tmp_path / "work")
     job = manager.create("oid-1")
     job.state = "ready"
-    job.created -= jobs_module.JOB_TTL + 1
+    job.active -= jobs_module.JOB_TTL + 1
     (job.work_dir / "installer.exe").write_bytes(EXE)
 
     assert manager.get(job.id, "oid-1") is None
@@ -105,12 +107,64 @@ def test_expired_ready_job_is_removed_on_access(tmp_path):
     manager.close()
 
 
+def test_the_lifetime_of_a_job_counts_from_what_it_last_did(tmp_path):
+    """A long publication that just ended keeps its result; an untouched review goes."""
+    manager = JobManager(tmp_path / "work")
+    old = time.time() - jobs_module.JOB_TTL - 1
+    finished = manager.create("oid-1")
+    finished.created = finished.active = old  # a publication started six hours ago...
+    done = threading.Event()
+    manager.run(finished, lambda job: done.wait(5), final_state="ready", busy_state="publishing")
+    finished.active = old
+    done.set()  # ...ends now
+    for _ in range(500):
+        if finished.state == "ready":
+            break
+        time.sleep(0.01)
+    untouched = manager.create("oid-2")
+    untouched.state, untouched.created, untouched.active = "ready", old, old
+
+    manager.purge()
+
+    assert finished.state == "ready"
+    assert manager.get(finished.id, "oid-1") is finished
+    assert manager.get(untouched.id, "oid-2") is None  # nothing for six hours: gone
+
+
+def test_looking_at_a_job_keeps_it(tmp_path):
+    manager = JobManager(tmp_path / "work")
+    job = manager.create("oid-1")
+    job.state = "ready"
+    job.active -= jobs_module.JOB_TTL - 60
+
+    assert manager.get(job.id, "oid-1") is job
+    job.created -= jobs_module.JOB_TTL
+    manager.purge()
+
+    assert manager.get(job.id, "oid-1") is job
+    assert manager.get(job.id, "oid-2") is None  # somebody else never sees it
+
+
+def test_the_work_folder_is_created_private(tmp_path, monkeypatch):
+    made = {}
+    original = type(tmp_path).mkdir
+
+    def mkdir(self, *args, **kwargs):
+        made[self] = kwargs.get("mode")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(tmp_path), "mkdir", mkdir)
+    JobManager(tmp_path / "work")
+
+    assert made[tmp_path / "work"] == 0o700
+
+
 def test_the_sweep_removes_expired_jobs_but_never_a_busy_one(tmp_path):
     manager = JobManager(tmp_path / "work")
     old = time.time() - jobs_module.JOB_TTL - 1
     jobs = {state: manager.create(f"oid-{state}") for state in ("running", "publishing", "ready")}
     for state, job in jobs.items():
-        job.state, job.created = state, old
+        job.state, job.created, job.active = state, old, old
     fresh = manager.create("oid-fresh")
     fresh.state = "ready"
 
@@ -194,12 +248,29 @@ def test_disk_booked_by_another_job_counts_as_taken(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs_module.shutil, "disk_usage", lambda _: FreeSpace(free))
     first, second = manager.create("oid-1"), manager.create("oid-2")
 
-    manager.reserve(first, 3 * gib)  # books 9 GiB of the 10
+    manager.reserve(first, 9 * gib // jobs_module.COPIES_ON_DISK)  # books 9 GiB of the 10
     with pytest.raises(JobLimitError, match="error.disk_full"):
         manager.reserve(second, 1 * gib)
     # Once the first job is over, its booking no longer counts.
     first.state = "error"
     manager.reserve(second, 1 * gib)
+
+
+def test_the_booking_covers_every_copy_a_review_can_hold_at_once(tmp_path):
+    """The installer, the package for Intune, the package that also removes the older
+    version (left by a failed publication) and the .intunewin handed out for download."""
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"MZ" + os.urandom(256 * 1024))  # random: zipping cannot shrink it
+    script = tmp_path / "Remove-app.ps1"
+    script.write_text("exit 0", encoding="utf-8")
+    plain = intunewin.build_package(installer, tmp_path / "pkg")
+    intunewin.build_package(script, tmp_path / "pkg-replace", [installer])
+    intunewin.write_intunewin(plain, tmp_path / "download.intunewin")
+
+    held = sum(path.stat().st_size for path in tmp_path.rglob("*") if path.is_file())
+
+    # A few KB per copy for the zip and encryption headers.
+    assert held <= installer.stat().st_size * jobs_module.COPIES_ON_DISK + 16 * 1024
 
 
 def test_bytes_already_written_are_not_counted_twice(tmp_path, monkeypatch):
