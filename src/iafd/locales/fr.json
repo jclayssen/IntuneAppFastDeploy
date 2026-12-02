@@ -644,6 +644,7 @@
   "error.script_publisher": "L'éditeur est trop long",
   "error.script_detection": "Le script de détection est vide ou illisible",
   "error.script_remediation": "Le script de remédiation est illisible",
+  "error.script_bad_form": "Les réglages du script ne sont pas valides",
   "error.script_bad_run_as": "Compte d'exécution inconnu",
   "error.script_bad_schedule": "Planification inconnue",
   "error.script_bad_interval": "L'intervalle va de 1 à 23",

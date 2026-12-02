@@ -401,3 +401,16 @@ def test_csv_cell_only_prefixes_what_a_spreadsheet_would_run():
     assert [cell(v) for v in risky] == [f"'{v}" for v in risky]
     assert cell("plain") == "plain" and cell(None) == "" and cell(12) == "12"
     assert cell("a\n=b") == "a\n=b"
+
+
+@pytest.mark.parametrize(
+    "value", ["\n=1", " =1", "  -1", " \t+1", "\r\n@a", "\N{IDEOGRAPHIC SPACE}=1"]
+)
+def test_csv_cell_sees_a_formula_behind_leading_blanks_and_line_breaks(value):
+    """A spreadsheet may drop the blanks and line breaks before a cell and run what follows."""
+    assert csvexport.cell(value) == f"'{value}"
+
+
+@pytest.mark.parametrize("value", [" plain", " 12", "a =1", "a\n=1"])
+def test_csv_cell_leaves_text_with_leading_blanks_alone(value):
+    assert csvexport.cell(value) == value

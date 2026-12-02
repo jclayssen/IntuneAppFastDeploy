@@ -644,6 +644,7 @@
   "error.script_publisher": "The publisher is too long",
   "error.script_detection": "The detection script is empty or unreadable",
   "error.script_remediation": "The remediation script is unreadable",
+  "error.script_bad_form": "The settings of the script are not valid",
   "error.script_bad_run_as": "Unknown account to run the script",
   "error.script_bad_schedule": "Unknown schedule",
   "error.script_bad_interval": "The interval goes from 1 to 23",

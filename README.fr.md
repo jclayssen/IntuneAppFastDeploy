@@ -563,7 +563,7 @@ Cliquez sur une colonne pour la trier : nombres, tailles (`812 MB` < `1.4 GB`) e
 
 <img src="docs/screenshots/fr/20-remediation-results.png" alt="Résultats d'un script de remédiation : par poste les états de la détection et de la remédiation, ce que la détection a trouvé avant et après, et l'erreur de la remédiation" width="780">
 
-**Exporter en CSV** enregistre ce qui est à l'écran (recherche, tri et vue compris) avec une colonne par champ et toutes les sorties et erreurs. Le séparateur suit la langue de l'interface (`;` en français, `,` en anglais) ; une cellule qui commence comme une formule (`=`, `+`, `-`, `@`, une tabulation ou un retour chariot) est écrite comme du texte. Un export contient au plus 100 000 lignes.
+**Exporter en CSV** enregistre ce qui est à l'écran (recherche, tri et vue compris) avec une colonne par champ et toutes les sorties et erreurs. Le séparateur suit la langue de l'interface (`;` en français, `,` en anglais) ; une cellule qui commence comme une formule (`=`, `+`, `-`, `@`, une tabulation, un retour chariot ou un saut de ligne, ou `=`, `+`, `-`, `@` derrière des espaces en tête) est écrite comme du texte. Un export contient au plus 100 000 lignes.
 
 Les résultats sont lus dans Intune et gardés quelques minutes ; **Rafraîchir** les relit. Un poste répond à sa prochaine synchronisation, selon la planification du script.
 

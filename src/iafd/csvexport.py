@@ -11,15 +11,20 @@ from collections.abc import Iterable
 # Rows an export holds at most.
 MAX_ROWS = 100_000
 # A spreadsheet runs a cell that starts like a formula: such text is kept as text.
-FORMULA = ("=", "+", "-", "@", "\t", "\r")
+FORMULA = ("=", "+", "-", "@", "\t", "\r", "\n")
 # The byte order mark lets Excel read accents correctly.
 BOM = "﻿"
 
 
 def cell(value: object) -> str:
-    """Text safe to open in a spreadsheet: what would run as a formula gets a leading ``'``."""
+    """Text safe to open in a spreadsheet: what would run as a formula gets a leading ``'``.
+
+    Also behind leading blanks and line breaks, which a spreadsheet may drop before it
+    reads the cell.
+    """
     text = "" if value is None else str(value)
-    return f"'{text}" if text.startswith(FORMULA) else text
+    risky = text.startswith(FORMULA) or text.lstrip().startswith(("=", "+", "-", "@"))
+    return f"'{text}" if risky else text
 
 
 def delimiter(sep: object) -> str:

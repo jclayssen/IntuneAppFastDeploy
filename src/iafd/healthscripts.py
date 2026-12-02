@@ -205,6 +205,8 @@ def _script(value, key: str, required: bool) -> str:
 
 def clean_form(form: dict) -> dict:
     """What a person filled in, checked. Raises ``FormError`` with a translation key."""
+    if not isinstance(form, dict):
+        raise FormError("error.script_bad_form")
     run_as = form.get("run_as", "system")
     if run_as not in ("system", "user"):
         raise FormError("error.script_bad_run_as")

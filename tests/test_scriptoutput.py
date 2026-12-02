@@ -1,5 +1,7 @@
 """Reading what a detection script wrote, whole and in columns."""
 
+import json
+
 from iafd import scriptoutput
 from iafd.scriptoutput import columns, parse, sort_key
 
@@ -75,6 +77,40 @@ def test_nothing_written():
 def test_a_device_cannot_make_the_table_endless():
     rows = [{f"k{n}": "1" for n in range(500)}]
     assert len(columns(rows)) == scriptoutput.MAX_COLUMNS
+
+
+def test_an_output_holds_a_bounded_number_of_fields_and_items():
+    """Intune keeps about 2048 characters; an output far longer did not come from it and
+    must not fill the session with thousands of fields per device."""
+    many = {f"k{n}": n for n in range(scriptoutput.MAX_FIELDS + 50)}
+    fields = parse(json.dumps(many))["fields"]
+    assert list(fields) == [f"k{n}" for n in range(scriptoutput.MAX_FIELDS)]
+
+    pairs = parse("; ".join(f"k{n}=1" for n in range(scriptoutput.MAX_FIELDS + 50)))
+    assert pairs["kind"] == "kv" and len(pairs["fields"]) == scriptoutput.MAX_FIELDS
+
+    listed = parse(json.dumps([{"n": n} for n in range(scriptoutput.MAX_ITEMS + 50)]))
+    assert len(listed["items"]) == scriptoutput.MAX_ITEMS
+    assert listed["fields"]["count"] == str(scriptoutput.MAX_ITEMS + 50)
+
+
+def densest(make, limit=2048):
+    """As many entries as ``make`` fits in what Intune keeps of an output."""
+    count = 0
+    while len(make(count + 1)) <= limit:
+        count += 1
+    return make(count), count
+
+
+def test_what_intune_keeps_is_never_cut():
+    """The bounds sit above anything 2048 characters can hold."""
+    keys = [f"{a}{b}" for a in "abcdefghijklmnopqrstuvwxyz" for b in "abcdefghijklmnopqrstuvwxyz"]
+    text, count = densest(lambda n: json.dumps(dict.fromkeys(keys[:n], 1), separators=(",", ":")))
+    assert len(parse(text)["fields"]) == count
+    text, count = densest(lambda n: "|".join(f"{key}=1" for key in keys[:n]))
+    assert parse(text)["kind"] == "kv" and len(parse(text)["fields"]) == count
+    text, count = densest(lambda n: json.dumps([{}] * n, separators=(",", ":")))
+    assert len(parse(text)["items"]) == count
 
 
 def test_columns_most_frequent_first_then_in_order_of_appearance():

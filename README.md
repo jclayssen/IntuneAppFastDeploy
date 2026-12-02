@@ -561,7 +561,7 @@ Click a column to sort it: numbers, sizes (`812 MB` < `1.4 GB`) and dates sort b
 
 <img src="docs/screenshots/en/20-remediation-results.png" alt="Results of a remediation script: per device the detection and remediation states, what the detection found before and after, and the error of the remediation" width="780">
 
-**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`, a tab or a carriage return) is written as text. An export holds at most 100,000 rows.
+**Export CSV** saves what is on screen (search, sort and view included) with one column per field and every output and error. The separator follows the language of the interface (`;` in French, `,` in English); a cell that starts like a formula (`=`, `+`, `-`, `@`, a tab, a carriage return or a line feed, or `=`, `+`, `-`, `@` behind leading spaces) is written as text. An export holds at most 100,000 rows.
 
 The results are read from Intune and kept a few minutes; **Refresh** reads them again. A device answers at its next check-in, following the schedule of the script.
 
