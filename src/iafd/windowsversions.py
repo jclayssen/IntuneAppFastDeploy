@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from .healthscripts import GUID
-from .windowsbuild import WINDOWS_11_FIRST_BUILD, parse_date, revision_fields
+from .windowsbuild import KNOWN_BUILDS, WINDOWS_11_FIRST_BUILD, parse_date, revision_fields
 
 SEVERITIES = ("low", "moderate", "important", "critical")  # increasing
 PRODUCTS = ("Windows 10", "Windows 11")
@@ -49,9 +49,7 @@ _REPORT_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
 # this length: none of them is this long, and each row is sent back with every page.
 MAX_TEXT = 256
 # Builds Windows Server ships with (2016, the semi-annual versions 1709 to 20H2, 2019, 2022,
-# Azure Stack HCI 22H2, 23H2, 2025). A device is a server when its edition says so and its
-# build is one of these: the edition alone would take a PC out of the PC counts and its
-# contact away. A server of a newer build is counted as a PC until it is added here.
+# Azure Stack HCI 22H2, 23H2, 2025). See _is_server.
 SERVER_BUILDS = frozenset(
     {14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100}
 )
@@ -430,6 +428,22 @@ def _identity(device: dict, is_server: bool) -> dict:
     }
 
 
+def _is_server(device: dict, parsed: tuple[int, int | None] | None, catalog: Catalog) -> bool:
+    """A server by its edition (``skuFamily``), unless its build is one only PCs have.
+
+    The edition alone would let a PC leave the PC counts and its contact; a server counted
+    as a PC would cost more. So the edition decides, except on a build the tool knows for
+    PCs (a Windows 11 version, or a Windows 10 / 11 build of the catalog) that Windows
+    Server does not ship with. A newer server, or one whose version cannot be read, stays
+    a server.
+    """
+    if "server" not in _text(device.get("skuFamily")).lower():
+        return False
+    if parsed is None or parsed[0] in SERVER_BUILDS:
+        return True
+    return parsed[0] not in {*KNOWN_BUILDS.values(), *catalog.revisions}
+
+
 def _group(parsed: tuple | None, product: str, version: str, is_server: bool) -> str:
     if is_server:
         return SERVER
@@ -455,11 +469,7 @@ def classify(
     """One row of the list: the device, its version, patch level, state and flags."""
     report = report if isinstance(report, dict) else None
     parsed = _os_version(device.get("osVersion"))
-    is_server = (
-        "server" in _text(device.get("skuFamily")).lower()
-        and parsed is not None
-        and parsed[0] in SERVER_BUILDS
-    )
+    is_server = _is_server(device, parsed, catalog)
     rows = catalog.revisions.get(parsed[0], []) if parsed else []
     product, version = _product(parsed[0], rows, report) if parsed else ("", "")
     # A server shares its build with Windows 11: the catalog's dates are not its own.

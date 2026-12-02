@@ -64,9 +64,10 @@ _BUILT_IN = [re.compile(pattern, re.IGNORECASE) for pattern in BUILT_IN]
 MAX_NAME = 300
 
 
-# config/protected.txt compiled, per file: read again when it changes, and at least once a
-# minute (a change of the same size within the precision of the file's time).
-_EXTRA_TTL = 60
+# config/protected.txt compiled, per file: read again when it changes, and at least every
+# ten seconds (a change of the same size within the precision of the file's time, as on a
+# bind mount whose file times are coarse).
+_EXTRA_TTL = 10
 _extra: dict[Path, tuple[tuple, float, list[re.Pattern]]] = {}
 _extra_lock = threading.Lock()
 
@@ -84,17 +85,22 @@ def load_extra(config_dir: Path) -> list[re.Pattern]:
     if kept is not None and kept[0] == stamp and time.monotonic() - kept[1] < _EXTRA_TTL:
         return list(kept[2])  # a copy: a caller changing it changes nothing here
     patterns = _compile_extra(path)
+    if patterns is None:
+        # Not readable now (an editor saving it, say): the last list read stays in force,
+        # and nothing is kept, so the next call reads the file again.
+        return list(kept[2]) if kept is not None else []
     with _extra_lock:
         _extra[path] = (stamp, time.monotonic(), patterns)
     return list(patterns)
 
 
-def _compile_extra(path: Path) -> list[re.Pattern]:
+def _compile_extra(path: Path) -> list[re.Pattern] | None:
+    """The entries of the file, or None when it cannot be read."""
     patterns: list[re.Pattern] = []
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except OSError:
-        return patterns
+        return None
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#"):

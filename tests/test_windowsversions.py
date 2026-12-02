@@ -529,8 +529,8 @@ def test_a_server_edition_on_a_build_windows_server_ships_with_is_a_server(build
     assert _row(f"10.0.{build}.100", skuFamily="ServerStandard")["is_server"] is True
 
 
-@pytest.mark.parametrize("build", [19045, 22631, 26200])
-def test_a_server_edition_on_a_build_only_pcs_have_stays_a_pc(build):
+@pytest.mark.parametrize("build", [22631, 26200])
+def test_a_server_edition_on_a_windows_11_build_of_pcs_stays_a_pc(build):
     """The edition alone would take the device out of the PC counts and its contact away."""
     row = _row(f"10.0.{build}.100", skuFamily="ServerDatacenter")
     assert row["is_server"] is False
@@ -539,10 +539,29 @@ def test_a_server_edition_on_a_build_only_pcs_have_stays_a_pc(build):
     assert row["edition"] == "ServerDatacenter"
 
 
-def test_a_server_edition_without_a_version_stays_not_reported():
-    row = _row("", skuFamily="ServerDatacenter")
+def test_a_server_edition_on_a_windows_10_build_the_catalog_lists_stays_a_pc():
+    windows_10 = _release("KB10", 6456, 30, build=19045, version="22H2", product="Windows 10")
+    row = _row("10.0.19045.6456", _items(windows_10), skuFamily="ServerStandard")
     assert row["is_server"] is False
-    assert row["group"] == windowsversions.NOT_REPORTED
+    # Without the catalog, nothing says 19045 is a PC build: the edition decides.
+    assert _row("10.0.19045.6456", skuFamily="ServerStandard")["is_server"] is True
+
+
+@pytest.mark.parametrize("build", [27500, 30000])
+def test_a_server_edition_on_a_build_no_pc_is_known_to_have_is_a_server(build):
+    """A newer Windows Server is not counted as a PC before the tool knows its build."""
+    row = _row(f"10.0.{build}.1", skuFamily="ServerDatacenter")
+    assert row["is_server"] is True
+    assert row["group"] == "Windows Server"
+    assert row["user"] == ""
+
+
+@pytest.mark.parametrize("os_version", ["", "Windows", "11.0.1.2"])
+def test_a_server_edition_without_a_version_it_can_read_is_a_server(os_version):
+    row = _row(os_version, skuFamily="ServerDatacenter")
+    assert row["is_server"] is True
+    assert row["group"] == "Windows Server"
+    assert _row(os_version)["group"] == windowsversions.NOT_REPORTED
 
 
 def test_free_text_of_a_device_and_of_its_report_is_cut():

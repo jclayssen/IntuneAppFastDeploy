@@ -525,3 +525,28 @@ def test_a_well_formed_range_the_tool_does_not_handle_stays_as_it_is(tenant):
 
     assert flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False)
     assert {**spanning, "description": ""} in ranges_of(intune, policy_id)
+
+
+@pytest.mark.parametrize(
+    "odd, named",
+    [
+        (
+            {"description": "Windows 10 kiosks", "lowestVersion": "latest", "highestVersion": ""},
+            "Windows 10 kiosks",
+        ),
+        ({"lowestVersion": "10.0.19045", "highestVersion": {"a": 1}}, "10.0.19045"),
+        ({"description": 5, "lowestVersion": None}, "#2"),
+    ],
+)
+def test_the_refusal_names_the_range_to_correct(tenant, caplog, odd, named):
+    intune, graph, store = tenant
+    policy_id = policy_with(intune, {26100: 6899})
+    ranges_of(intune, policy_id).append(odd)
+    store.update_settings({"policy_id": policy_id, "versions": ["24H2"]})
+
+    with pytest.raises(FormError) as refused:
+        flow.apply(graph, store, "admin@example.test", False, NOW, True)
+    assert refused.value.detail == named
+    with caplog.at_level("WARNING", logger="iafd.windowsbuild"):
+        flow.apply(graph, store, "admin@example.test", True, NOW, allow_lower=False)
+    assert repr(named) in caplog.text

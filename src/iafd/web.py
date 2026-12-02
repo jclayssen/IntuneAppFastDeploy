@@ -1233,7 +1233,8 @@ def create_app(
             out.unlink(missing_ok=True)
             raise
         finally:
-            job.state = "ready"
+            # The end of a build is activity: the job's lifetime counts from it.
+            job.state, job.active = "ready", time.time()
         return FileResponse(
             out,
             filename=name,
@@ -1264,7 +1265,7 @@ def create_app(
             job.result = {**job.result, **review, "match": job.data["match"]}
             job.error = None
         finally:
-            job.state = "ready"
+            job.state, job.active = "ready", time.time()
         return job.public()
 
     @app.post("/api/jobs/{job_id}/publish")

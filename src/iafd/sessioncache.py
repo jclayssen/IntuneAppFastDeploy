@@ -31,8 +31,8 @@ def forget(session: Session, *keys: str) -> None:
 
 
 def _forgotten_since(session: Session, key: str, moment: float) -> bool:
-    with _locks_guard:
-        return session.data.get(_FORGOTTEN, {}).get(key, 0.0) >= moment
+    """Whether ``key`` was forgotten at or after ``moment``; the caller holds _locks_guard."""
+    return session.data.get(_FORGOTTEN, {}).get(key, 0.0) >= moment
 
 
 def cached(
@@ -71,9 +71,11 @@ def cached_entry(
             return entry
         began, started = time.perf_counter(), time.time()
         entry = {**load(), "at": started, "done": time.perf_counter(), "ttl": ttl}
-        if _forgotten_since(session, key, began):
-            return entry  # for this request only: the next one reads again
-        session.data[key] = entry
+        # The check and the store in one step: a forget() cannot fall between them.
+        with _locks_guard:
+            if _forgotten_since(session, key, began):
+                return entry  # for this request only: the next one reads again
+            session.data[key] = entry
     _sweep(session)
     return entry
 

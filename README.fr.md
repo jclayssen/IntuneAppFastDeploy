@@ -807,7 +807,7 @@ La date est celle du **catalogue des mises à jour d'Intune**, une par version d
 
 ### Windows Server
 
-Windows Server 2025 partage la build 26100 avec Windows 11 24H2, et les dates du catalogue ne sont pas celles d'un serveur. Un appareil dont l'édition indique un serveur (`skuFamily`) et dont la build est l'une de celles de Windows Server (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100) est listé dans son propre groupe, **Windows Server**, en dehors des comptes de PC des versions de Windows, et **n'a jamais d'utilisateur à contacter**. L'édition seule ne suffit pas : un appareil sur une build que seuls les PC ont, ou qui ne remonte pas sa version, reste avec les PC. Un serveur d'une build plus récente est compté comme un PC tant que l'outil ne connaît pas cette build.
+Windows Server 2025 partage la build 26100 avec Windows 11 24H2, et les dates du catalogue ne sont pas celles d'un serveur. Un appareil dont l'édition indique un serveur (`skuFamily`) est listé dans son propre groupe, **Windows Server**, en dehors des comptes de PC des versions de Windows, et **n'a jamais d'utilisateur à contacter**, sauf si sa build est l'une de celles que l'outil connaît pour les PC (une version de Windows 11, ou une build de Windows 10 ou 11 du catalogue) sans être l'une de celles de Windows Server (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100) : un tel appareil reste avec les PC. Un serveur sur une build que l'outil ne connaît pas (un Windows Server plus récent), ou dont la version ne peut pas être lue, reste un serveur.
 
 ### Les colonnes issues du script
 

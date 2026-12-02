@@ -805,7 +805,7 @@ The date is the one of **Intune's update catalog**, one per Windows version (`en
 
 ### Windows Server
 
-Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) and whose build is one Windows Server ships with (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**. The edition alone is not enough: a device on a build only PCs have, or that reports no version, stays with the PCs. A server of a newer build is counted as a PC until the tool knows that build.
+Windows Server 2025 shares build 26100 with Windows 11 24H2, and the catalog's dates are not a server's own. A device whose edition says it is a server (`skuFamily`) is listed in its own group, **Windows Server**, outside the PC counts of the Windows versions, and is **never given a user to contact**, unless its build is one the tool knows for PCs (a Windows 11 version, or a Windows 10 or 11 build of the catalog) and not one Windows Server ships with (14393, 16299, 17134, 17763, 18362, 18363, 19041, 19042, 20348, 20349, 25398, 26100): such a device stays with the PCs. A server on a build the tool does not know (a newer Windows Server), or whose version cannot be read, stays a server.
 
 ### The script columns
 

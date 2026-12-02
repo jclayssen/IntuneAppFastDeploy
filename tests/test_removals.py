@@ -180,6 +180,68 @@ def test_the_list_of_the_administrator_is_read_again_only_when_it_changes(tmp_pa
     assert protected.load_extra(tmp_path) == []
 
 
+def refusing_reads(monkeypatch, path, refusals):
+    """Make the next ``refusals`` reads of ``path`` fail, as while an editor saves it."""
+    original = type(path).read_text
+    left = [refusals]
+
+    def read_text(self, *args, **kwargs):
+        if self == path and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError("in use by another process")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", read_text)
+
+
+def test_a_list_that_cannot_be_read_keeps_the_last_one_and_is_read_again(tmp_path, monkeypatch):
+    """A failed read must not shrink the protection to the built-in list for a while."""
+    path = tmp_path / "protected.txt"
+    path.write_text("Contoso ERP\n", "utf-8")
+    assert protected.blocked(["Contoso ERP"], protected.load_extra(tmp_path)) == ["Contoso ERP"]
+
+    path.write_text("Contoso ERP\nContoso Agent\n", "utf-8")
+    refusing_reads(monkeypatch, path, 1)
+    during = protected.load_extra(tmp_path)
+    after = protected.load_extra(tmp_path)
+
+    assert protected.blocked(["Contoso ERP"], during) == ["Contoso ERP"]
+    assert protected.blocked(["Contoso ERP", "Contoso Agent"], after) == [
+        "Contoso ERP",
+        "Contoso Agent",
+    ]
+
+
+def test_a_first_read_that_fails_is_not_kept(tmp_path, monkeypatch):
+    path = tmp_path / "protected.txt"
+    path.write_text("Contoso ERP\n", "utf-8")
+    refusing_reads(monkeypatch, path, 1)
+
+    assert protected.load_extra(tmp_path) == []
+    assert protected.blocked(["Contoso ERP"], protected.load_extra(tmp_path)) == ["Contoso ERP"]
+
+
+def test_the_list_is_read_again_after_ten_seconds_even_unchanged(tmp_path, monkeypatch):
+    """A same-size edit on a folder whose file times are coarse changes no stamp."""
+    path = tmp_path / "protected.txt"
+    path.write_text("Contoso ERP\n", "utf-8")
+    clock = [1000.0]
+    monkeypatch.setattr(protected.time, "monotonic", lambda: clock[0])
+    protected.load_extra(tmp_path)
+    reads = []
+    original = type(path).read_text
+    monkeypatch.setattr(
+        type(path), "read_text", lambda self, *a, **k: reads.append(1) or original(self, *a, **k)
+    )
+
+    clock[0] += 9
+    protected.load_extra(tmp_path)
+    assert reads == []
+    clock[0] += 2
+    protected.load_extra(tmp_path)
+    assert reads == [1]
+
+
 # --------------------------------------------------------------------------- pure functions
 
 

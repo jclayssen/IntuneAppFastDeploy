@@ -42,7 +42,7 @@ _RANGE_VERSION = re.compile(r"\d{1,9}(?:\.\d{1,9}){1,3}")
 RECENT_DAYS = 90
 # Builds of the Windows 11 versions released so far, for a version the catalog no longer
 # lists: its range is then kept, and its devices still counted.
-KNOWN_BUILDS = {"21H2": 22000, "22H2": 22621, "23H2": 22631, "24H2": 26100, "25H2": 26200}
+KNOWN_BUILDS = windowsbuild.KNOWN_BUILDS
 # One write at a time, whoever asks (two clicks, or a click and the daily check). Held
 # while the policy is read and written, not while the catalog and inventory are read.
 WRITE_LOCK = threading.Lock()
@@ -383,9 +383,25 @@ def _readable(entry: object) -> bool:
     )
 
 
-def _ranges_readable(policy: dict) -> bool:
+def _unreadable_range(policy: dict) -> str | None:
+    """What names the first range that cannot be sent back as it was (its description, else
+    its lowest version, else its number), for the person to find it in the portal; None
+    when every range can."""
     ranges = policy.get("validOperatingSystemBuildRanges")
-    return ranges is None or (isinstance(ranges, list) and all(map(_readable, ranges)))
+    if ranges is None:
+        return None
+    if not isinstance(ranges, list):
+        return "validOperatingSystemBuildRanges"
+    for number, entry in enumerate(ranges, start=1):
+        if _readable(entry):
+            continue
+        fields = entry if isinstance(entry, dict) else {"lowestVersion": entry}
+        for name in ("description", "lowestVersion"):
+            value = fields.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:200]
+        return f"#{number}"
+    return None
 
 
 def _writable(policy: dict | None, automatic: bool, ranges: bool = True) -> bool:
@@ -393,17 +409,22 @@ def _writable(policy: dict | None, automatic: bool, ranges: bool = True) -> bool
     write of its ranges, every range it holds can be sent back as it was (a write replaces
     them all: one changed or left out would change what the policy allows). A manual write
     is refused otherwise; an automatic one writes nothing (logged)."""
+    detail = ""
     if policy is None:
         why = NO_POLICY
     elif not windowsbuild.is_ours(policy):
         why = NOT_MARKED
-    elif ranges and not _ranges_readable(policy):
-        why = BAD_RANGE
+    elif ranges and (unreadable := _unreadable_range(policy)) is not None:
+        why, detail = BAD_RANGE, unreadable
     else:
         return True
     if not automatic:
-        raise FormError(why)
-    log.log(logging.INFO if policy is None else logging.WARNING, "automatic apply: %s", why)
+        raise FormError(why, detail)
+    level = logging.INFO if policy is None else logging.WARNING
+    if detail:
+        log.log(level, "automatic apply: %s %r", why, detail)
+    else:
+        log.log(level, "automatic apply: %s", why)
     return False
 
 

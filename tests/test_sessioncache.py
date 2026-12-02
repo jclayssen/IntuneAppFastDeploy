@@ -108,3 +108,36 @@ def test_a_read_under_way_when_its_entry_is_forgotten_does_not_put_it_back():
 
     assert "k" not in person.data
     assert sessioncache.cached(person, "k", False, load)["items"] == ["after the change"]
+
+
+def test_an_entry_forgotten_between_its_read_and_its_storing_is_not_stored(monkeypatch):
+    """The check and the store are one step: a forget() arriving right after the check
+    waits for the store, then drops what was stored."""
+    person = session()
+    checked = sessioncache._forgotten_since
+    racing = []
+
+    def forgotten_since(*args):
+        found = checked(*args)
+        change = threading.Thread(target=sessioncache.forget, args=(person, "k"))
+        change.start()
+        change.join(0.2)  # the change lands right after the check
+        racing.append(change)
+        return found
+
+    monkeypatch.setattr(sessioncache, "_forgotten_since", forgotten_since)
+    sessioncache.cached(person, "k", False, lambda: ["before the change"])
+    racing[0].join(5)
+
+    assert "k" not in person.data
+
+
+def test_an_entry_forgotten_by_its_own_loader_is_not_stored():
+    person = session()
+
+    def load():
+        sessioncache.forget(person, "k")  # a change made while the read was under way
+        return ["before the change"]
+
+    assert sessioncache.cached(person, "k", False, load)["items"] == ["before the change"]
+    assert "k" not in person.data

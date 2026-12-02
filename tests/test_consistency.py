@@ -1,10 +1,12 @@
 """What the server keeps consistent when a step fails or two requests meet."""
 
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from iafd import intunewin
 from iafd.jobs import Job, JobManager
 from iafd.store import RolloutStore
 
@@ -113,6 +115,23 @@ def test_a_package_is_not_built_without_room_for_it_and_the_job_stays_ready(clie
     assert jobs.get(job["id"], "demo-user").state == "ready"
     work = client.app.state.settings.work_dir / job["id"]
     assert not list(work.glob("download*.intunewin"))
+
+
+def test_building_a_package_counts_as_activity_of_its_job(client, monkeypatch):
+    """The lifetime of a job counts from its last activity: the end of a build is one."""
+    job = ready_job(client)
+    held = client.app.state.jobs.get(job["id"], "demo-user")
+    original = intunewin.write_intunewin
+
+    def long_build(*args, **kwargs):
+        held.active = 0.0  # as if the build had taken hours
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(intunewin, "write_intunewin", long_build)
+    started = time.time()
+    assert client.get(f"/api/jobs/{job['id']}/intunewin").status_code == 200
+
+    assert held.state == "ready" and held.active >= started
 
 
 def test_a_package_is_not_built_while_the_job_is_busy(client):
