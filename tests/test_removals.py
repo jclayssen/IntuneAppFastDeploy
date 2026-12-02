@@ -59,6 +59,11 @@ def wait(client, job):
         "Intel(R) Graphics Driver",
         "Realtek Audio Driver",
         "Microsoft.WindowsStore",
+        # Store packages that are parts of Windows: Start, taskbar, settings, printing
+        "MicrosoftWindows.Client.CBS",
+        "MicrosoftWindows.Client.Core",
+        "Windows.PrintDialog",
+        "windows.immersivecontrolpanel",
     ],
 )
 def test_essential_software_is_protected(name):

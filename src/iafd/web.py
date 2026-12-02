@@ -15,6 +15,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from . import (
     __version__,
@@ -39,6 +40,7 @@ from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
+from .intunerole import require_intune_role
 from .jobs import Job, JobLimitError, JobManager, describe_error, describe_graph_error
 from .msi import MsiError
 from .removal import RemovalError
@@ -102,6 +104,7 @@ def create_app(
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
     # enforced while the body arrives (Content-Length or not), not in the route.
+    upload_body_limit = upload_limit + MULTIPART_OVERHEAD
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -150,19 +153,6 @@ def create_app(
             return inventory.safe_id(value)
         except ValueError as exc:
             raise HTTPException(400, {"code": str(exc), "detail": ""}) from exc
-
-    def can_read_apps(session: Session) -> None:
-        """Refuse, before any byte is fetched or handed back, someone the applications of
-        Intune are not open to: signing in only needs an account of the tenant."""
-        graph = make_graph(session)
-        try:
-            graph.probe_apps()
-        except GraphError as exc:
-            if exc.status not in (401, 403):
-                raise
-            raise HTTPException(403, {"code": "error.graph_forbidden", "detail": ""}) from exc
-        finally:
-            graph.close()
 
     def updatable_app(session: Session, app_id: str) -> None:
         """Before an analysis that would update this app: one the caller reaches, and not
@@ -216,26 +206,33 @@ def create_app(
     ):
         app.add_exception_handler(known, known_error)
 
+    def apps_role(session: Session) -> Session:
+        """Refuse a person Intune does not let read its apps (see ``intunerole``)."""
+        return require_intune_role(session, make_graph, "apps")
+
     @app.middleware("http")
-    async def refuse_anonymous_uploads(request: Request, call_next):
+    async def refuse_uploads_early(request: Request, call_next):
         """Refuse an upload before its body is read when the route would refuse it anyway:
-        no session, or no access to the applications of Intune (Starlette spools the whole
-        body to disk before the route runs)."""
-        if request.method == "POST" and request.url.path == UPLOAD_PATH:
-            try:
-                session = current(request)
-                await run_in_threadpool(can_read_apps, session)
-            except HTTPException as exc:
-                return http_error(request, exc)
-            except GraphError as exc:
-                # The handlers of the app do not see what a middleware raises. These two
-                # errors are described from their own fields only: describe_error has
-                # str(exc) branches for other types, which CodeQL follows to the answer
-                # (py/stack-trace-exposure).
-                return error_answer(describe_graph_error(exc))
-            except AuthError as exc:
-                return error_answer({"code": exc.code, "detail": exc.detail})
-        return await call_next(request)
+        no session, or a person without an Intune role."""
+        if request.method != "POST" or request.url.path != UPLOAD_PATH:
+            return await call_next(request)
+        try:
+            # The proof may call Graph: off the event loop.
+            await run_in_threadpool(apps_role, current(request))
+        except HTTPException as exc:
+            refusal = http_error(request, exc)
+        except GraphError as exc:
+            # The handlers of the app do not see what a middleware raises. These two errors
+            # are described from their own fields only: describe_error has str(exc) branches
+            # for other types, which CodeQL follows to the answer (py/stack-trace-exposure).
+            refusal = error_answer(describe_graph_error(exc))
+        except AuthError as exc:
+            refusal = error_answer({"code": exc.code, "detail": exc.detail})
+        else:
+            return await call_next(request)
+        # Under the limit of a JSON body, the size the upload announces would turn this
+        # answer into a bare 413: the upload's own limit applies, as on its route.
+        return RequestBodyLimitMiddleware(refusal, upload_body_limit)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -1043,11 +1040,11 @@ def create_app(
 
     @app.post("/api/analyze")
     def analyze_link(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        session = current(request)
+        # The download runs before any Graph call of the caller's: Intune is asked first.
+        session = apps_role(current(request))
         url = str(body.get("url", "")).strip()
         if not url:
             raise DownloadError("error.url_required")
-        can_read_apps(session)
         if body.get("app_id"):
             updatable_app(session, identifier(str(body.get("app_id"))))
         limit = settings.max_download_mb * 1024 * 1024
@@ -1065,13 +1062,14 @@ def create_app(
         app_id = str(body.get("app_id") or "")
         return start_analysis(session, identifier(app_id) if app_id else "", fetch).public()
 
-    @app.post(UPLOAD_PATH, max_body_size=upload_limit + MULTIPART_OVERHEAD)
+    @app.post(UPLOAD_PATH, max_body_size=upload_body_limit)
     def analyze_upload(
         request: Request,
         file: UploadFile = File(...),  # noqa: B008
         app_id: str = Form(""),
     ) -> dict:
-        session = current(request)  # refuse_anonymous_uploads checked the access first
+        # Proven before the body was read (refuse_uploads_early); kept for the session.
+        session = apps_role(current(request))
         if app_id:
             updatable_app(session, identifier(app_id))
         limit = upload_limit
@@ -1150,9 +1148,10 @@ def create_app(
     @app.get("/api/jobs/{job_id}/intunewin")
     def job_intunewin(request: Request, job_id: str) -> Response:
         session, job = job_for(request, job_id)
+        # Handed back without any Graph call: only to a person Intune still knows.
+        apps_role(session)
         if job.state != "ready":
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
-        can_read_apps(session)
         analysis = job.data["analysis"]
         package = ensure_package(job)
         name = appmodel.intunewin_name(analysis["file_name"])

@@ -67,11 +67,12 @@ BeforeAll {
         return $folder
     }
 
-    # What the fake winget saw on its last run: its PATH and its current folder.
+    # What the fake winget saw on its last run: its PATH, its current folder, TEMP, TMP
+    # and the access rules of the TEMP folder (SDDL).
     function Read-FakeEnvironment {
         param([string]$Folder)
         $parts = [System.IO.File]::ReadAllText((Join-Path $Folder 'env.txt')).Split([char]10)
-        return [pscustomobject]@{ Path = $parts[0]; Directory = $parts[1] }
+        return [pscustomobject]@{ Path = $parts[0]; Directory = $parts[1]; Temp = $parts[2]; Tmp = $parts[3]; Access = $parts[4] }
     }
 
     # A line laid out like winget's tables: each cell but the last padded to its width.
@@ -241,6 +242,13 @@ Describe 'Pieces of the table reader' {
             ConvertFrom-UpgradeRow -Line ($line + ' winget') -HasSource $true | Should -BeNullOrEmpty -Because $line
         }
         ConvertFrom-UpgradeRow -Line 'App Contoso.App 1.0 2.0 msstore' -HasSource $true | Should -BeNullOrEmpty
+    }
+
+    It 'refuses an Id that starts with a dash, which winget would read as an option, like the server' {
+        Test-WingetId -Id 'Git.Git' | Should -BeTrue
+        Test-WingetId -Id '-x.y' | Should -BeFalse
+        Test-WingetId -Id '--override.Git' | Should -BeFalse
+        Test-WingetId -Id ('-Contos' + $script:Ellipsis) | Should -BeFalse
     }
 
     It 'accepts a cut Id even before its first dot' {
@@ -718,6 +726,33 @@ Describe 'Running winget' {
         $seen.Directory | Should -Be $script:FakeFolder
     }
 
+    It 'gives winget as SYSTEM a temp folder of its own, that standard accounts cannot open, removed afterwards' {
+        # SYSTEM's TEMP is C:\Windows\Temp, where a standard account could reach the
+        # installers winget downloads there before it starts them.
+        Mock Test-RunningAsSystem { $true }
+        Set-WingetFake -Folder $script:FakeFolder
+        $null = Invoke-Winget -Path $script:Fake -Arguments @('upgrade') -Scope user -TimeoutSeconds 30
+        $seen = Read-FakeEnvironment -Folder $script:FakeFolder
+        $seen.Tmp | Should -Be $seen.Temp
+        Split-Path -Leaf $seen.Temp | Should -Match '^iafd-winget-temp-[0-9a-f]{32}$'
+        # Protected from inheritance; nothing for Users, Authenticated Users or Everyone.
+        $seen.Access | Should -Match '^D:P'
+        $seen.Access | Should -Not -Match ';(BU|AU|WD|IU)\)'
+        Test-Path -LiteralPath $seen.Temp | Should -BeFalse
+    }
+
+    It 'makes a new folder only SYSTEM, the administrators and this account can open' {
+        $folder = New-PrivateFolder -Prefix 'iafd-test-'
+        try {
+            $acl = Get-Acl -LiteralPath $folder
+            $acl.AreAccessRulesProtected | Should -BeTrue
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $sids = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value })
+            @($sids | Sort-Object -Unique) | Should -Be @(@('S-1-5-18', 'S-1-5-32-544', $me) | Sort-Object -Unique)
+        }
+        finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'tells whether it runs as SYSTEM' {
         $expected = [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
         Test-RunningAsSystem | Should -BeExactly $expected
@@ -729,6 +764,8 @@ Describe 'Running winget' {
         $seen = Read-FakeEnvironment -Folder $script:FakeFolder
         $seen.Path | Should -Be $env:PATH
         $seen.Directory | Should -Be (Join-Path ([Environment]::GetFolderPath('Windows')) 'System32')
+        # The user's own TEMP: the user gains nothing there.
+        $seen.Temp | Should -Be $env:TEMP
     }
 }
 

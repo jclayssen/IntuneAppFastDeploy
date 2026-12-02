@@ -145,6 +145,8 @@ def package_id(value: object) -> str:
         or len(value) > _MAX_ID_LENGTH
         or not _is_printable_ascii(value)
         or not _ID.fullmatch(value)
+        # The schema allows it, but winget would read an Id starting with a dash as an option.
+        or value.startswith("-")
     ):
         raise ValueError(_BAD_ID)
     return value

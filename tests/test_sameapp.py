@@ -374,9 +374,10 @@ def test_an_installer_older_than_intune_only_warns(client, sample):
     assert result["existing"] is None
 
 
-def test_a_failing_lookup_does_not_block_a_new_app(client, sample, monkeypatch):
-    # The lookup fails, not the read of one app that checks access before the analysis.
-    monkeypatch.setattr(Graph, "probe_apps", lambda self: None)
+def test_a_failing_lookup_does_not_block_a_new_app(client, sample):
+    # A first upload proves an Intune role, kept for the session; only then the list fails
+    # (failing first, it would refuse the upload: no proof, no work).
+    upload(client, sample)
     client.app.state.intune.refuse_app_list = True
     result = upload(client, sample)["result"]
     assert result["match"]["candidates"] == []

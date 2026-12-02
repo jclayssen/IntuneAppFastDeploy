@@ -46,6 +46,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 | `src/iafd/windowsbuild.py`, `windowsbuildflow.py`, `windowsbuildweb.py`, `windowsbuildcheck.py`, `static/windowsbuild.js`, `static/windowsbuildparts.js` | Windows sub-tab: the thresholds from the catalog, the policy workflows (create, assign, apply), the routes, the daily automatic raise at sign-in, the page |
 | `src/iafd/windowsversions.py`, `windowsversionsweb.py`, `static/windowsversions.js`, `static/windowsversionsparts.js` | Windows versions sub-tab: the catalog and the devices read for every Windows version, patch level, state and flags (hotpatch, servers apart), the Windows Update status reports, the routes and the CSV export with its formula guard, the page |
 | `src/iafd/auth.py`, `web.py`, `jobs.py`, `store.py`, `config.py` | Sign-in, HTTP API, background jobs, local JSON stores, settings |
+| `src/iafd/intunerole.py` | Proof, by a small Graph read with the person's token, that they hold an Intune role before a route works without Graph (analysis, upload, local settings) |
 | `src/iafd/static/`, `src/iafd/locales/` | Single-page interface (vanilla JS, no build step) and its texts |
 | `tests/test_updaterule.py`, `test_updatepush.py`, `test_update_sweep.py`, `test_updaterules_web.py`, `test_update_store.py`, `test_devicegroups.py`, `test_dailycheck.py`, `tests/windows/Update-WingetPackage.Tests.ps1` | Tests of the update rules, the push, the sweep, their routes and store, the group helpers, the daily check, and the update script (Pester) |
 | `tests/test_windowsbuild*.py`, `tests/windowsbuild_data.py` | Tests of the Windows build thresholds, policy workflows, store, routes and daily check, and their shared data |
@@ -67,7 +68,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 ## Git and GitHub
 
-- `main` is protected: changes go through a pull request with the `test` and `image` checks green and no high-severity CodeQL alert.
+- `main` is protected (`.github/rulesets/protect-main.json`, applied by hand to the repository): changes go through a pull request, up to date with `main`, with the `test`, `image`, `windows-scripts` and `https` checks green and no high-severity CodeQL alert. The image is published from `main` only.
 - Open pull requests as drafts. Do not merge without the maintainer asking for it.
 - A pull request says what was tested and, separately, what was not verified.
 

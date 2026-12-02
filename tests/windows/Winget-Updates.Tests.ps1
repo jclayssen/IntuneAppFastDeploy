@@ -120,6 +120,7 @@ BeforeAll {
     # The real Invoke-Winget under another name: a mock of Invoke-Winget hands it the runs
     # it does not replace (Pester 6 has no fall-through to the mocked command).
     ${function:Invoke-RealWinget} = ${function:Invoke-Winget}
+    ${function:New-RealPrivateFolder} = ${function:New-PrivateFolder}
 
     # winget for the user: the fake as the App Execution Alias of a local app data folder.
     $script:Local = Join-Path $script:Work 'Local'
@@ -222,14 +223,12 @@ Describe 'Collecting the updates' {
 
     It 'counts cut Ids as skipped when the folder of the export cannot be made' {
         Set-WingetFake -Folder $script:FakeFolder -Output (Join-Path $script:Fixtures 'upgrade-truncated-en.txt') -Version 'v1.29.380' -Export (Join-Path $script:Fixtures 'export.json')
-        # The temporary folder is a file: no folder can be made in it.
-        $file = New-TextFile -Text 'not a folder'
-        $saved = $env:TMP
-        $env:TMP = $file
-        try {
-            $report = Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | ConvertFrom-Json
-        }
-        finally { $env:TMP = $saved }
+        # The export goes in a folder only SYSTEM, the administrators and this account can
+        # open (New-PrivateFolder); here it cannot be made.
+        Mock New-PrivateFolder { New-RealPrivateFolder -Prefix $Prefix }
+        Mock New-PrivateFolder -ParameterFilter { $Prefix -eq 'iafd-winget-' } -MockWith { throw 'no folder' }
+        $report = Invoke-Collector -WingetPath $script:Fake -Scope machine -TimeoutSeconds 30 | ConvertFrom-Json
+        Should -Invoke New-PrivateFolder -ParameterFilter { $Prefix -eq 'iafd-winget-' } -Times 1 -Exactly
         $report.PSObject.Properties.Name -contains 'e' | Should -BeFalse
         @($report.n, $report.x, $report.t) -join ',' | Should -Be '4,3,0'
         @($report.u).Count | Should -Be 1
