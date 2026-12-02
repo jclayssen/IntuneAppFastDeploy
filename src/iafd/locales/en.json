@@ -763,7 +763,7 @@
   "updates.confirm_line": "{name} ({scope}) → {version}: {count} device(s)",
   "updates.confirm_extend": "adds devices to the existing rule",
   "updates.confirm_extend_kept": "adds devices to the existing rule without raising its version: no second device reports this one",
-  "updates.confirm_hint": "Each application becomes a required Intune application aimed at a group of these devices. Its rule ends by itself once every device is updated, or after 30 days.",
+  "updates.confirm_hint": "Each application becomes a required Intune application aimed at a group of these devices. Its rule ends by itself once every device is updated, or after 30 days: the tool checks this when an administrator signs in, so a rule stays in Intune while nobody signs in, or if the config folder that holds it is lost.",
   "updates.push": "Push the updates",
   "updates.progress_title": "Pushing the updates",
   "updates.progress_waiting": "Waiting",

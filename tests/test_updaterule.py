@@ -108,6 +108,16 @@ def test_description_starts_with_marker_and_cleans_name():
     assert len(updaterule.description(CONFIG, "x" * 5000)) <= 1000
 
 
+def test_description_says_what_the_automatic_end_depends_on():
+    # The 30 days are counted by the tool, not by Intune: an administrator must sign in,
+    # and the config folder that holds the rule must still be there. Said right after the
+    # marker, so that a long reported name never cuts it.
+    text = updaterule.description(CONFIG, "x" * 5000)
+    rest = text.removeprefix(updaterule.MARKER)
+    assert rest.startswith(" The tool ends it when an administrator signs in,")
+    assert "config folder still holds the rule." in rest.split("Brings")[0]
+
+
 def test_names():
     assert updaterule.nickname(CONFIG, "12345678-aaaa") == "iafd-update-git-git-12345678"
     assert updaterule.group_name(CONFIG) == "IntuneAppFastDeploy update - Git.Git (user)"

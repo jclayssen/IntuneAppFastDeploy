@@ -211,6 +211,8 @@ One file is enough: `docker-compose.yml`. There is nothing to clone or build.
 
 The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`), the winget update rules and their history (`config/updates.json`), the settings and history of the Windows build policy (`config/windowsbuild.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file.
 
+Downloads and packages being built go to a Docker volume named `tmp` (the container's `/tmp`), on disk since an installer can weigh several GB. It holds nothing to back up. The rest of the container is read-only.
+
 After changing a setting in `docker-compose.yml`, run `docker compose up -d` again. To stop the tool:
 
 ```bash
@@ -613,7 +615,7 @@ With WSUS you opened one console and saw which devices were missing which update
 
 ## Pending winget updates
 
-The **Updates** tab lists, per application, the updates that **winget** says are waiting on the devices, and how healthy that collection is. From the same page, an administrator allowed to create device groups pushes the updates picked: each application becomes a required Intune application aimed at a group of the devices that reported it, and its rule ends by itself once they are up to date, or after 30 days.
+The **Updates** tab lists, per application, the updates that **winget** says are waiting on the devices, and how healthy that collection is. From the same page, an administrator allowed to create device groups pushes the updates picked: each application becomes a required Intune application aimed at a group of the devices that reported it, and its rule ends by itself once they are up to date, or after 30 days. That end is the tool's doing, not Intune's: it is checked when an administrator signs in, from the `config` folder that holds the rule (see [Following and ending an update rule](#following-and-ending-an-update-rule)).
 
 <img src="docs/screenshots/en/23-updates.png" alt="Updates tab: the collection panel with the device and signed-in user scopes, then the applications with a pending update, their winget Id, scope, available version and number of devices" width="780">
 
@@ -689,7 +691,7 @@ The page of a rule shows its winget Id, scope, target version, the devices in th
 A rule also ends by itself, checked at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check, with that administrator's delegated rights (as for [one-off removals](#one-off-rules-end-themselves)):
 
 - **Every device updated**: every device stored in the rule is *Updated* or *Not applicable*;
-- **Expired after 30 days**: 30 days after the rule was created or last extended (devices added or target raised), whichever is later; the history says how many devices were still pending. Expiry does not depend on Intune's report being readable;
+- **Expired after 30 days**: 30 days after the rule was created or last extended (devices added or target raised), whichever is later; the history says how many devices were still pending. Expiry does not depend on Intune's report being readable, but it does need an administrator to sign in, and the rule to still be in `config/updates.json`: until then the application stays in Intune and keeps targeting its devices;
 - **Application deleted in Intune**: Intune answers that the application does not exist, and a second read confirms it.
 
 A rule whose report cannot be read is kept until the next check. A refusal (403) stops that day's check, which is tried again at the next sign-in. A rule with a device group is left for an administrator who can delete groups. A rule extended by a push while it is being judged is kept and judged again next time. If Intune refuses to delete the application, the rule stays and its assignment is put back. A group Entra ID refuses to delete is noted in the history (*delete it by hand*). The container log gets one INFO line per automatic end.
@@ -884,7 +886,7 @@ No other file is needed: the configuration of the HTTPS front door is inside `do
 
 If your organisation already has a reverse proxy (IIS, nginx, HAProxy, F5…), it can publish the tool instead of Caddy: the `app` service speaks plain HTTP on port 8080, and the `https` profile is not needed.
 
-1. If the proxy runs on another machine, publish the port on the address of the Docker server instead of `127.0.0.1`, and allow it in the firewall **from the proxy's address only**. Otherwise anyone on the network can reach the tool in plain HTTP, around the proxy.
+1. If the proxy runs on another machine, publish the port on the address of the Docker server instead of `127.0.0.1`, and allow it in the firewall **from the proxy's address only**. Otherwise anyone on the network can reach the tool in plain HTTP, around the proxy. Docker opens a published port ahead of `ufw` and `firewalld`: put that rule in the `DOCKER-USER` chain (see [HTTPS and the network](#https-and-the-network)).
 
    ```yaml
    ports:
@@ -932,7 +934,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 ### The `docker-compose.yml`
 
-- **Keep** what it already sets: `ports: "127.0.0.1:8080:8080"` (reachable from this machine only), `cap_drop: [ALL]`, `no-new-privileges:true`, and `user:` set to your own user, never `0:0`.
+- **Keep** what it already sets: `ports: "127.0.0.1:8080:8080"` (reachable from this machine only), `cap_drop: [ALL]`, `no-new-privileges:true`, `read_only: true` (nothing in the container can be changed while it runs, except `/config` and the `tmp` volume), the limits `mem_limit`, `pids_limit` and `ulimits`, and `user:` set to your own user, never `0:0`.
 - **`ALLOWED_USERS`**: fill it in, as a second list after the Entra assignment.
 - **`SESSION_HOURS`**: 8 to 12, not more.
 - **`DOWNLOAD_ALLOWED_NETWORKS`**: leave it empty, unless you have a software share; then list only its own network, not all of `10.0.0.0/8`.
@@ -945,6 +947,15 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 - As soon as anyone else uses the tool, start the [HTTPS front door](#running-on-a-server-with-https) and set `PUBLIC_URL` to `https://…`: this is also what makes the session cookie `Secure`.
 - **Certificate**: your own (internal PKI) in `./certs`, or Let's Encrypt if a public DNS name is wanted. With `internal`, install Caddy's root certificate on the administrators' machines; otherwise people learn to click through certificate warnings.
 - Open ports 443 and 80 only from the network of the administrators, never the whole network. Never open port 8080, except to a [reverse proxy on another machine](#behind-a-reverse-proxy-you-already-have), from its address only.
+- **Docker goes around the firewall of the machine.** A published port is opened by Docker's own rules, which pass before those of `ufw` or `firewalld`: a rule there that closes 80 or 443 does not apply to the `https` service, which listens on every address of the server (`"80:80"`, `"443:443"`). Do one or both:
+  - publish the ports on one address only, the one the administrators reach: `"10.0.0.12:443:443"` and `"10.0.0.12:80:80"` in the `https` service;
+  - filter by source in the `DOCKER-USER` chain, which Docker keeps for your own rules and goes through first. With Docker's default iptables rules, for example, to let only the administrators' network `10.0.20.0/24` open a connection to the ports published on `eth0`:
+
+    ```bash
+    sudo iptables -I DOCKER-USER -i eth0 -p tcp -m conntrack --ctstate NEW -m multiport --dports 80,443 ! -s 10.0.20.0/24 -j DROP
+    ```
+
+    Only new connections are matched, so the answers to the tool's own requests (Microsoft Graph, downloads) still come in. Like any iptables rule, it is lost at restart unless saved (`netfilter-persistent save` on Debian and Ubuntu). Docker's [Packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/) explains it, and what to do with `ufw`, `firewalld` or nftables.
 - Behind Caddy, set `FORWARDED_ALLOW_IPS: "172.16.0.0/12"` (the Docker network) if you want the real address of each visitor in the log. Never `*`.
 - **Never on the Internet.** For remote access, use a VPN or Microsoft Entra application proxy, with the Conditional Access policy above.
 
@@ -968,7 +979,7 @@ Add your critical software to `protected.txt` (antivirus or EDR, VPN client, man
 
 ### Keeping watch
 
-- Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): the image is rebuilt every week with the fixes of its base system.
+- Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): each new image carries the security fixes of its base system merged until then.
 - Look at `docker compose logs app` now and then, and at the **Intune and Entra audit logs**: new applications, assignments, changes to groups. Every action of the tool appears there under the name of the person who made it.
 - Restarting the container signs everyone out and drops every token. It is meant to: do it if you suspect a problem.
 
@@ -985,8 +996,9 @@ You can schedule it (Windows Task Scheduler, cron) if you want it to happen with
 How new images are produced, for whoever maintains the repository (or a fork):
 
 - Dependencies are declared as minimum versions in `pyproject.toml`. The exact versions that passed the tests are recorded in `uv.lock`, a generated file nobody edits by hand.
-- **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
-- Each merge into `main` publishes a new image. The image is also rebuilt every Monday so the base system receives its security patches even when nothing else changed.
+- **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version (once it has been out for 7 days, so a broken or withdrawn release is not proposed), when a base image of the `Dockerfile` (pinned to a digest) is rebuilt with security patches, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
+- Each merge into `main` publishes a new image. The base images are pinned to a digest, so the security patches of the base system reach the image through those Renovate pull requests, after the tests. The image is also rebuilt from scratch every Monday, on the same pinned base images.
+- Each published image carries, in the registry, its build provenance (the commit, each build step, the digest of each base image) and the list of the packages it contains (SBOM). To read them: `docker buildx imagetools inspect ghcr.io/jclayssen/intuneappfastdeploy:latest --format '{{ json .Provenance }}'` (or `.SBOM`). They are not signed.
 - **CodeQL** scans the tool's own code on each change.
 - The **Security scans** workflow adds free scanners, on each change and every Monday: zizmor (mistakes in the workflow files), Semgrep (risky code patterns), gitleaks (a secret committed at any time in the history), OSV-Scanner (a dependency in `uv.lock` with a known flaw) and Grype (a package of the image with a known flaw that a newer version fixes). Their results go to **Security → Code scanning**, which only the maintainers see; none of them blocks a pull request.
 - The HTTPS front door uses the official `caddy:2-alpine` image, which follows Caddy 2.x: each new release reaches the servers with `docker compose pull`, without a pull request. The **HTTPS front door** workflow starts `docker-compose.yml` with the `https` profile on each pull request and every Monday, and goes through Caddy to the tool (certificate from Caddy's authority, HSTS header, redirect from HTTP): a Caddy release that breaks it shows there.
@@ -1007,7 +1019,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
 | *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration (`DeviceManagementScripts.*` now opens the [Scripts](#detection-and-remediation-scripts) tab). |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
-| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours (checked as its bytes arrive, so a server sending a byte now and then is stopped too), at most 2 files sent from a computer are received at a time, each only if the disk has room for its announced size, and each download books three times the size of its installer on the disk (the file, its zip and its encrypted copy): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB. The MSI tables read during the analysis are also capped, and an MSI is read in a process of its own, stopped past 2 minutes (and, on Linux, 1 GB of memory): a crafted package stops that process, not the tool. `docker-compose.yml` also limits the container to 2 GB of memory and 512 processes (`mem_limit`, `pids_limit`). |
+| `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours (checked as its bytes arrive, so a server sending a byte now and then is stopped too), at most 2 files sent from a computer are received at a time, each only if the disk has room for its announced size, and each download books three times the size of its installer on the disk (the file, its zip and its encrypted copy): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB. The MSI tables read during the analysis are also capped, and an MSI is read in a process of its own, stopped past 2 minutes (and, on Linux, 1 GB of memory): a crafted package stops that process, not the tool. `docker-compose.yml` also limits the container to 2 GB of memory, 512 processes and 4096 open files (`mem_limit`, `pids_limit`, `ulimits`). |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
 | `MAX_BUSY_JOBS` | `8` | Downloads and publications the server runs at once, all people together. A new one beyond it is refused with a message asking to try again in a few minutes. Raise it only if the server has the disk, memory and bandwidth for it. |
 | `SESSION_HOURS` | `12` | Hours before a new sign-in is required. |
