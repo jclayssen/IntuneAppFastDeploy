@@ -94,6 +94,26 @@ def test_an_upload_without_the_applications_of_intune_is_refused_before_its_body
     assert read == []
 
 
+def test_an_intune_failure_refuses_an_upload_before_its_body_is_read(client):
+    """Graph failing (not refusing) is answered by the middleware as the routes answer it."""
+    read = []
+
+    def chunks():
+        read.append(1)
+        yield b"x" * 1024
+
+    client.app.state.intune.refuse_app_list = True
+    response = client.post(
+        "/api/analyze/upload",
+        content=chunks(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["error"] == {"code": "error.graph", "detail": "Unavailable: "}
+    assert read == []
+
+
 # ------------------------------------------- applications that belong to a rule
 
 

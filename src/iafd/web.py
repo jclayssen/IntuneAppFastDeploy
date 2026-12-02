@@ -39,7 +39,7 @@ from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
-from .jobs import Job, JobLimitError, JobManager, describe_error
+from .jobs import Job, JobLimitError, JobManager, describe_error, describe_graph_error
 from .msi import MsiError
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
@@ -187,16 +187,21 @@ def create_app(
         )
         return JSONResponse({"error": detail}, status_code=exc.status_code)
 
-    def known_error(_: Request, exc: Exception) -> JSONResponse:
-        error = describe_error(exc)
+    def error_answer(error: dict) -> JSONResponse:
+        """The answer to an error already described as a translation key plus detail."""
         status = 400
         if error["code"] == "error.session_expired":
             status = 401
-        elif isinstance(exc, JobLimitError):
-            status = {"error.too_many_jobs": 429, "error.server_busy": 503}.get(error["code"], 507)
         elif error["code"] in ("error.graph", "error.graph_forbidden"):
             status = 502
         return JSONResponse({"error": error}, status_code=status)
+
+    def known_error(_: Request, exc: Exception) -> JSONResponse:
+        error = describe_error(exc)
+        if isinstance(exc, JobLimitError):
+            status = {"error.too_many_jobs": 429, "error.server_busy": 503}.get(error["code"], 507)
+            return JSONResponse({"error": error}, status_code=status)
+        return error_answer(error)
 
     for known in (
         FormError,
@@ -222,8 +227,14 @@ def create_app(
                 await run_in_threadpool(can_read_apps, session)
             except HTTPException as exc:
                 return http_error(request, exc)
-            except (GraphError, AuthError) as exc:
-                return known_error(request, exc)
+            except GraphError as exc:
+                # The handlers of the app do not see what a middleware raises. These two
+                # errors are described from their own fields only: describe_error has
+                # str(exc) branches for other types, which CodeQL follows to the answer
+                # (py/stack-trace-exposure).
+                return error_answer(describe_graph_error(exc))
+            except AuthError as exc:
+                return error_answer({"code": exc.code, "detail": exc.detail})
         return await call_next(request)
 
     @app.middleware("http")
