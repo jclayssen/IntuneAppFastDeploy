@@ -7,7 +7,7 @@ A small Docker web tool that publishes and updates Win32 applications (MSI/EXE) 
 ## Commands
 
 ```bash
-uv sync                                          # install the locked dependencies
+uv sync                                          # install the locked dependencies (on the Python of .python-version, the image's)
 uv run pytest                                    # all Python tests
 uv run ruff check . && uv run ruff format .      # lint and format (CI checks both)
 uv run python -m tests.demo                      # the interface on http://localhost:8080, fake Intune, no sign-in
