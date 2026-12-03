@@ -5,6 +5,7 @@ import logging
 import pytest
 
 from iafd.auth import Session
+from iafd.automationstore import AutomationStore
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS
 from iafd.dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult
 
@@ -76,3 +77,89 @@ def test_start_failure_resets_running():
     with pytest.raises(RuntimeError):
         probe.on_sign_in(make_session())
     assert probe.running is False
+
+
+# --------------------------------------------------------------------------- with the store
+
+
+def attached(tmp_path, completed: bool = True) -> Probe:
+    probe = Probe(completed)
+    probe.attach("probe", AutomationStore(tmp_path / "config"))
+    return probe
+
+
+def test_a_check_done_before_a_restart_is_not_run_again(tmp_path):
+    probe = attached(tmp_path)
+    assert probe.on_sign_in(make_session()) is True
+
+    restarted = attached(tmp_path)  # a new container reads the same folder
+    restarted.now = probe.now + 3600
+    assert restarted.on_sign_in(make_session()) is False
+    restarted.now = probe.now + CHECK_INTERVAL
+    assert restarted.on_sign_in(make_session()) is True
+
+
+def test_a_disabled_check_does_not_start_at_sign_in(tmp_path):
+    probe = attached(tmp_path)
+    probe.automations.set_enabled("probe", False, "admin@example.com", "now")
+
+    assert probe.on_sign_in(make_session()) is False
+    assert probe.run_now(make_session()) == "disabled"
+    assert probe.runs == 0
+
+
+def test_each_check_is_recorded_with_who_started_it(tmp_path):
+    probe = attached(tmp_path)
+    probe.on_sign_in(make_session())
+    failing = attached(tmp_path, completed=False)
+    failing.run_now(make_session())
+
+    runs = probe.automations.runs()
+    assert [run["result"] for run in runs] == ["incomplete", "done"]
+    assert [run["trigger"] for run in runs] == ["run_now", "sign_in"]
+    assert runs[1]["automation"] == "probe"
+    assert runs[1]["actor"] == "delegated:admin@example.com"
+    assert runs[1]["started"] and runs[1]["ended"]
+
+
+def test_an_unexpected_error_is_recorded_without_the_message(tmp_path):
+    probe = attached(tmp_path)
+
+    def run(session):
+        raise RuntimeError("token=secret")
+
+    probe.run = run
+    probe.on_sign_in(make_session())
+
+    (entry,) = probe.automations.runs()
+    assert entry["result"] == "error"
+    assert "secret" not in str(entry)
+    assert probe.automations.last_done("probe") is None
+
+
+def test_run_now_ignores_the_daily_gate_but_not_a_running_check(tmp_path):
+    probe = attached(tmp_path)
+    assert probe.on_sign_in(make_session()) is True
+    assert probe.run_now(make_session()) == "started"
+    assert probe.runs == 2
+
+    probe.start = lambda fn: None  # the thread never ends
+    assert probe.run_now(make_session()) == "started"
+    assert probe.run_now(make_session()) == "running"
+
+
+def test_run_now_needs_the_feature(tmp_path):
+    probe = attached(tmp_path)
+
+    assert probe.run_now(make_session(BASE_PERMISSION)) == "locked"
+    assert probe.runs == 0
+
+
+def test_an_unreadable_store_never_breaks_the_sign_in(tmp_path):
+    probe = attached(tmp_path)
+    probe.automations.path.parent.mkdir(parents=True)
+    probe.automations.path.write_text("{broken", encoding="utf-8")
+
+    assert probe.on_sign_in(make_session()) is True  # falls back to memory
+    assert probe.runs == 1
+    assert probe.on_sign_in(make_session()) is False  # the gate held in memory

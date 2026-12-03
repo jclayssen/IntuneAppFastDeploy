@@ -1,7 +1,9 @@
 """The once-a-day gate shared by the rule sweeps.
 
-The tool runs nothing on a schedule and keeps no token of its own: a check uses the
-delegated token of the administrator who just signed in, at most once a day.
+The tool keeps no token of its own: a check uses the delegated token of the administrator
+who just signed in, at most once a day, or of the one who clicks **Run now** on the
+Automations page. Attached to the automation store (``attach``), a check can be switched
+off, remembers when it last completed across restarts, and records each run.
 """
 
 from __future__ import annotations
@@ -11,10 +13,14 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+from .actor import Actor
 from .auth import AuthError, Session
+from .automationstore import AutomationStore
 from .config import missing_permissions
 from .graph import GraphError
+from .store import StoreError
 
 CHECK_INTERVAL = 24 * 3600  # seconds between two completed checks
 
@@ -25,6 +31,10 @@ class SweepResult:
 
     completed: bool
     ended: list[dict]
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def reason(exc: Exception) -> str:
@@ -48,39 +58,115 @@ class DailyCheck:
         ).start()
         self.running = False
         self.last_done: float | None = None
+        self.automation_id = ""
+        self.automations: AutomationStore | None = None
         self._lock = threading.Lock()
+
+    def attach(self, automation_id: str, store: AutomationStore) -> None:
+        """Keep the switch, the last completed check and the runs in the automation store."""
+        self.automation_id = automation_id
+        self.automations = store
+
+    def enabled(self) -> bool:
+        if self.automations is None:
+            return True
+        try:
+            return self.automations.is_enabled(self.automation_id)
+        except StoreError as exc:
+            self.logger.warning("%s check: automations file unreadable (%s)", self.subject, exc)
+            return True
+
+    def _last_done(self) -> float | None:
+        """The later of what this process saw and what the store kept."""
+        stored = None
+        if self.automations is not None:
+            try:
+                stored = self.automations.last_done(self.automation_id)
+            except StoreError as exc:
+                self.logger.warning("%s check: automations file unreadable (%s)", self.subject, exc)
+        known = [value for value in (self.last_done, stored) if value is not None]
+        return max(known) if known else None
 
     def on_sign_in(self, session: Session) -> bool:
         """Start a check for this new session when one is due; True when it started."""
-        if missing_permissions(self.feature, session.permissions):
+        if missing_permissions(self.feature, session.permissions) or not self.enabled():
             return False
+        return self._start(session, "sign_in", daily=True) == "started"
+
+    def run_now(self, session: Session) -> str:
+        """Start a check now, whatever the time of the last one: ``started``, ``running``
+        (one is in progress), ``disabled`` or ``locked`` (the session lacks the feature)."""
+        if missing_permissions(self.feature, session.permissions):
+            return "locked"
+        if not self.enabled():
+            return "disabled"
+        return self._start(session, "run_now", daily=False)
+
+    def _start(self, session: Session, trigger: str, daily: bool) -> str:
         with self._lock:
             if self.running:
-                return False
-            if self.last_done is not None and self.clock() - self.last_done < CHECK_INTERVAL:
-                return False
+                return "running"
+            last = self._last_done() if daily else None
+            if last is not None and self.clock() - last < CHECK_INTERVAL:
+                return "not_due"
             self.running = True
         try:
-            self.start(lambda: self._check(session))
+            self.start(lambda: self._check(session, trigger))
         except Exception:
             with self._lock:
                 self.running = False
             raise
-        return True
+        return "started"
 
-    def _check(self, session: Session) -> None:
+    def _check(self, session: Session, trigger: str = "sign_in") -> None:
+        started = self.clock()
         completed = False
+        result = "error"
+        count = 0
         try:
-            completed = self.run(session).completed
+            outcome = self.run(session)
+            completed = outcome.completed
+            count = len(outcome.ended)
+            result = "done" if completed else "incomplete"
         except Exception:
             self.logger.exception(
                 "The check of the %s rules stopped on an unexpected error", self.subject
             )
         finally:
+            ended = self.clock()
             with self._lock:
                 if completed:
-                    self.last_done = self.clock()
+                    self.last_done = ended
                 self.running = False
+            self._record(session, trigger, started, ended, result, count, completed)
+
+    def _record(
+        self,
+        session: Session,
+        trigger: str,
+        started: float,
+        ended: float,
+        result: str,
+        count: int,
+        completed: bool,
+    ) -> None:
+        if self.automations is None:
+            return
+        entry = {
+            "automation": self.automation_id,
+            "actor": Actor.of_session(session).label(),
+            "trigger": trigger,
+            "started": _iso(started),
+            "ended": _iso(ended),
+            "result": result,
+            "count": count,
+        }
+        try:
+            if completed:
+                self.automations.mark_done(self.automation_id, ended)
+            self.automations.record_run(entry)
+        except StoreError as exc:
+            self.logger.warning("%s check not recorded: %s", self.subject, exc)
 
     def run(self, session: Session) -> SweepResult:
         raise NotImplementedError
