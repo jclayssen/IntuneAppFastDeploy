@@ -150,10 +150,10 @@ class DailyCheck:
             )
         finally:
             ended = self.clock()
-            entry = None
+            entry = self._entry(session, trigger, started, ended, result, count)
             try:
                 # Recorded before the check counts as over: whoever sees it idle sees its run.
-                entry = self._record(session, trigger, started, ended, result, count, completed)
+                self._record(entry, completed, ended)
             except Exception:
                 self.logger.exception("The %s check could not be recorded", self.subject)
             finally:
@@ -161,14 +161,15 @@ class DailyCheck:
                     if completed:
                         self.last_done = ended
                     self.running = False
-        # Told once the check is over: a slow mail server never keeps it "running".
-        if entry is not None and self.on_run is not None:
+        # Told once the check is over, even when its record failed: a slow mail server
+        # never keeps it "running", and a broken disk never hides a failed run.
+        if self.on_run is not None:
             try:
                 self.on_run(entry)
             except Exception:
                 self.logger.exception("The %s check could not be notified", self.subject)
 
-    def _record(
+    def _entry(
         self,
         session: Session,
         trigger: str,
@@ -176,26 +177,31 @@ class DailyCheck:
         ended: float,
         result: str,
         count: int,
-        completed: bool,
-    ) -> dict | None:
-        if self.automations is None:
-            return None
-        entry = {
+    ) -> dict:
+        """What the history keeps of a run; built whatever happened to the run."""
+        try:
+            actor = Actor.of_session(session).label()
+        except Exception:
+            actor = "delegated:"
+        return {
             "automation": self.automation_id,
-            "actor": Actor.of_session(session).label(),
+            "actor": actor,
             "trigger": trigger,
             "started": _iso(started),
             "ended": _iso(ended),
             "result": result,
             "count": count,
         }
+
+    def _record(self, entry: dict, completed: bool, ended: float) -> None:
+        if self.automations is None:
+            return
         try:
             if completed:
                 self.automations.mark_done(self.automation_id, ended)
             self.automations.record_run(entry)
         except StoreError as exc:
             self.logger.warning("%s check not recorded: %s", self.subject, exc)
-        return entry
 
     def run(self, session: Session) -> SweepResult:
         raise NotImplementedError

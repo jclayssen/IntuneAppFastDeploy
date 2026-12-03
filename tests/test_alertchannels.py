@@ -513,3 +513,33 @@ def test_build_gives_every_channel_in_order(cert_file):
     channels = alertchannels.build(settings(), {})
     assert list(channels) == ["smtp", "graph_mail", "teams", "webhook"]
     assert [channel.needs_recipients for channel in channels.values()] == [True, True, False, False]
+
+
+def test_a_server_that_hangs_up_on_quit_still_counts_as_sent():
+    server = SmtpServer(fail_on="quit", error=smtplib.SMTPServerDisconnected("bye"))
+    smtp(server).send(message(), ["it@contoso.com"])
+    assert len(server.sent) == 1
+    assert server.calls[-1] == ("close",)
+
+
+def test_a_port_that_is_not_ascii_digits_is_named_not_raised():
+    assert smtp(SmtpServer(), SMTP_PORT="²").missing() == ["SMTP_PORT"]
+
+
+@pytest.mark.parametrize("address", ["a%b@contoso.com", "a!b@contoso.com", "a/b@contoso.com"])
+def test_routing_characters_are_refused_in_an_address(address):
+    assert not valid_address(address)
+
+
+def test_a_url_httpx_cannot_read_is_an_alert_error():
+    import httpx
+
+    def handler(request):
+        raise httpx.InvalidURL("bad")
+
+    channel = WebhookChannel(
+        {"NOTIFY_WEBHOOK_URL": HOOK_URL}, transport=httpx.MockTransport(handler)
+    )
+    with pytest.raises(AlertError) as raised:
+        channel.send(message(), [])
+    assert raised.value.code == "error.alert_unreachable"

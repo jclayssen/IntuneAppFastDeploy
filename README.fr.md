@@ -860,7 +860,8 @@ Si deux conteneurs reçoivent le même dossier `config`, un seul fait le passage
 L'outil envoie un message quand une automatisation s'arrête sur une erreur, au plus une fois par jour pour chaque automatisation et chaque canal. Il en envoie aussi un quand le certificat de l'[inscription mail](#linscription-mail) expire dans 30 jours ou moins, de nouveau 7 jours avant, et une fois expiré. Ouvrez **Automatisations → Régler les notifications**.
 
 - **Quatre canaux :** e-mail par SMTP, e-mail par Microsoft Graph, Microsoft Teams, et un webhook. Chacun se règle dans l'`environment:` du conteneur. La page l'indique comme *Configuré*, ou nomme les réglages qui manquent. Rien de secret n'est gardé dans `config` ni affiché sur la page. Tout réglage `X` ci-dessous peut aussi être lu dans un fichier, avec `X_FILE` (un secret Docker, monté en lecture seule).
-- **Sur la page :** pour chaque canal, activez-le, choisissez ses événements et, pour l'e-mail, ses destinataires (20 au plus). Choisissez ensuite la langue des messages, enregistrez, et cliquez sur **Envoyer un test**. Enregistrer et tester vérifient d'abord qu'Intune vous donne un rôle, comme les autres réglages. Un test par canal peut partir toutes les 30 secondes. Les réglages et le dernier résultat de chaque canal sont gardés dans `config/alerts.json`.
+- **Sur la page :** pour chaque canal, activez-le, choisissez ses événements et, pour l'e-mail, ses destinataires (20 au plus). Choisissez ensuite la langue des messages, enregistrez, et cliquez sur **Envoyer un test**. Ouvrir la page, enregistrer et tester vérifient d'abord qu'Intune vous donne un rôle, comme les autres réglages. Un canal accepte un test toutes les 30 secondes et 10 par heure. Les réglages et le dernier résultat de chaque canal sont gardés dans `config/alerts.json`.
+- **Un changement n'est jamais silencieux.** Quand quelqu'un enregistre un changement des canaux, les canaux actifs avant reçoivent un message qui dit qui l'a fait. Pour garder les e-mails dans votre organisation, listez ses domaines dans `NOTIFY_ALLOWED_DOMAINS` (par exemple `contoso.com,contoso.fr`) : tout autre destinataire est refusé à l'enregistrement et écarté à l'envoi.
 - **Un canal en échec** est réessayé la prochaine fois que la même alerte se présente. Il n'arrête jamais les autres canaux, ni l'automatisation. Son erreur s'affiche sous lui sur la page et dans `docker compose logs app`.
 
 #### E-mail par SMTP
@@ -886,16 +887,16 @@ Les e-mails par Office 365 ne demandent aucun mot de passe : une inscription d'a
    mkdir -p secrets
    openssl req -x509 -newkey rsa:3072 -sha256 -days 365 -nodes -subj "/CN=IntuneAppFastDeploy mail" -keyout mail.key -out mail.cer
    cat mail.key mail.cer > secrets/mail.pem && rm mail.key
-   chown 1000:1000 secrets/mail.pem && chmod 600 secrets/mail.pem
+   chown 1000:1000 secrets/mail.pem && chmod 400 secrets/mail.pem
    ```
 
-   Montez-le comme secret Docker (`secrets:` dans `docker-compose.yml`) et indiquez `MAIL_APP_CERT_FILE: /run/secrets/mail.pem`. Le fichier contient la clé privée, sans phrase secrète, et son certificat. Donnez-le à l'utilisateur `user:` de `docker-compose.yml`. L'outil prévient 30 jours avant l'expiration du certificat.
+   Montez-le comme secret Docker (`secrets:` dans `docker-compose.yml`) et indiquez `MAIL_APP_CERT_FILE: /run/secrets/mail.pem`. Le fichier contient la clé privée, sans phrase secrète, et son certificat. Sans Swarm, Docker monte le fichier tel qu'il est sur l'hôte, avec son propriétaire et ses droits : donnez-le à l'utilisateur `user:` de `docker-compose.yml`, lisible par lui seul. L'outil prévient 30 jours avant l'expiration du certificat.
 3. **L'autorisation la plus étroite**, pour le canal utilisé :
    - **SMTP :** **Autorisations des API → Ajouter une autorisation → API utilisées par mon organisation → Office 365 Exchange Online → Autorisations d'application → `SMTP.SendAsApp`**, puis **Accorder un consentement d'administrateur**. Dans Exchange Online PowerShell, enregistrez l'application et donnez-lui une seule boîte aux lettres. SMTP AUTH doit aussi être autorisé sur cette boîte :
 
      ```powershell
      New-ServicePrincipal -AppId <client id> -ObjectId <object id de l'application d'entreprise>
-     Add-MailboxPermission -Identity intune-tools@contoso.com -User <object id de l'application d'entreprise> -AccessRights FullAccess
+     Add-MailboxPermission -Identity intune-tools@contoso.com -User <object id de l'application d'entreprise> -AccessRights FullAccess -AutoMapping $false
      Set-CASMailbox -Identity intune-tools@contoso.com -SmtpClientAuthenticationDisabled $false
      ```
 
@@ -908,7 +909,12 @@ Les e-mails par Office 365 ne demandent aucun mot de passe : une inscription d'a
      Test-ServicePrincipalAuthorization -Identity <client id> -Resource intune-tools@contoso.com
      ```
 
-   Prenez l'*object id* dans **Applications d'entreprise**, pas dans **Inscriptions d'applications**.
+   Prenez l'*object id* dans **Applications d'entreprise**, pas dans **Inscriptions d'applications**. Vérifiez ensuite :
+   - l'inscription n'a aucune autre autorisation. Avec `Mail.Read`, IMAP, POP ou EWS en plus, le *FullAccess* ci-dessus lui permettrait de lire toute la boîte ;
+   - **Autorisations des API** ne montre pas `Mail.Send` de Microsoft Graph : un consentement resté dans Entra s'ajoute à l'étendue Exchange et permet d'envoyer au nom de toutes les boîtes ;
+   - `Test-ServicePrincipalAuthorization` sur une autre boîte répond que l'accès est refusé. Un changement d'étendue peut mettre un moment à s'appliquer.
+
+   Limiter l'expéditeur ne limite pas les destinataires : `NOTIFY_ALLOWED_DOMAINS`, ou une règle de flux de messagerie dans Exchange, s'en charge.
 
 #### Microsoft Teams
 
@@ -925,7 +931,7 @@ Dans Teams, ouvrez le menu **⋯** d'un canal → **Workflows**, et choisissez l
  "at": "2026-12-03T06:41:00Z", "test": false, "values": {"automation": "…", "time": "…", "who": "…"}}
 ```
 
-`event` vaut `failed`, `cert_expiring` ou `test`. Avec `NOTIFY_WEBHOOK_SECRET`, l'en-tête `X-IAFD-Signature` vaut `sha256=` suivi du HMAC-SHA256 de `<X-IAFD-Timestamp>.<corps>` avec ce secret. Vérifiez-le, et refusez un horodatage de plus de 5 minutes :
+`event` vaut `failed`, `cert_expiring`, `settings_changed` ou `test`. Avec `NOTIFY_WEBHOOK_SECRET`, l'en-tête `X-IAFD-Signature` vaut `sha256=` suivi du HMAC-SHA256 de `<X-IAFD-Timestamp>.<corps>` avec ce secret. Vérifiez-le, refusez un horodatage de plus de 5 minutes, et gardez l'`id` des messages déjà reçus pour refuser un message renvoyé. Seul le corps est signé : lisez l'événement dans le corps, pas dans l'en-tête `X-IAFD-Event`.
 
 ```python
 expected = (
@@ -1139,6 +1145,7 @@ Tous les réglages vont dans la section `environment:` du service `app` de `dock
 | `TEAMS_WORKFLOW_URL` | vide | URL du flux [Teams Workflows](#microsoft-teams) qui publie les notifications. |
 | `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | vide | [Webhook](#webhook) des notifications, en HTTPS seulement, et la clé de sa signature. |
 | `NOTIFY_ALLOWED_NETWORKS` | *(vide)* | Réseaux privés qu'un webhook de notification ou une URL Teams peut joindre, en CIDR séparés par des virgules. |
+| `NOTIFY_ALLOWED_DOMAINS` | *(vide : tous)* | Domaines de messagerie vers lesquels les notifications peuvent partir, séparés par des virgules. |
 | `X_FILE` | — | Tout réglage `X` des notifications peut être lu dans un fichier à la place (un secret Docker). |
 
 En dehors de `environment:`, trois autres lignes de `docker-compose.yml` peuvent être adaptées : `user:` (propriétaire du dossier `config` sous Linux), `ports:` (port local ; si vous le changez, changez aussi `PUBLIC_URL` et l'URI de redirection), et `SITE_ADDRESS` / `TLS` dans le service `https`.

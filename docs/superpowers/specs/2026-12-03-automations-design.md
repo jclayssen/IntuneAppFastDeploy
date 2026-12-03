@@ -206,7 +206,7 @@ The interactive flows use the same code through `publishflow.py`:
 
 Built in P2 under the name *alerts* (the locale prefix `notify` and the word *notifications* already name what Intune shows the people on the devices).
 
-- Events: `failed` (an automation run ended in error, keyed by its day) and `cert_expiring` (the certificate of the mail registration, at 30 and 7 days and once ended) in P2; `new_version`, `published`, `needs_info`, `blocked`, `promoted`, `winget_pushed` arrive with the automations that raise them (P5, P6). One message per (channel, event, automation, key), the key being a day, a version or a certificate's end; a channel that fails is tried again the next time.
+- Events: `failed` (an automation run ended in error, keyed by its day) and `cert_expiring` (the certificate of the mail registration, at 30 and 7 days and once ended) in P2; `new_version`, `published`, `needs_info`, `blocked`, `promoted`, `winget_pushed` arrive with the automations that raise them (P5, P6). One message per (channel, event, automation, key), the key being a day, a version or a certificate's end; a channel that fails is tried again the next time. A change to the channels is always announced (`settings_changed`) on the channels that were on before it, whatever their events; `NOTIFY_ALLOWED_DOMAINS` bounds the mail recipients.
 - Channels:
   - `smtp`: STARTTLS (default) or TLS, never in clear text; no sign-in (a relay), a password, or XOAUTH2 with the mail registration (`SMTP.SendAsApp`, Exchange service principal, one mailbox);
   - `teams`: Workflows webhook, `message` envelope with an Adaptive Card 1.4 of `RichTextBlock` / `TextRun` (no Markdown from a manifest);

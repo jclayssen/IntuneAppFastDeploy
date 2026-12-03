@@ -53,7 +53,7 @@ URL_LIMIT = 2048
 SUBJECT_LIMIT = 200
 TEXT_LIMIT = 2000
 _ADDRESS = re.compile(
-    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}"
+    r"[A-Za-z0-9._+'-]{1,64}"
     r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}",
     re.ASCII,
 )
@@ -99,7 +99,8 @@ class Channel(Protocol):
 
 
 def valid_address(text: object) -> bool:
-    """A bare mail address (``it@contoso.com``): no name, no list, nothing to inject."""
+    """A bare mail address (``it@contoso.com``): no name, no list, nothing to inject, and
+    none of the old routing characters (``%``, ``!``, ``/``) the standard still allows."""
     return isinstance(text, str) and len(text) <= 254 and bool(_ADDRESS.fullmatch(text))
 
 
@@ -304,7 +305,8 @@ class SmtpChannel:
             wrong.append("SMTP_FROM")
         security = (get("SMTP_SECURITY") or "starttls").lower()
         port_text = get("SMTP_PORT") or ("465" if security == "tls" else "587")
-        port = int(port_text) if port_text.isdigit() and 0 < int(port_text) < 65536 else 0
+        digits = re.fullmatch(r"[0-9]{1,5}", port_text)
+        port = int(port_text) if digits and 0 < int(port_text) < 65536 else 0
         if not port:
             wrong.append("SMTP_PORT")
         if security not in ("starttls", "tls"):
@@ -385,13 +387,18 @@ class SmtpChannel:
                 xoauth2 = f"user={values['username']}\x01auth=Bearer {token}\x01\x01"
                 client.auth("XOAUTH2", lambda challenge=None: xoauth2, initial_response_ok=True)
             client.send_message(mail, from_addr=values["sender"], to_addrs=to)
-            client.quit()
         except BaseException:
             try:
                 client.close()
             except Exception:  # noqa: S110 - closing after a failure; the first error counts
                 pass
             raise
+        # The message is with the server now: a server that hangs up on QUIT has still
+        # taken it, and counting it as failed would send it again.
+        try:
+            client.quit()
+        except (smtplib.SMTPException, OSError):
+            client.close()
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -417,7 +424,8 @@ def _post(
             status = response.status_code
     except DownloadError as exc:
         raise AlertError("error.alert_blocked", "") from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError) as exc:
+        # The type only: the text of these errors may hold the URL, a credential itself.
         raise AlertError("error.alert_unreachable", type(exc).__name__) from exc
     if not 200 <= status < 300:
         raise AlertError("error.alert_http", str(status))

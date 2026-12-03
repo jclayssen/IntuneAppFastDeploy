@@ -369,3 +369,148 @@ def test_no_certificate_set_means_nothing_to_announce(store):
     alerts = notifier(store, found, certificates=lambda: [("MAIL_APP_CERT_FILE", None)])
     alerts.check_expiry(NOW)
     assert found["teams"].sent == []
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_a_record_that_cannot_be_written_keeps_the_send_and_the_other_channels(store, monkeypatch):
+    found = channels()
+    turn_on(store, "teams")
+    turn_on(store, "webhook")
+
+    def unwritable(*args):
+        raise StoreError("error.config_not_writable")
+
+    monkeypatch.setattr(store, "mark_sent", unwritable)
+    assert notifier(store, found).emit(failed()) == {"teams": "sent", "webhook": "sent"}
+
+
+def test_a_list_that_cannot_be_read_sends_rather_than_loses_the_alert(store, monkeypatch):
+    found = channels()
+    turn_on(store, "teams")
+
+    def unreadable(*args):
+        raise StoreError("error.config_unreadable")
+
+    monkeypatch.setattr(store, "was_sent", unreadable)
+    assert notifier(store, found).emit(failed()) == {"teams": "sent"}
+
+
+def test_a_stored_address_that_is_not_valid_is_dropped_not_the_channel(store):
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(
+        json.dumps(
+            {
+                "settings": {
+                    "channels": {
+                        "smtp": {
+                            "enabled": True,
+                            "events": ["failed", "gone_event"],
+                            "to": ["it@contoso.com", "bad"],
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert store.settings()["channels"]["smtp"] == {
+        "enabled": True,
+        "events": ["failed"],
+        "to": ["it@contoso.com"],
+    }
+    assert store.path.with_name("alerts.json.bak").exists()
+
+
+def test_the_same_alert_raised_twice_at_once_goes_out_once(store):
+    import threading
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    class Slow(FakeChannel):
+        def send(self, message, recipients):
+            entered.set()
+            release.wait(5)
+            super().send(message, recipients)
+
+    found = channels(teams=Slow("teams"))
+    turn_on(store, "teams")
+    alerts = notifier(store, found)
+    outcomes = []
+    first = threading.Thread(target=lambda: outcomes.append(alerts.emit(failed())))
+    first.start()
+    entered.wait(5)
+    outcomes.append(alerts.emit(failed()))  # while the first one is still sending
+    release.set()
+    first.join(5)
+    assert len(found["teams"].sent) == 1
+    assert {"teams": "already"} in outcomes
+
+
+def test_a_slow_channel_does_not_hold_back_another_alert(store):
+    import threading
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    class Slow(FakeChannel):
+        def send(self, message, recipients):
+            if message.automation == "removal_sweep":
+                entered.set()
+                release.wait(5)
+            super().send(message, recipients)
+
+    found = channels(teams=Slow("teams"))
+    turn_on(store, "teams")
+    alerts = notifier(store, found)
+    first = threading.Thread(target=lambda: alerts.emit(failed()))
+    first.start()
+    entered.wait(5)
+    assert alerts.emit(failed(automation="update_sweep")) == {"teams": "sent"}
+    release.set()
+    first.join(5)
+
+
+def test_recipients_outside_the_allowed_domains_are_refused_and_never_sent_to(store):
+    env = {"NOTIFY_ALLOWED_DOMAINS": "contoso.com, Fabrikam.com"}
+    found = channels()
+    alerts = notifier(store, found, environ=env)
+    with pytest.raises(StoreError) as raised:
+        alerts.update_settings(
+            {"channels": {"smtp": {"enabled": True, "to": ["x@evil.example"]}}}, "admin", "now"
+        )
+    assert raised.value.args[0] == "error.alert_domain_not_allowed"
+    alerts.update_settings(
+        {"channels": {"smtp": {"enabled": True, "to": ["it@contoso.com", "ops@fabrikam.com"]}}},
+        "admin",
+        "now",
+    )
+    # A file edited by hand, or a list narrowed later: the address is left out at send time.
+    env["NOTIFY_ALLOWED_DOMAINS"] = "contoso.com"
+    alerts.emit(failed())
+    assert found["smtp"].sent[-1][1] == ["it@contoso.com"]
+
+
+def test_a_change_of_the_settings_is_told_to_the_channels_that_were_on(store):
+    found = channels()
+    turn_on(store, "teams", events=[])  # no event chosen: the notice goes anyway
+    alerts = notifier(store, found)
+    alerts.update_settings(
+        {"channels": {"teams": {"enabled": False}}}, "mallory@contoso.com", "now"
+    )
+
+    ((sent, _),) = found["teams"].sent
+    assert sent.event == "settings_changed"
+    assert "mallory@contoso.com" in sent.text
+    found["teams"].sent.clear()
+    alerts.update_settings({"language": "fr"}, "admin@contoso.com", "now")  # channels unchanged
+    assert found["teams"].sent == []
+
+
+def test_the_page_lists_a_channel_it_has_no_settings_for(store):
+    found = channels()
+    found["extra"] = FakeChannel("extra")
+    rows = notifier(store, found).describe()["channels"]
+    assert rows[-1]["id"] == "extra" and rows[-1]["enabled"] is False

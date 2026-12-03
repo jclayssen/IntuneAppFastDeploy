@@ -143,3 +143,29 @@ def test_no_answer_carries_a_secret(monkeypatch, tmp_path):
     assert page["smtp"]["configured"] is True
     assert page["teams"]["details"] == {"host": "prod-01.westeurope.logic.azure.com"}
     assert page["webhook"]["details"] == {"host": "hooks.contoso.com", "signed": True}
+
+
+def test_reading_the_page_needs_an_intune_role_too(client):
+    client.app.state.intune.no_intune_role = True
+    answer = client.get("/api/alerts")
+    assert answer.status_code == 403
+    assert error_of(answer) == "error.intune_role_required"
+
+
+def test_a_body_that_is_not_an_object_is_refused_with_a_key(client):
+    answer = client.put("/api/alerts", json=["smtp"])
+    assert answer.status_code == 400
+    assert error_of(answer) == "error.alert_bad_setting"
+
+
+def test_tests_on_one_channel_are_capped_per_hour(client, monkeypatch):
+    import iafd.alertsweb as alertsweb
+
+    monkeypatch.setattr(alertsweb, "TEST_COOLDOWN", 0.0)
+    monkeypatch.setattr(alertsweb, "TESTS_PER_HOUR", 2)
+    channels_of(client)
+    assert client.post("/api/alerts/teams/test").status_code == 200
+    assert client.post("/api/alerts/teams/test").status_code == 200
+    answer = client.post("/api/alerts/teams/test")
+    assert answer.status_code == 429
+    assert error_of(answer) == "error.alert_too_many_tests"

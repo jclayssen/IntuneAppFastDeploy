@@ -858,7 +858,8 @@ If two containers are given the same `config` folder, only one runs the daily pa
 The tool sends a message when an automation stops on an error, at most once a day for each automation and channel. It also sends one when the certificate of the [mail registration](#the-mail-registration) ends in 30 days or less, again 7 days before, and once it has ended. Open **Automations → Set up notifications**.
 
 - **Four channels:** e-mail through SMTP, e-mail through Microsoft Graph, Microsoft Teams, and a webhook. Each one is set in the `environment:` of the container. The page shows it as *Configured*, or names the settings still missing. Nothing secret is kept in `config` or shown on the page. Any setting `X` below can be read from a file instead, with `X_FILE` (a Docker secret, mounted read-only).
-- **On the page:** for each channel, turn it on, choose its events and, for e-mail, its recipients (20 at most). Then pick the language of the messages, save, and **Send a test**. Saving and testing first check that Intune gives you a role, like the other settings. One test per channel can be sent every 30 seconds. The settings and the last result of each channel are kept in `config/alerts.json`.
+- **On the page:** for each channel, turn it on, choose its events and, for e-mail, its recipients (20 at most). Then pick the language of the messages, save, and **Send a test**. Opening the page, saving and testing first check that Intune gives you a role, like the other settings. A channel takes one test every 30 seconds and 10 an hour. The settings and the last result of each channel are kept in `config/alerts.json`.
+- **A change is never silent.** When someone saves a change to the channels, the channels that were on before get a message naming who did it. To keep the e-mails inside your organisation, list its domains in `NOTIFY_ALLOWED_DOMAINS` (for example `contoso.com,contoso.fr`): any other recipient is refused when saving and left out when sending.
 - **A channel that fails** is tried again the next time the same alert comes. It never stops the other channels, nor the automation. Its error shows under it on the page and in `docker compose logs app`.
 
 #### E-mail through SMTP
@@ -884,16 +885,16 @@ Mail from Office 365 needs no password: an Entra app registration of its own sig
    mkdir -p secrets
    openssl req -x509 -newkey rsa:3072 -sha256 -days 365 -nodes -subj "/CN=IntuneAppFastDeploy mail" -keyout mail.key -out mail.cer
    cat mail.key mail.cer > secrets/mail.pem && rm mail.key
-   chown 1000:1000 secrets/mail.pem && chmod 600 secrets/mail.pem
+   chown 1000:1000 secrets/mail.pem && chmod 400 secrets/mail.pem
    ```
 
-   Mount it as a Docker secret (`secrets:` in `docker-compose.yml`) and set `MAIL_APP_CERT_FILE: /run/secrets/mail.pem`. The file holds the private key, without a passphrase, and its certificate. Use the `user:` of `docker-compose.yml` as its owner. The tool warns 30 days before the certificate ends.
+   Mount it as a Docker secret (`secrets:` in `docker-compose.yml`) and set `MAIL_APP_CERT_FILE: /run/secrets/mail.pem`. The file holds the private key, without a passphrase, and its certificate. Without Swarm, Docker mounts the file as it is on the host, with its owner and mode: give it to the `user:` of `docker-compose.yml`, readable by that user only. The tool warns 30 days before the certificate ends.
 3. **The narrowest permission**, for the channel you use:
    - **SMTP:** **API permissions → Add a permission → APIs my organization uses → Office 365 Exchange Online → Application permissions → `SMTP.SendAsApp`**, then **Grant admin consent**. In Exchange Online PowerShell, register the application and give it the one mailbox. SMTP AUTH must also be allowed on that mailbox:
 
      ```powershell
      New-ServicePrincipal -AppId <client id> -ObjectId <object id of the enterprise application>
-     Add-MailboxPermission -Identity intune-tools@contoso.com -User <object id of the enterprise application> -AccessRights FullAccess
+     Add-MailboxPermission -Identity intune-tools@contoso.com -User <object id of the enterprise application> -AccessRights FullAccess -AutoMapping $false
      Set-CASMailbox -Identity intune-tools@contoso.com -SmtpClientAuthenticationDisabled $false
      ```
 
@@ -906,7 +907,12 @@ Mail from Office 365 needs no password: an Entra app registration of its own sig
      Test-ServicePrincipalAuthorization -Identity <client id> -Resource intune-tools@contoso.com
      ```
 
-   Take the *object id* from **Enterprise applications**, not from **App registrations**.
+   Take the *object id* from **Enterprise applications**, not from **App registrations**. Then check:
+   - the registration holds no other permission. With `Mail.Read`, IMAP, POP or EWS added, the *FullAccess* above would let it read the whole mailbox;
+   - **API permissions** shows no Microsoft Graph `Mail.Send`: a consent left in Entra adds to the Exchange scope and lets it send as every mailbox;
+   - `Test-ServicePrincipalAuthorization` against another mailbox answers that the access is refused. A change of the scope can take a while to apply.
+
+   Limiting the sender does not limit who the mails go to: `NOTIFY_ALLOWED_DOMAINS`, or a mail flow rule in Exchange, does that.
 
 #### Microsoft Teams
 
@@ -923,7 +929,7 @@ In Teams, open the **⋯** menu of a channel → **Workflows**, and pick the tem
  "at": "2026-12-03T06:41:00Z", "test": false, "values": {"automation": "…", "time": "…", "who": "…"}}
 ```
 
-`event` is `failed`, `cert_expiring` or `test`. With `NOTIFY_WEBHOOK_SECRET`, the header `X-IAFD-Signature` is `sha256=` followed by the HMAC-SHA256 of `<X-IAFD-Timestamp>.<body>` with that secret. Check it, and refuse a timestamp older than 5 minutes:
+`event` is `failed`, `cert_expiring`, `settings_changed` or `test`. With `NOTIFY_WEBHOOK_SECRET`, the header `X-IAFD-Signature` is `sha256=` followed by the HMAC-SHA256 of `<X-IAFD-Timestamp>.<body>` with that secret. Check it, refuse a timestamp older than 5 minutes, and keep the `id` of the messages already taken to refuse one sent again. Only the body is signed: read the event from it, not from the `X-IAFD-Event` header.
 
 ```python
 expected = (
@@ -1137,6 +1143,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `TEAMS_WORKFLOW_URL` | empty | URL of the [Teams Workflows](#microsoft-teams) flow that posts the notifications. |
 | `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | empty | [Webhook](#webhook) of the notifications, HTTPS only, and the key of its signature. |
 | `NOTIFY_ALLOWED_NETWORKS` | *(empty)* | Private networks a notification webhook or Teams URL may reach, as CIDR separated by commas. |
+| `NOTIFY_ALLOWED_DOMAINS` | *(empty: any)* | Mail domains notifications may go to, separated by commas. |
 | `X_FILE` | — | Any setting `X` of the notifications can be read from a file instead (a Docker secret). |
 
 Outside `environment:`, three other lines of `docker-compose.yml` can be adapted: `user:` (owner of the `config` folder on Linux), `ports:` (local port; if you change it, change `PUBLIC_URL` and the redirect URI too), and `SITE_ADDRESS` / `TLS` in the `https` service.

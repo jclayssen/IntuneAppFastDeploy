@@ -65,6 +65,7 @@ services:
       # NOTIFY_WEBHOOK_URL: "https://n8n.contoso.com/webhook/iafd"
       # NOTIFY_WEBHOOK_SECRET_FILE: "/run/secrets/webhook_secret"
       # NOTIFY_ALLOWED_NETWORKS: "10.0.7.0/24"   # a receiver on your own network
+      # NOTIFY_ALLOWED_DOMAINS: "contoso.com"     # mail only to these domains
     # The files of the secrets above, readable by the user below (README).
     # Les fichiers des secrets ci-dessus, lisibles par l'utilisateur ci-dessous.
     # secrets: [mail.pem, teams_workflow_url]

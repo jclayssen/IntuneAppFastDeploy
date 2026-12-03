@@ -1155,5 +1155,10 @@
   "error.alert_smtp_failed": "Le serveur SMTP est injoignable, ou il a arrêté le message.",
   "error.alert_token": "Entra n'a pas donné de jeton à l'inscription mail : vérifiez son ID, son certificat et son autorisation.",
   "error.alert_certificate": "Le certificat de l'inscription mail est illisible : il faut un fichier PEM contenant la clé privée, sans phrase secrète, et son certificat.",
-  "error.alert_failed": "Le message n'a pas pu être envoyé."
+  "error.alert_failed": "Le message n'a pas pu être envoyé.",
+  "alerts.subject_settings_changed": "IntuneAppFastDeploy : les réglages des notifications ont changé",
+  "alerts.text_settings_changed": "{who} a changé les réglages des notifications le {time}. Ce canal recevait les notifications avant ce changement : vérifiez qu'il reçoit toujours ce qu'il faut.",
+  "alerts.summary_unreadable": "Les réglages des notifications sont illisibles.",
+  "error.alert_domain_not_allowed": "Un destinataire est hors des domaines autorisés par NOTIFY_ALLOWED_DOMAINS.",
+  "error.alert_too_many_tests": "Dix tests sont partis sur ce canal dans la dernière heure. Attendez un peu avant le suivant."
 }

@@ -13,8 +13,10 @@ const CHANNEL_KEYS = {
 };
 const AUTH_KEYS = { none: "alerts.auth_none", password: "alerts.auth_password", oauth: "alerts.auth_oauth" };
 const SECURITY_KEYS = { starttls: "alerts.security_starttls", tls: "alerts.security_tls" };
-// The same shape the server accepts: a bare address, nothing around it.
-const ADDRESS = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
+// The same shape the server accepts (alertchannels.valid_address): a bare address, nothing around it.
+const ADDRESS = /^[A-Za-z0-9._+'-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
+const ADDRESS_LIMIT = 254;
+const validAddress = (text) => text.length <= ADDRESS_LIMIT && ADDRESS.test(text);
 const MAX_RECIPIENTS = 20;
 
 export const channelName = (id) => t((CHANNEL_KEYS[id] || [id])[0]);
@@ -64,7 +66,11 @@ function channelPanel(row, events, state, form) {
   const [nameKey, hintKey] = CHANNEL_KEYS[row.id] || [row.id, row.id];
   const titleId = `alert-${row.id}-title`;
   const live = h("div", { "aria-live": "polite" });
-  const touched = () => form.touched();
+  // Only what was changed is sent: a channel left alone keeps what another person saved.
+  const touched = () => {
+    state.changed = true;
+    form.touched();
+  };
 
   const enabled = h("input", { type: "checkbox", checked: row.enabled, onchange: (event) => { state.enabled = event.target.checked; touched(); } });
   const checks = events.map((event) =>
@@ -87,7 +93,7 @@ function channelPanel(row, events, state, form) {
   let recipientsError = null;
   if (row.needs_recipients) {
     recipientsError = h("p", { class: "field-error", id: `alert-${row.id}-to-error`, "aria-live": "polite" });
-    const area = h("textarea", { id: `alert-${row.id}-to`, rows: 3, spellcheck: false, autocomplete: "off", "aria-describedby": recipientsError.id }, row.to.join("\n"));
+    const area = h("textarea", { id: `alert-${row.id}-to`, rows: 3, spellcheck: "false", autocomplete: "off", "aria-describedby": recipientsError.id }, row.to.join("\n"));
     area.oninput = () => {
       state.to = recipientsOf(area.value);
       recipientsError.replaceChildren();
@@ -96,7 +102,7 @@ function channelPanel(row, events, state, form) {
     };
     // Checked when the person leaves the field, not at each key: the message stays put while typing.
     area.onblur = () => {
-      const wrong = state.to.find((address) => !ADDRESS.test(address));
+      const wrong = state.to.find((address) => !validAddress(address));
       const text = wrong ? t("alerts.bad_address", { address: wrong }) : state.to.length > MAX_RECIPIENTS ? t("alerts.too_many", { count: MAX_RECIPIENTS }) : "";
       recipientsError.replaceChildren(text);
       if (text) area.setAttribute("aria-invalid", "true");
@@ -108,19 +114,28 @@ function channelPanel(row, events, state, form) {
     recipients = [...field(t("alerts.recipients"), area, t("alerts.recipients_hint")), recipientsError];
   }
 
+  const showLast = (page) => {
+    const fresh = page && page.channels.find((item) => item.id === row.id);
+    last.replaceChildren(lastLine(fresh && fresh.last));
+  };
   const test = button(t("alerts.test"), () => {
     const screen = currentScreen();
+    // busy() enables the button again when it ends: what was typed meanwhile still waits for Save.
     return busy(test, async () => {
       live.replaceChildren();
       try {
         const page = await api("POST", `/api/alerts/${encodeURIComponent(row.id)}/test`);
         if (screen !== currentScreen()) return;
-        const fresh = page.channels.find((item) => item.id === row.id);
-        last.replaceChildren(lastLine(fresh && fresh.last));
+        showLast(page);
         live.replaceChildren(h("p", { class: "notice ok", role: "status" }, t("alerts.test_sent", { channel: t(nameKey) })));
       } catch (error) {
-        if (screen === currentScreen()) live.replaceChildren(errorBox(error));
+        if (screen !== currentScreen()) return;
+        live.replaceChildren(errorBox(error));
+        // A failed test is recorded on the server as the channel's last result.
+        api("GET", "/api/alerts").then((page) => screen === currentScreen() && showLast(page), () => {});
       }
+    }).finally(() => {
+      test.disabled = form.dirty || !row.configured;
     });
   }, "small");
   test.disabled = !row.configured;
@@ -149,7 +164,14 @@ function channelPanel(row, events, state, form) {
 
 function languagePanel(page, state, form) {
   const languages = page.languages.map((code) => [code, t(`alerts.language_${code}`)]);
-  const choice = select(languages, page.language, { id: "alert-language", onchange: (event) => { state.language = event.target.value; form.touched(); } });
+  const choice = select(languages, page.language, {
+    id: "alert-language",
+    onchange: (event) => {
+      state.language = event.target.value;
+      state.languageChanged = true;
+      form.touched();
+    },
+  });
   return h(
     "section",
     { class: "panel", "aria-labelledby": "alert-language-title" },
@@ -171,14 +193,18 @@ function saveBar(page, state, form) {
     return busy(save, async () => {
       message.replaceChildren();
       const channels = Object.fromEntries(
-        Object.entries(state.channels).map(([id, channel]) => {
-          const sent = { enabled: channel.enabled, events: channel.events };
-          if (channel.to) sent.to = channel.to;
-          return [id, sent];
-        }),
+        Object.entries(state.channels)
+          .filter(([, channel]) => channel.changed)
+          .map(([id, channel]) => {
+            const sent = { enabled: channel.enabled, events: channel.events };
+            if (channel.to) sent.to = channel.to;
+            return [id, sent];
+          }),
       );
+      const changes = { channels };
+      if (state.languageChanged) changes.language = state.language;
       try {
-        await api("PUT", "/api/alerts", { language: state.language, channels });
+        await api("PUT", "/api/alerts", changes);
         if (screen === currentScreen()) showAlerts(t("alerts.saved"));
       } catch (error) {
         if (screen === currentScreen()) message.replaceChildren(errorBox(error));
@@ -209,7 +235,9 @@ export async function showAlerts(flash = null) {
     const form = {
       tests: [],
       pending: null,
+      dirty: false,
       touched() {
+        this.dirty = true;
         for (const test of this.tests) test.node.disabled = true;
         if (this.pending) this.pending.hidden = false;
       },
@@ -222,14 +250,16 @@ export async function showAlerts(flash = null) {
 }
 
 // The short panel of the Automations page: where notifications go, and the way to the page.
+// `page` is the answer of /api/alerts, or null when it could not be read.
 export function alertsSummary(page) {
-  if (!page) return null;
   const active = page ? page.channels.filter((row) => row.enabled && row.configured).map((row) => channelName(row.id)) : [];
+  let state = active.length ? t("alerts.summary_on", { channels: active.join(", ") }) : t("alerts.summary_none");
+  if (!page) state = t("alerts.summary_unreadable");
   return h(
     "section",
     { class: "panel", "aria-labelledby": "alert-summary-title" },
     h("h2", { id: "alert-summary-title" }, t("alerts.summary_title")),
-    h("p", {}, active.length ? t("alerts.summary_on", { channels: active.join(", ") }) : t("alerts.summary_none")),
+    h("p", { class: page ? "" : "muted" }, state),
     h("div", { class: "row" }, h("a", { href: "#/automations/alerts", class: "btn ghost" }, t("alerts.summary_open"))),
   );
 }

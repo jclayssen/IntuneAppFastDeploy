@@ -1155,5 +1155,10 @@
   "error.alert_smtp_failed": "The SMTP server could not be reached, or it stopped the message.",
   "error.alert_token": "Entra gave no token to the mail registration: check its id, its certificate and its permission.",
   "error.alert_certificate": "The certificate of the mail registration cannot be read: it needs a PEM file holding the private key, without a passphrase, and its certificate.",
-  "error.alert_failed": "The message could not be sent."
+  "error.alert_failed": "The message could not be sent.",
+  "alerts.subject_settings_changed": "IntuneAppFastDeploy: the notification settings were changed",
+  "alerts.text_settings_changed": "{who} changed the notification settings on {time}. This channel got the notifications before the change: check that it still gets what it should.",
+  "alerts.summary_unreadable": "The notification settings cannot be read.",
+  "error.alert_domain_not_allowed": "A recipient is outside the domains NOTIFY_ALLOWED_DOMAINS allows.",
+  "error.alert_too_many_tests": "Ten tests were sent on this channel in the last hour. Wait a little before the next one."
 }

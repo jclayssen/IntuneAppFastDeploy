@@ -36,6 +36,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import envsecrets
 from .alertchannels import AlertError, Channel, Message, one_line, valid_address
 from .store import StoreError, _back_up, _load_json, _read_json, _write_json
 
@@ -155,6 +156,39 @@ def _clean_channel(channel: str, changes: object, current: dict) -> dict:
     return cleaned
 
 
+def _stored_channel(channel: str, stored: object) -> tuple[dict, bool]:
+    """A channel as read from the file: what is not valid is left out, not the channel.
+
+    An address a later version refuses, or an event it no longer has, must not switch a
+    channel off without a word; True when something was left out (the file is backed up).
+    """
+    if not isinstance(stored, dict):
+        return _default_channel(), True
+    lost = not set(stored) <= {"enabled", "events", "to"}
+    enabled = stored.get("enabled", False)
+    if not isinstance(enabled, bool):
+        enabled, lost = False, True
+    events = stored.get("events", list(EVENTS))
+    if not isinstance(events, list):
+        events, lost = list(EVENTS), True
+    lost = lost or not set(events) <= set(EVENTS)
+    found = stored.get("to", [])
+    if not isinstance(found, list) or (found and channel not in MAIL_CHANNELS):
+        found, lost = [], True
+    kept: dict[str, str] = {}
+    for item in found:
+        if valid_address(item) and len(kept) < MAX_RECIPIENTS:
+            kept.setdefault(item.casefold(), item)
+        else:
+            lost = True
+    channel_settings = {
+        "enabled": enabled,
+        "events": [event for event in EVENTS if event in events],
+        "to": list(kept.values()),
+    }
+    return channel_settings, lost
+
+
 class AlertStore:
     """Read-modify-write under one lock: the page, the checks and the timer write."""
 
@@ -193,19 +227,11 @@ class AlertStore:
         found = stored.get("channels") if isinstance(stored.get("channels"), dict) else {}
         channels = {}
         for channel in CHANNELS:
-            default = _default_channel()
             if channel not in found:
-                channels[channel] = default
+                channels[channel] = _default_channel()
                 continue
-            stored_channel = found[channel]
-            if channel not in MAIL_CHANNELS and isinstance(stored_channel, dict):
-                # Written with an empty "to" like the others; a page never sends one.
-                if stored_channel.get("to", []) == []:
-                    stored_channel = {k: v for k, v in stored_channel.items() if k != "to"}
-            try:
-                channels[channel] = _clean_channel(channel, stored_channel, default)
-            except StoreError:
-                channels[channel], lost = default, True
+            channels[channel], dropped = _stored_channel(channel, found[channel])
+            lost = lost or dropped
         return {"language": language, "channels": channels}, lost
 
     def settings(self) -> dict:
@@ -288,25 +314,107 @@ class Notifier:
         public_url: str,
         certificates: Certificates | None = None,
         clock: Callable[[], float] = time.time,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
         self.store = store
         self.channels = dict(channels)
         self.public_url = public_url
         self.certificates = certificates or (lambda: [])
         self.clock = clock
-        # One alert at a time: the same alert raised twice at once still goes out once.
-        self._lock = threading.Lock()
+        self.environ = environ
+        # Alerts being sent, by fingerprint: the same alert raised twice at once goes out
+        # once, and a slow channel holds back no other alert.
+        self._inflight: set[str] = set()
+        self._inflight_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ recipients
+
+    def allowed_domains(self) -> frozenset[str]:
+        """``NOTIFY_ALLOWED_DOMAINS``: the only mail domains alerts may go to; empty: any."""
+        text = envsecrets.read("NOTIFY_ALLOWED_DOMAINS", self.environ)
+        return frozenset(part.strip().casefold() for part in text.split(",") if part.strip())
+
+    def _recipients(self, addresses: list[str]) -> list[str]:
+        domains = self.allowed_domains()
+        if not domains:
+            return list(addresses)
+        kept = [address for address in addresses if address.rsplit("@", 1)[1].casefold() in domains]
+        if len(kept) != len(addresses):
+            log.warning("alerts: recipients outside NOTIFY_ALLOWED_DOMAINS are left out")
+        return kept
+
+    def update_settings(self, changes: object, by: str, at: str) -> dict:
+        """Save the settings of the page, and tell the channels that were on: switching the
+        alerts off, or sending them elsewhere, is never silent."""
+        domains = self.allowed_domains()
+        if domains and isinstance(changes, dict) and isinstance(changes.get("channels"), dict):
+            for channel in changes["channels"].values():
+                found = channel.get("to") if isinstance(channel, dict) else None
+                for address in found if isinstance(found, list) else []:
+                    if not isinstance(address, str) or "@" not in address:
+                        continue  # the store refuses it with its own key
+                    if address.strip().rsplit("@", 1)[1].casefold() not in domains:
+                        raise StoreError("error.alert_domain_not_allowed")
+        before = self.store.settings()
+        saved = self.store.update_settings(changes, by, at)
+        if saved["channels"] != before["channels"]:
+            self._announce_change(before, by)
+        return saved
+
+    def _announce_change(self, before: dict, by: str) -> None:
+        now = self.clock()
+        alert = Alert(
+            "settings_changed",
+            str(uuid.uuid4()),
+            values={"who": by, "time": _iso(now)[:16].replace("T", " ") + " UTC"},
+            route="#/automations/alerts",
+        )
+        message = compose(alert, before["language"], self.public_url, now)
+        for name, channel in self.channels.items():
+            wanted = before["channels"].get(name, _default_channel())
+            if not wanted["enabled"] or channel.missing():
+                continue
+            recipients = self._recipients(wanted["to"]) if channel.needs_recipients else []
+            if channel.needs_recipients and not recipients:
+                continue
+            self._deliver(name, channel, message, recipients, now)
+
+    # ------------------------------------------------------------------ alerts
 
     def emit(self, alert: Alert) -> dict[str, str]:
         """Send an alert to every channel that wants it; never raises. Returns what
         happened per channel considered: sent, already, failed, not_configured,
         no_recipients."""
         try:
-            with self._lock:
-                return self._emit(alert)
+            return self._emit(alert)
         except Exception:
             log.exception("alerts: the %s alert could not be handled", alert.event)
             return {}
+
+    def _claim(self, mark: str) -> bool:
+        with self._inflight_lock:
+            if mark in self._inflight:
+                return False
+            self._inflight.add(mark)
+            return True
+
+    def _release(self, mark: str) -> None:
+        with self._inflight_lock:
+            self._inflight.discard(mark)
+
+    def _was_sent(self, mark: str) -> bool:
+        try:
+            return self.store.was_sent(mark)
+        except StoreError as exc:
+            # Sent twice rather than lost: the alert may be the only word of a failure.
+            log.warning("alerts: what was sent cannot be read (%s)", exc)
+            return False
+
+    def _mark_sent(self, mark: str, now: float) -> None:
+        try:
+            self.store.mark_sent(mark, now)
+        except StoreError as exc:
+            log.warning("alerts: an alert sent is not recorded (%s)", exc)
 
     def _emit(self, alert: Alert) -> dict[str, str]:
         try:
@@ -324,19 +432,34 @@ class Notifier:
             if channel.missing():
                 outcome[name] = "not_configured"
                 continue
-            if channel.needs_recipients and not wanted["to"]:
+            recipients = self._recipients(wanted["to"]) if channel.needs_recipients else []
+            if channel.needs_recipients and not recipients:
                 outcome[name] = "no_recipients"
                 continue
-            mark = fingerprint(name, alert)
-            if self.store.was_sent(mark):
-                outcome[name] = "already"
-                continue
-            if self._deliver(name, channel, message, wanted["to"], now):
-                self.store.mark_sent(mark, now)
-                outcome[name] = "sent"
-            else:
-                outcome[name] = "failed"
+            outcome[name] = self._once(name, channel, alert, message, recipients, now)
         return outcome
+
+    def _once(
+        self,
+        name: str,
+        channel: Channel,
+        alert: Alert,
+        message: Message,
+        recipients: list[str],
+        now: float,
+    ) -> str:
+        mark = fingerprint(name, alert)
+        if not self._claim(mark):
+            return "already"  # being sent right now
+        try:
+            if self._was_sent(mark):
+                return "already"
+            if not self._deliver(name, channel, message, recipients, now):
+                return "failed"
+            self._mark_sent(mark, now)
+            return "sent"
+        finally:
+            self._release(mark)
 
     def _deliver(
         self, name: str, channel: Channel, message: Message, to: list[str], now: float
@@ -370,7 +493,8 @@ class Notifier:
         if missing:
             raise AlertError("error.alert_not_configured", ", ".join(missing))
         settings = self.store.settings()
-        recipients = settings["channels"][channel_id]["to"]
+        wanted = settings["channels"].get(channel_id, _default_channel())
+        recipients = self._recipients(wanted["to"]) if channel.needs_recipients else []
         if channel.needs_recipients and not recipients:
             raise AlertError("error.alert_no_recipients")
         now = self.clock()
@@ -393,7 +517,7 @@ class Notifier:
         rows = []
         for name, channel in self.channels.items():
             missing = channel.missing()
-            wanted = settings["channels"][name]
+            wanted = settings["channels"].get(name, _default_channel())
             rows.append(
                 {
                     "id": name,

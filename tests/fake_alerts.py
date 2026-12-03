@@ -110,6 +110,7 @@ class SmtpServer:
 
             def quit(self):
                 server.calls.append(("quit",))
+                server._check("quit")
 
             def close(self):
                 server.calls.append(("close",))
