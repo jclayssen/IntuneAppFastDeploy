@@ -1088,7 +1088,7 @@ L'outil est une petite application web dans un conteneur Docker. Chaque brique a
 
 | Technologie | Ce qu'elle fait ici | Pourquoi celle-ci |
 |---|---|---|
-| [Python](https://www.python.org/) 3.12 ou plus récent (3.15 dans l'image) | Tout le serveur | Les bibliothèques qui lisent les fichiers MSI et EXE et fabriquent le `.intunewin` existent en Python et fonctionnent sous Linux : aucune machine Windows n'est nécessaire pour empaqueter une application. |
+| [Python](https://www.python.org/) 3.12 ou plus récent (3.15 dans l'image, et pour les tests : `.python-version`) | Tout le serveur | Les bibliothèques qui lisent les fichiers MSI et EXE et fabriquent le `.intunewin` existent en Python et fonctionnent sous Linux : aucune machine Windows n'est nécessaire pour empaqueter une application. |
 | [FastAPI](https://fastapi.tiangolo.com/) et [Uvicorn](https://www.uvicorn.org/) | L'API HTTP, et la mise à disposition des fichiers de l'interface | Un framework web léger et très répandu, où chaque route déclare ce qu'elle accepte ; Uvicorn est le serveur qui le fait tourner. |
 | [python-multipart](https://github.com/Kludex/python-multipart) | La réception d'un installeur envoyé avec **choisir un fichier** | Ce que FastAPI utilise pour lire un fichier envoyé. |
 | [httpx](https://www.python-httpx.org/) | Tous les appels à Microsoft Graph, l'envoi vers le stockage Azure désigné par Intune, le téléchargement des installeurs | Des délais d'attente explicites, et des téléchargements en flux : un gros installeur est écrit sur le disque au fur et à mesure au lieu d'être gardé en mémoire. |
@@ -1125,7 +1125,7 @@ L'outil est une petite application web dans un conteneur Docker. Chaque brique a
 
 ## Développement
 
-Prérequis : [uv](https://docs.astral.sh/uv/).
+Prérequis : [uv](https://docs.astral.sh/uv/). `.python-version` indique le Python de l'image (3.15) : `uv sync` l'utilise, et le télécharge s'il n'est pas installé, si bien que les tests tournent sur la version que l'image embarque. Renovate fait avancer ce fichier et l'image de base du `Dockerfile` dans la même demande de fusion.
 
 ```bash
 uv sync

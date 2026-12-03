@@ -1086,7 +1086,7 @@ The tool is a small web application in a Docker container. Each piece was chosen
 
 | Technology | What it does here | Why this one |
 |---|---|---|
-| [Python](https://www.python.org/) 3.12 or later (3.15 in the image) | The whole server | The libraries that read MSI and EXE files and build the `.intunewin` exist in Python and run on Linux: no Windows machine is needed to package an application. |
+| [Python](https://www.python.org/) 3.12 or later (3.15 in the image, and for the tests: `.python-version`) | The whole server | The libraries that read MSI and EXE files and build the `.intunewin` exist in Python and run on Linux: no Windows machine is needed to package an application. |
 | [FastAPI](https://fastapi.tiangolo.com/) and [Uvicorn](https://www.uvicorn.org/) | The HTTP API, and serving the files of the interface | A small, widely used web framework where each route declares what it accepts; Uvicorn is the server that runs it. |
 | [python-multipart](https://github.com/Kludex/python-multipart) | Receiving an installer sent with **choose a file** | What FastAPI uses to read a file upload. |
 | [httpx](https://www.python-httpx.org/) | Every call to Microsoft Graph, the upload to the Azure storage Intune designates, the download of installers | Explicit timeouts, and streamed downloads: a large installer is written to disk as it arrives instead of being held in memory. |
@@ -1123,7 +1123,7 @@ The tool is a small web application in a Docker container. Each piece was chosen
 
 ## Development
 
-Requirements: [uv](https://docs.astral.sh/uv/).
+Requirements: [uv](https://docs.astral.sh/uv/). `.python-version` names the Python of the image (3.15): `uv sync` uses it, and downloads it when it is not installed, so the tests run on the version the image ships. Renovate moves that file and the base image of the `Dockerfile` in the same pull request.
 
 ```bash
 uv sync

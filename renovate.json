@@ -73,6 +73,18 @@
       "minimumReleaseAge": "7 days"
     },
     {
+      "description": "The Python of the image (Dockerfile) and the one the tests run on (.python-version) move together, in one pull request",
+      "matchManagers": [
+        "dockerfile",
+        "pyenv"
+      ],
+      "matchPackageNames": [
+        "python"
+      ],
+      "groupName": "Python",
+      "minimumReleaseAge": "7 days"
+    },
+    {
       "description": "No wait where Renovate has no release date to count from (lock file refresh, a rebuilt base image under the same tag): it would hold these updates for good",
       "matchUpdateTypes": [
         "lockFileMaintenance",
