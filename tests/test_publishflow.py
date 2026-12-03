@@ -101,8 +101,8 @@ def test_the_mode_follows_the_app_being_updated(flow, job, graph):
     form = dict(job.result["form"], version="8.7.0", rollout="prod")
     form["detection"] = dict(form["detection"], value="8.7.0")
 
-    assert flow.check(job, dict(form, mode="supersede")) == "supersede"
-    assert flow.check(job, dict(form, mode="inplace")) == "inplace"
+    assert flow.check(job, dict(form, mode="supersede")).mode == "supersede"
+    assert flow.check(job, dict(form, mode="inplace")).mode == "inplace"
     with pytest.raises(FormError) as raised:
         flow.check(job, dict(form, mode="sideways"))
     assert str(raised.value) == "error.bad_mode"
@@ -112,12 +112,28 @@ def test_a_publication_supersedes_the_app_and_records_its_outcome(flow, job, gra
     flow.analyze(job, installer(job), graph, NOTEPAD)
     form = dict(job.result["form"], mode="supersede", rollout="prod", version="8.7.0")
     form["detection"] = dict(form["detection"], value="8.7.0")
-    mode = flow.check(job, form)
+    plan = flow.check(job, form)
 
-    outcome = flow.publish(job, form, mode, graph, saved_by="admin@example.test")
+    outcome = flow.publish(job, form, plan, graph, saved_by="admin@example.test")
 
     assert outcome["mode"] == "supersede"
     new_id = outcome["app_id"]
     assert intune.apps[new_id]["displayVersion"] == "8.7.0"
     assert job.result["outcome"] == outcome
     assert "step.package" in job.steps
+
+
+def test_the_publication_acts_on_the_app_that_was_checked(flow, job, graph, intune):
+    """A second tab may switch the review to another app between the check and the claim:
+    the publication still updates the app the check accepted."""
+    flow.analyze(job, installer(job), graph, NOTEPAD)
+    form = dict(job.result["form"], mode="supersede", rollout="prod", version="8.7.0")
+    form["detection"] = dict(form["detection"], value="8.7.0")
+    plan = flow.check(job, form)
+    job.data["existing"], job.data["older"] = None, ["app-2"]
+
+    outcome = flow.publish(job, form, plan, graph, saved_by="admin@example.test")
+
+    assert outcome["mode"] == "supersede"
+    assert plan.existing["id"] == NOTEPAD
+    assert "app-2" in intune.apps, "an app the check never saw is not cleaned up"

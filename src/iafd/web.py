@@ -1228,7 +1228,7 @@ def create_app(
         if job.state != "ready":
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
         # Fail fast on an incomplete form, before the long upload starts.
-        mode = flow.check(job, form)
+        plan = flow.check(job, form)
         # Two clicks, or a request sent again by a proxy, must not publish twice.
         if not jobs.claim(job, "ready", "publishing"):
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
@@ -1236,7 +1236,7 @@ def create_app(
         def work(job: Job) -> None:
             graph = make_graph(session)
             try:
-                flow.publish(job, form, mode, graph, saved_by=session.login)
+                flow.publish(job, form, plan, graph, saved_by=session.login)
             finally:
                 graph.close()
 

@@ -14,6 +14,8 @@ job or reads a session: the caller does, and passes the ``Graph`` to use.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import httpx
 
 from . import appmodel, intunewin, publish, removal, sameapp
@@ -25,6 +27,16 @@ from .jobs import Job
 from .store import RemovalStore, RolloutStore, UpdateStore
 
 MODES = ("new", "supersede", "inplace")
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What ``check`` accepted: ``publish`` acts on this, not on the job's data, which a
+    second tab may switch to another application before the job is claimed."""
+
+    mode: str
+    existing: dict | None
+    older: tuple[str, ...]
 
 
 class PublishFlow:
@@ -119,9 +131,9 @@ class PublishFlow:
 
     # ------------------------------------------------------------------ publication
 
-    def check(self, job: Job, form: dict) -> str:
-        """The mode of the publication, once the form is complete: an incomplete form is
-        refused before the long upload starts."""
+    def check(self, job: Job, form: dict) -> Plan:
+        """What to publish, once the form is complete: an incomplete form is refused
+        before the long upload starts. ``publish`` takes only what this returns."""
         analysis = job.data["analysis"]
         existing = job.data.get("existing")
         mode = form.get("mode") if existing else "new"
@@ -139,17 +151,21 @@ class PublishFlow:
         if mode != "inplace":
             publish.check_rollout(form, new_app=mode == "new")
         self.replacement(form)
-        return mode
+        return Plan(mode, existing, tuple(job.data.get("older", [])))
 
-    def publish(self, job: Job, form: dict, mode: str, graph: Graph, saved_by: str) -> dict:
-        """Package and publish; the outcome is also kept in ``job.result``."""
+    def publish(self, job: Job, form: dict, plan: Plan, graph: Graph, saved_by: str) -> dict:
+        """Package and publish what ``check`` accepted; the outcome is also kept in
+        ``job.result``."""
+        mode = plan.mode
+        if mode not in MODES or (mode != "new" and plan.existing is None):
+            raise appmodel.FormError("error.bad_mode")
         job.set_step("step.package")
         package = self.package(job, form)
         analysis = job.data["analysis"]
-        current = job.data.get("existing")
+        current = plan.existing
         if mode != "new":
             # The review may be hours old: act on the application as it is now.
-            current = graph.get_app(current["id"])
+            current = graph.get_app(plan.existing["id"])
             publish.refuse_rule_app(current, self.removals, self.updates)
         config_dir = self.settings.config_dir
         if mode == "new":
@@ -178,7 +194,7 @@ class PublishFlow:
                 removals=self.removals,
                 updates=self.updates,
                 config_dir=config_dir,
-                reviewed=job.data.get("older", []),
+                reviewed=list(plan.older),
             )
         else:
             outcome = publish.publish_inplace(

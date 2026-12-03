@@ -1017,5 +1017,6 @@
   "winver.d_os": "Version reported to Intune",
   "winver.d_exploited": "Exploited vulnerabilities missing",
   "winver.yes": "Yes",
-  "winver.no": "No"
+  "winver.no": "No",
+  "error.bad_form": "A field of the form is not valid"
 }

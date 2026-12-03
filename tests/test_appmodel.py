@@ -869,3 +869,24 @@ def test_nothing_missing_means_the_body_can_be_built(form):
         assert str(exc) in [item["code"] for item in missing]
     else:
         assert missing == []
+
+
+def test_a_wrong_replacement_is_listed_once_under_its_own_field():
+    form = new_exe_form(replace={"enabled": True, "mode": "bogus"})
+    missing = appmodel.missing_fields(form, exe_analysis())
+    assert [(item["field"], item["code"]) for item in missing] == [
+        ("replace", "error.replace_bad_mode")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "code"),
+    [
+        ({"detection": "x"}, "detection", "error.bad_detection"),
+        ({"replace": "x"}, "replace", "error.replace_bad_mode"),
+        ({"architecture": ["x64"]}, "architecture", "error.bad_form"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_listed_not_raised(changes, field, code):
+    missing = appmodel.missing_fields(new_exe_form(**changes), exe_analysis())
+    assert (field, code) in [(item["field"], item["code"]) for item in missing]

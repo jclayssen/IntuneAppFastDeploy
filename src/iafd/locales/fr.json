@@ -1017,5 +1017,6 @@
   "winver.d_os": "Version remontée à Intune",
   "winver.d_exploited": "Vulnérabilités exploitées non corrigées",
   "winver.yes": "Oui",
-  "winver.no": "Non"
+  "winver.no": "Non",
+  "error.bad_form": "Un champ du formulaire n'est pas valide"
 }
