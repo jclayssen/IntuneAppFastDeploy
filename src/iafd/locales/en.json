@@ -1077,5 +1077,8 @@
   "error.automation_bad_setting": "This setting of the automations is not valid (time HH:MM, a known time zone, on or off).",
   "error.automation_not_found": "This automation does not exist.",
   "error.automation_running": "This automation is already running: wait for it to end.",
-  "error.automation_disabled": "This automation is off: turn it on first."
+  "error.automation_disabled": "This automation is off: turn it on first.",
+  "auto.run_still": "{name} is still running: reload the page later to see its result.",
+  "auto.off_by": "Switched off by {name} on {time}.",
+  "error.automation_too_soon": "This automation was started a moment ago: wait a few minutes before running it again."
 }

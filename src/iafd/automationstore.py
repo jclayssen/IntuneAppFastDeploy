@@ -37,7 +37,8 @@ TEXT_LIMIT = 200
 
 
 @functools.cache
-def _time_zones() -> frozenset[str]:
+def time_zones() -> frozenset[str]:
+    """The time zones the tool knows (the page offers these and only these)."""
     return frozenset(zoneinfo.available_timezones())
 
 
@@ -48,7 +49,7 @@ def _clean_time(value: object) -> str:
 
 
 def _clean_tz(value: object) -> str:
-    if not isinstance(value, str) or value not in _time_zones():
+    if not isinstance(value, str) or value not in time_zones():
         raise StoreError(BAD_SETTING)
     return value
 
@@ -164,10 +165,21 @@ class AutomationStore:
             day = self._read()["scheduler"].get("last_pass_day", "")
         return day if isinstance(day, str) and _DAY.fullmatch(day) else ""
 
-    def mark_pass(self, day: str) -> None:
+    def last_pass_at(self) -> float | None:
+        with self._lock:
+            value = self._read()["scheduler"].get("last_pass_at")
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return float(value)
+
+    def mark_pass(self, day: str, at: float | None = None) -> None:
+        """The local day of the pass, and when it ran (a change of time zone must not run
+        a second pass a few hours after the first)."""
         if not _DAY.fullmatch(day):
             raise ValueError(day)
         with self._lock:
             data = self._read()
             data["scheduler"]["last_pass_day"] = day
+            if at is not None:
+                data["scheduler"]["last_pass_at"] = float(at)
             self._write(data)

@@ -136,8 +136,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app):
         jobs.start()
-        scheduler.start()
         try:
+            scheduler.start()
             yield
         finally:
             scheduler.close()
@@ -698,6 +698,7 @@ def create_app(
             windows_build_check,
             "#/updates/windows",
             windows_build_note,
+            proof="windows_build",
         ),
     ):
         automations.register(kind)

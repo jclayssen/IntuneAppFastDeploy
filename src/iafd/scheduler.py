@@ -30,6 +30,7 @@ from .store import StoreError
 log = logging.getLogger("iafd.automations")
 
 INTERVAL = 60.0  # seconds between two looks at the clock
+MIN_GAP = 12 * 3600.0  # two passes never closer than this, whatever the time zone does
 
 
 def _lock(path: Path) -> IO | None:
@@ -37,7 +38,9 @@ def _lock(path: Path) -> IO | None:
     the folder cannot be written."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(path, "a+b")  # noqa: SIM115 (held for the life of the timer)
+        # Never through a link left in the folder.
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        handle = os.fdopen(os.open(path, flags, 0o600), "r+b")
     except OSError as exc:
         log.warning("The automation timer stays off: %s cannot be opened (%s)", path.name, exc)
         return None
@@ -133,8 +136,11 @@ class Scheduler:
             today = local.date().isoformat()
             if (local.hour, local.minute) < (hour, minute) or self.store.last_pass_day() == today:
                 return False
+            last = self.store.last_pass_at()
+            if last is not None and 0 <= now - last < MIN_GAP:
+                return False
             # Counted first: a pass that fails is not run again every minute.
-            self.store.mark_pass(today)
+            self.store.mark_pass(today, now)
         except StoreError as exc:
             log.warning("The automation timer cannot read its settings: %s", exc)
             return False
@@ -149,7 +155,7 @@ class Scheduler:
         try:
             tz, hour, minute = self._settings()
             done_today = self.store.last_pass_day()
-        except StoreError:
+        except (StoreError, ValueError, KeyError):  # ValueError covers a damaged tz database
             return None
         local = datetime.fromtimestamp(now, tz)
         day: date = local.date()

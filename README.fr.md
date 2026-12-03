@@ -844,13 +844,13 @@ L'onglet **Automatisations** liste ce que l'outil fait tout seul. Aujourd'hui, c
 
 - **Chaque ligne** indique son état (*Faite aujourd'hui*, *En attente d'une connexion*, *En cours*, *Désactivée*), sa dernière exécution avec son résultat, et quand elle s'exécutera ensuite. Une vérification que votre compte ne peut pas exécuter est marquée **Verrouillé**, avec les permissions à accorder.
 - **L'interrupteur** active ou désactive une automatisation. Désactivée, elle ne démarre plus à la connexion, et **Exécuter maintenant** la refuse. Changer l'interrupteur vérifie d'abord qu'Intune vous donne un rôle (une petite lecture des applications), comme les autres réglages locaux.
-- **Exécuter maintenant** lance la vérification tout de suite avec votre compte, même si elle a déjà tourné aujourd'hui. Deux exécutions d'une même vérification ne se chevauchent jamais. La page suit l'exécution et affiche son résultat dans l'historique quand elle se termine.
+- **Exécuter maintenant** lance la vérification tout de suite avec votre compte, même si elle a déjà tourné aujourd'hui, une fois qu'Intune a montré qu'il vous donne un rôle. Deux exécutions d'une même vérification ne se chevauchent jamais, et une vérification ne peut être lancée ainsi qu'une fois toutes les 5 minutes. La page suit l'exécution et affiche son résultat dans l'historique quand elle se termine.
 - **L'historique** liste chaque exécution, de la plus récente à la plus ancienne : ce qui l'a démarrée (une connexion ou **Exécuter maintenant**), le compte, quand, et comment elle s'est terminée. *Terminée* ; *Pas terminée*, reprise à la prochaine connexion ; ou *Erreur*. Les 200 dernières exécutions sont gardées dans `config/automations.json`.
 - **L'heure quotidienne** fixe l'heure et le fuseau horaire du passage quotidien de l'outil. Dans cette version, ce passage n'agit sur rien dans Intune : chaque vérification s'exécute toujours avec le compte du premier administrateur qui se connecte chaque jour, ou avec le vôtre quand vous cliquez sur **Exécuter maintenant**.
 
 Le jour du dernier passage et la dernière vérification terminée de chaque automatisation sont gardés dans `config/automations.json`. Redémarrer le conteneur ne relance donc pas une vérification faite il y a moins de 24 heures.
 
-Si deux conteneurs reçoivent le même dossier `config`, un seul fait le passage quotidien, grâce à un fichier de verrou, `config/.scheduler.lock`. L'autre l'indique sur la page.
+Si deux conteneurs reçoivent le même dossier `config`, un seul fait le passage quotidien, grâce à un fichier de verrou, `config/.scheduler.lock`. L'autre l'indique sur la page. Donnez tout de même un dossier à chaque conteneur : les fichiers de `config` ne sont pas verrouillés entre deux conteneurs, et l'un pourrait écraser ce que l'autre vient d'écrire.
 
 <img src="docs/screenshots/fr/31-automations.png" alt="Onglet Automatisations : l'heure quotidienne, les trois vérifications quotidiennes avec leur état, leur interrupteur et Exécuter maintenant, et l'historique avec une exécution lancée par Exécuter maintenant" width="780">
 

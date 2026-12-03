@@ -31,6 +31,8 @@ class Kind:
     check: DailyCheck
     settings_route: str = ""
     note: Callable[[], str] | None = None  # a translation key on its state, or ""
+    # The Intune read that proves a role before it is switched or run (``intunerole``).
+    proof: str = "apps"
 
 
 def _iso(at: float | None) -> str | None:
@@ -76,10 +78,11 @@ class Registry:
 
     def _row(self, kind: Kind, held: frozenset[str], now: float, run: dict | None) -> dict:
         enabled = kind.check.enabled()
-        last_done = kind.check._last_done()
+        last_done = kind.check.last_completed()
+        record = self.store.record(kind.id)
         if not enabled:
             status = "disabled"
-        elif kind.check.running:
+        elif kind.check.is_running():
             status = "running"
         elif last_done is None or now - last_done >= CHECK_INTERVAL:
             status = "waiting"
@@ -105,6 +108,8 @@ class Registry:
             "last_run": _public_run(run),
             "settings_route": kind.settings_route,
             "note_key": note,
+            "updated_by": str(record.get("updated_by") or ""),
+            "updated_at": str(record.get("updated_at") or ""),
         }
 
 

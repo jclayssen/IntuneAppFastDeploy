@@ -163,3 +163,15 @@ def test_an_unreadable_store_never_breaks_the_sign_in(tmp_path):
     assert probe.on_sign_in(make_session()) is True  # falls back to memory
     assert probe.runs == 1
     assert probe.on_sign_in(make_session()) is False  # the gate held in memory
+
+
+def test_a_check_whose_record_fails_unexpectedly_is_still_released(tmp_path):
+    probe = attached(tmp_path)
+
+    def broken(*args):
+        raise RuntimeError("odd session")
+
+    probe._record = broken
+    assert probe.on_sign_in(make_session()) is True
+    assert probe.running is False
+    assert probe.last_done is not None

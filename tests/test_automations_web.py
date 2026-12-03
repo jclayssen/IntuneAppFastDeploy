@@ -159,3 +159,60 @@ def test_a_sign_in_starts_the_checks_that_are_due_and_open_to_the_person(client)
         wait_idle(client, automation_id)
     started = {run["automation"] for run in client.get("/api/automations/runs").json()["runs"]}
     assert started == open_to_them
+
+
+def test_run_now_waits_a_few_minutes_between_two_runs(client):
+    assert client.post("/api/automations/update_sweep/run").status_code == 202
+    wait_idle(client, "update_sweep")
+    again = client.post("/api/automations/update_sweep/run")
+    assert again.status_code == 429
+    assert error_of(again) == "error.automation_too_soon"
+    assert client.post("/api/automations/removal_sweep/run").status_code == 202, "per automation"
+    wait_idle(client, "removal_sweep")
+
+
+def test_a_refused_run_now_does_not_start_the_wait(client):
+    check = client.app.state.automations.get("update_sweep").check
+    check.running = True
+    assert client.post("/api/automations/update_sweep/run").status_code == 409
+    check.running = False
+    assert client.post("/api/automations/update_sweep/run").status_code == 202
+    wait_idle(client, "update_sweep")
+
+
+def test_run_now_needs_an_intune_role(client):
+    client.app.state.intune.no_intune_role = True
+    answer = client.post("/api/automations/update_sweep/run")
+    assert answer.status_code == 403
+    assert error_of(answer) == "error.intune_role_required"
+    assert client.get("/api/automations/runs").json()["runs"] == []
+
+
+def test_the_windows_build_switch_proves_a_role_on_compliance_policies(client):
+    intune = client.app.state.intune
+    before = len(intune.calls)
+    assert client.put("/api/automations/windows_build", json={"enabled": False}).status_code == 200
+    reads = [str(call) for call in intune.calls[before:]]
+    assert any("deviceCompliancePolicies" in call for call in reads), reads
+
+
+def test_who_switched_an_automation_off_is_shown(client):
+    client.put("/api/automations/update_sweep", json={"enabled": False})
+    row = rows(client)["update_sweep"]
+    assert row["updated_by"] == "admin@example.test"
+    assert row["updated_at"]
+
+
+def test_the_history_lists_only_what_the_person_can_run():
+    with make_client(permissions=[BASE, INVENTORY]) as client:
+        store = client.app.state.automations.store
+        store.record_run({"automation": "removal_sweep", "actor": "delegated:other@x"})
+        store.record_run({"automation": "update_sweep", "actor": "delegated:other@x"})
+        shown = {run["automation"] for run in client.get("/api/automations/runs").json()["runs"]}
+    assert shown == {"removal_sweep"}
+
+
+def test_the_page_offers_the_time_zones_the_server_accepts(client):
+    zones = client.get("/api/automations").json()["time_zones"]
+    assert "Europe/Paris" in zones and "UTC" in zones
+    assert zones == sorted(zones)

@@ -1077,5 +1077,8 @@
   "error.automation_bad_setting": "Ce réglage des automatisations n'est pas valide (heure HH:MM, fuseau horaire connu, activée ou désactivée).",
   "error.automation_not_found": "Cette automatisation n'existe pas.",
   "error.automation_running": "Cette automatisation est déjà en cours : attendez qu'elle se termine.",
-  "error.automation_disabled": "Cette automatisation est désactivée : activez-la d'abord."
+  "error.automation_disabled": "Cette automatisation est désactivée : activez-la d'abord.",
+  "auto.run_still": "{name} est toujours en cours : rechargez la page plus tard pour voir son résultat.",
+  "auto.off_by": "Désactivée par {name} le {time}.",
+  "error.automation_too_soon": "Cette automatisation vient d'être lancée : attendez quelques minutes avant de la relancer."
 }

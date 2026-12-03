@@ -76,6 +76,14 @@ class DailyCheck:
             self.logger.warning("%s check: automations file unreadable (%s)", self.subject, exc)
             return True
 
+    def is_running(self) -> bool:
+        with self._lock:
+            return self.running
+
+    def last_completed(self) -> float | None:
+        """When the check last completed (this process or the store), or None."""
+        return self._last_done()
+
     def _last_done(self) -> float | None:
         """The later of what this process saw and what the store kept."""
         stored = None
@@ -134,12 +142,16 @@ class DailyCheck:
             )
         finally:
             ended = self.clock()
-            # Recorded before the check counts as over: whoever sees it idle sees its run.
-            self._record(session, trigger, started, ended, result, count, completed)
-            with self._lock:
-                if completed:
-                    self.last_done = ended
-                self.running = False
+            try:
+                # Recorded before the check counts as over: whoever sees it idle sees its run.
+                self._record(session, trigger, started, ended, result, count, completed)
+            except Exception:
+                self.logger.exception("The %s check could not be recorded", self.subject)
+            finally:
+                with self._lock:
+                    if completed:
+                        self.last_done = ended
+                    self.running = False
 
     def _record(
         self,

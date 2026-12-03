@@ -842,13 +842,13 @@ The **Automations** tab lists what the tool does on its own. Today that is the t
 
 - **Each row** shows its state (*Done today*, *Waiting for a sign-in*, *Running*, *Off*), its last run with its result, and when it runs next. A check your account cannot run is marked **Locked**, with the permissions to grant.
 - **The switch** turns an automation off or on. One that is off no longer starts at sign-in, and **Run now** refuses it. Switching first checks that Intune gives you a role (a small read of the applications), like the other local settings.
-- **Run now** starts the check at once with your account, even if it already ran today. Two runs of one check never overlap. The page follows the run and shows its result in the history when it ends.
+- **Run now** starts the check at once with your account, even if it already ran today, once Intune has shown it gives you a role. Two runs of one check never overlap, and one check can be started this way once every 5 minutes. The page follows the run and shows its result in the history when it ends.
 - **The history** lists each run, newest first: what started it (a sign-in or **Run now**), the account, when, and how it ended. *Done*; *Not finished*, tried again at the next sign-in; or *Error*. The last 200 runs are kept in `config/automations.json`.
 - **The daily time** sets the time and time zone of the tool's daily pass. In this version that pass acts on nothing in Intune: every check still runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**.
 
 The day of the last pass and the last completed check of each automation are kept in `config/automations.json`. Restarting the container therefore does not run again a check done less than 24 hours before.
 
-If two containers are given the same `config` folder, only one runs the daily pass, through a lock file, `config/.scheduler.lock`. The other one says so on the page.
+If two containers are given the same `config` folder, only one runs the daily pass, through a lock file, `config/.scheduler.lock`. The other one says so on the page. Still, give each container a folder of its own: the files of `config` are not locked between two containers, and one could overwrite what the other just wrote.
 
 <img src="docs/screenshots/en/31-automations.png" alt="Automations tab: the daily time, the three daily checks with their state, switch and Run now, and the history with one run started with Run now" width="780">
 

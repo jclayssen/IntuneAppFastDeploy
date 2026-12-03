@@ -144,3 +144,16 @@ def test_the_thread_starts_and_stops(config):
         timer.close()
     assert len(found.passes) == 1
     assert timer._thread is None or not timer._thread.is_alive()
+
+
+def test_a_time_zone_change_never_runs_a_second_pass_the_same_morning(config):
+    timer, found = scheduler(config)
+    timer.start(thread=False)
+    try:
+        assert timer.tick(at(2026, 12, 3, 6, 45))  # Paris
+        # Kiritimati is 11 hours ahead: it is already the 4th there, past 06:40.
+        timer.store.update_settings({"tz": "Pacific/Kiritimati"}, "a", "now")
+        assert not timer.tick(at(2026, 12, 3, 8, 0))
+    finally:
+        timer.close()
+    assert len(found.passes) == 1

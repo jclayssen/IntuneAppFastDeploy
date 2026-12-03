@@ -38,8 +38,8 @@ function nextText(row) {
   return t("auto.next_after", { time: when(row.due_at) });
 }
 
-function timeZones(current) {
-  const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+// The zones the server accepts (a browser may know names its database does not).
+function timeZones(zones, current) {
   const all = zones.includes(current) ? zones : [current, ...zones];
   return all.map((zone) => [zone, zone]);
 }
@@ -48,19 +48,20 @@ function timeZones(current) {
 
 function timerPanel(page) {
   const time = input(page.settings.daily_at, { type: "time", required: true, id: "auto-daily-at" });
-  const zone = select(timeZones(page.settings.tz), page.settings.tz, { id: "auto-tz" });
+  const zone = select(timeZones(page.time_zones || [], page.settings.tz), page.settings.tz, { id: "auto-tz" });
   const message = h("div", { "aria-live": "polite" });
-  const save = button(t("auto.save"), () =>
-    busy(save, async () => {
+  const save = button(t("auto.save"), () => {
+    const screen = currentScreen();
+    return busy(save, async () => {
       message.replaceChildren();
       try {
         await api("PUT", "/api/automations/settings", { daily_at: time.value, tz: zone.value });
-        showAutomations(t("auto.saved"));
+        if (screen === currentScreen()) showAutomations(t("auto.saved"));
       } catch (error) {
         message.replaceChildren(errorBox(error));
       }
-    }),
-  );
+    });
+  });
   const state = page.scheduler.active
     ? t("auto.timer_next", { time: when(page.scheduler.next_pass) })
     : t("auto.timer_passive");
@@ -88,48 +89,58 @@ function switchButton(row, live, refresh) {
       "aria-label": t(row.label_key),
     },
     h("span", { class: "switch-track", "aria-hidden": "true" }),
-    h("span", {}, t(row.enabled ? "auto.on" : "auto.off")),
+    // Shown for the eyes; a screen reader already says on or off from aria-checked.
+    h("span", { "aria-hidden": "true" }, t(row.enabled ? "auto.on" : "auto.off")),
   );
-  node.onclick = () =>
-    busy(node, async () => {
+  node.onclick = () => {
+    const screen = currentScreen();
+    return busy(node, async () => {
       live.replaceChildren();
       try {
         await api("PUT", `/api/automations/${encodeURIComponent(row.id)}`, { enabled: !row.enabled });
-        refresh(t(row.enabled ? "auto.turned_off" : "auto.turned_on", { name: t(row.label_key) }));
+        if (screen === currentScreen()) refresh(t(row.enabled ? "auto.turned_off" : "auto.turned_on", { name: t(row.label_key) }));
       } catch (error) {
         live.replaceChildren(errorBox(error));
       }
     });
+  };
   return node;
 }
 
 async function follow(row, screen) {
-  for (let tries = 0; tries < FOLLOW_TRIES; tries += 1) {
+  let over = false;
+  for (let tries = 0; tries < FOLLOW_TRIES && !over; tries += 1) {
     await new Promise((resolve) => setTimeout(resolve, FOLLOW_EVERY));
     if (screen !== currentScreen()) return;
     try {
       const page = await api("GET", "/api/automations");
       const found = page.automations.find((item) => item.id === row.id);
-      if (!found || found.status !== "running") break;
+      over = !found || found.status !== "running";
     } catch {
-      break;
+      over = true;
     }
   }
-  if (screen === currentScreen()) showAutomations(t("auto.run_over", { name: t(row.label_key) }));
+  if (screen !== currentScreen()) return;
+  showAutomations(t(over ? "auto.run_over" : "auto.run_still", { name: t(row.label_key) }));
 }
 
 function runButton(row, live) {
-  const node = button(t("auto.run_now"), () =>
-    busy(node, async () => {
-      live.replaceChildren();
-      try {
-        await api("POST", `/api/automations/${encodeURIComponent(row.id)}/run`);
-        live.replaceChildren(h("p", { class: "notice ok", role: "status" }, t("auto.run_started", { name: t(row.label_key) })));
-        follow(row, currentScreen());
-      } catch (error) {
-        live.replaceChildren(errorBox(error));
-      }
-    }),
+  const node = button(
+    t("auto.run_now"),
+    () => {
+      const screen = currentScreen();
+      return busy(node, async () => {
+        live.replaceChildren();
+        try {
+          await api("POST", `/api/automations/${encodeURIComponent(row.id)}/run`);
+          if (screen !== currentScreen()) return;
+          live.replaceChildren(h("p", { class: "notice ok", role: "status" }, t("auto.run_started", { name: t(row.label_key) })));
+          follow(row, screen);
+        } catch (error) {
+          live.replaceChildren(errorBox(error));
+        }
+      });
+    },
     "small",
   );
   node.disabled = !row.enabled || row.status === "running";
@@ -143,6 +154,7 @@ function automationRow(row, live, refresh) {
     h("strong", {}, t(row.label_key)),
     h("p", { class: "hint" }, t(row.hint_key)),
     row.note_key ? h("p", { class: "hint" }, t(row.note_key)) : null,
+    !row.enabled && row.updated_by ? h("p", { class: "hint" }, t("auto.off_by", { name: row.updated_by, time: when(row.updated_at) })) : null,
     row.locked ? h("p", { class: "hint" }, h("span", { class: "badge" }, t("nav.locked")), " ", t("auto.locked_missing", { permissions: row.missing.join(", ") })) : null,
   );
   const last = row.last_run
