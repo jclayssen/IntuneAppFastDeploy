@@ -2,7 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Renovate only opens pull requests. It never merges: a person reviews and merges each one.",
-    "New versions wait 7 days. A version whose registry gives no release date (GHCR) is proposed with a warning instead of being held for good."
+    "New versions wait 7 days. Images from GHCR are proposed without that wait: the registry gives no release date to count from. Any other version without a release date is proposed with a warning on the Dependency Dashboard instead of being held for good."
   ],
   "extends": [
     "config:recommended",
@@ -83,6 +83,16 @@
       ],
       "groupName": "Python",
       "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "No wait for images from GHCR (the uv image of the Dockerfile, the zizmor run by zizmor-action): the registry gives no release date, so Renovate cannot age them and warned on every run. Such an update is proposed as soon as it is out; reviewing its pull request is the check. Placed after the uv rule so it wins for ghcr.io/astral-sh/uv",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/**"
+      ],
+      "minimumReleaseAge": null
     },
     {
       "description": "No wait where Renovate has no release date to count from (lock file refresh, a rebuilt base image under the same tag): it would hold these updates for good",
