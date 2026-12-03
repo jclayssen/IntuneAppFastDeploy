@@ -2,6 +2,7 @@
 // All texts come from /locales/<language>.json: adding a language = adding a file.
 // The Scripts section lives in scripts.js and uses the helpers exported here.
 
+import { showAutomations } from "./automations.js";
 import { showScript, showScripts } from "./scripts.js";
 import { showUpdateRule } from "./updaterules.js";
 import { showUpdates } from "./updates.js";
@@ -120,6 +121,7 @@ function openRoute() {
       if (first === "versions") return showWindowsVersions();
       return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
     }
+    if (area === "automations") return showAutomations();
     return showApps();
   } finally {
     replaceRoute = false;
@@ -394,6 +396,7 @@ export function drawNav(current) {
     tab("removals", t("nav.removals"), showRemovals, locked),
     tab("scripts", t("nav.scripts"), () => showScripts("detections"), !config.scripts),
     tab("updates", t("nav.updates"), () => showUpdates(), !config.updates && !config.windows_build && !config.windows_versions),
+    tab("automations", t("nav.automations"), () => showAutomations()),
   );
 }
 

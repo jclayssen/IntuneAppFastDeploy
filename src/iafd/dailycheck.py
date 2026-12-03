@@ -134,11 +134,12 @@ class DailyCheck:
             )
         finally:
             ended = self.clock()
+            # Recorded before the check counts as over: whoever sees it idle sees its run.
+            self._record(session, trigger, started, ended, result, count, completed)
             with self._lock:
                 if completed:
                     self.last_done = ended
                 self.running = False
-            self._record(session, trigger, started, ended, result, count, completed)
 
     def _record(
         self,
