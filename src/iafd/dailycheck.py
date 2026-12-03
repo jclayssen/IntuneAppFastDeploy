@@ -60,12 +60,20 @@ class DailyCheck:
         self.last_done: float | None = None
         self.automation_id = ""
         self.automations: AutomationStore | None = None
+        self.on_run: Callable[[dict], None] | None = None
         self._lock = threading.Lock()
 
-    def attach(self, automation_id: str, store: AutomationStore) -> None:
-        """Keep the switch, the last completed check and the runs in the automation store."""
+    def attach(
+        self,
+        automation_id: str,
+        store: AutomationStore,
+        on_run: Callable[[dict], None] | None = None,
+    ) -> None:
+        """Keep the switch, the last completed check and the runs in the automation store;
+        ``on_run`` is told of each run once it is over (the notifications)."""
         self.automation_id = automation_id
         self.automations = store
+        self.on_run = on_run
 
     def enabled(self) -> bool:
         if self.automations is None:
@@ -142,9 +150,10 @@ class DailyCheck:
             )
         finally:
             ended = self.clock()
+            entry = None
             try:
                 # Recorded before the check counts as over: whoever sees it idle sees its run.
-                self._record(session, trigger, started, ended, result, count, completed)
+                entry = self._record(session, trigger, started, ended, result, count, completed)
             except Exception:
                 self.logger.exception("The %s check could not be recorded", self.subject)
             finally:
@@ -152,6 +161,12 @@ class DailyCheck:
                     if completed:
                         self.last_done = ended
                     self.running = False
+        # Told once the check is over: a slow mail server never keeps it "running".
+        if entry is not None and self.on_run is not None:
+            try:
+                self.on_run(entry)
+            except Exception:
+                self.logger.exception("The %s check could not be notified", self.subject)
 
     def _record(
         self,
@@ -162,9 +177,9 @@ class DailyCheck:
         result: str,
         count: int,
         completed: bool,
-    ) -> None:
+    ) -> dict | None:
         if self.automations is None:
-            return
+            return None
         entry = {
             "automation": self.automation_id,
             "actor": Actor.of_session(session).label(),
@@ -180,6 +195,7 @@ class DailyCheck:
             self.automations.record_run(entry)
         except StoreError as exc:
             self.logger.warning("%s check not recorded: %s", self.subject, exc)
+        return entry
 
     def run(self, session: Session) -> SweepResult:
         raise NotImplementedError
