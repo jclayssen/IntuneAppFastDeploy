@@ -688,7 +688,11 @@ def retarget_removal(
     """
     wanted = removal_targets(targets)
     _refuse_protected(rule["config"]["names"], config_dir)
-    graph.assign(rule["app_id"], appmodel.uninstall_assignments(wanted))
+    # Groups left out in the portal stay left out: the call replaces every assignment.
+    kept = appmodel.exclusions(graph.assignments(rule["app_id"]))
+    graph.assign(
+        rule["app_id"], appmodel.keeping_exclusions(appmodel.uninstall_assignments(wanted), kept)
+    )
     return store.save({**rule, "targets": wanted, "changed_at": _stamp()})
 
 
@@ -803,9 +807,11 @@ def finish_removal(
 def _delete_removal_app(graph: Graph, rule: dict) -> bool:
     """Unassign and delete a rule's application; True when it was already gone (404)."""
     try:
+        kept = appmodel.exclusions(graph.assignments(rule["app_id"]))
         graph.assign(rule["app_id"], [])
     except GraphError as exc:
-        if exc.status != 404:
+        # Out of this administrator's scope tags, it answers 404 as well: it stays.
+        if exc.status != 404 or not graph.app_gone(rule["app_id"]):
             raise
         return True
     try:
@@ -814,7 +820,7 @@ def _delete_removal_app(graph: Graph, rule: dict) -> bool:
         if isinstance(exc, GraphError) and exc.status == 404:
             return True
         # The rule stays: its application must target what it stores again.
-        _put_assignments_back(graph, rule)
+        _put_assignments_back(graph, rule, kept)
         raise
     return False
 
@@ -854,9 +860,11 @@ def _delete_device_group(graph: Graph, rule: dict) -> str:
     return devicegroups.delete_group(graph, group, rule["id"])
 
 
-def _put_assignments_back(graph: Graph, rule: dict) -> None:
+def _put_assignments_back(graph: Graph, rule: dict, kept: list[dict]) -> None:
+    """Assign a rule's application again, with the exclusions ``kept`` it had."""
+    wanted = appmodel.uninstall_assignments(rule.get("targets") or [])
     try:
-        graph.assign(rule["app_id"], appmodel.uninstall_assignments(rule.get("targets") or []))
+        graph.assign(rule["app_id"], appmodel.keeping_exclusions(wanted, kept))
     except Exception as exc:  # noqa: BLE001 - the refused deletion is the error to report
         log.warning(
             "removal rule %s: its application was not deleted and its assignments could not "

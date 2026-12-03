@@ -466,3 +466,80 @@ def test_extending_a_rule_without_group_assigns_the_new_group(tmp_path):
     assert group_id != rule["device_group"]["id"]
     [assignment] = intune.assignments[rule_id]
     assert assignment["intent"] == "required" and assignment["target"]["groupId"] == group_id
+
+
+EXCLUSION = "#microsoft.graph.exclusionGroupAssignmentTarget"
+LEFT_OUT = "44444444-4444-4444-4444-444444444444"
+
+
+def left_out(intune, app_id):
+    """An exclusion added in the portal: the group is left out of the rule."""
+    intune.assignments[app_id].append(
+        {
+            "id": "portal",
+            "@odata.type": "#microsoft.graph.mobileAppAssignment",
+            "intent": "required",
+            "target": {"@odata.type": EXCLUSION, "groupId": LEFT_OUT},
+            "settings": None,
+        }
+    )
+
+
+def excluded_groups(intune, app_id):
+    return [
+        item["target"]["groupId"]
+        for item in intune.assignments[app_id]
+        if item["target"]["@odata.type"] == EXCLUSION
+    ]
+
+
+def test_finish_refused_puts_the_groups_left_out_back_too(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    rule_id = push(graph, store, tmp_path, item(devices(intune, 2)))["rule_id"]
+    left_out(intune, rule_id)
+    intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        updatepush.finish_update(graph, store, store.get(rule_id), "boss@x.test", "manual")
+    assert excluded_groups(intune, rule_id) == [LEFT_OUT]
+
+
+def test_a_group_made_later_keeps_the_groups_left_out(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    found = devices(intune, 2)
+    intune.fail_assign = intune.refuse_app_delete = True
+    with pytest.raises(GraphError):
+        push(graph, store, tmp_path, item(found))
+    intune.fail_assign = intune.refuse_app_delete = False
+    [app] = update_apps(intune)
+    left_out(intune, app["id"])
+
+    push(graph, store, tmp_path, item(found))
+
+    assert excluded_groups(intune, app["id"]) == [LEFT_OUT]
+    group_id = store.get(app["id"])["device_group"]["id"]
+    assert group_id in [a["target"].get("groupId") for a in intune.assignments[app["id"]]]
+
+
+def test_finish_of_an_app_outside_the_scope_tags_keeps_rule_and_group(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    rule_id = push(graph, store, tmp_path, item(devices(intune, 2)))["rule_id"]
+    rule = store.get(rule_id)
+    intune.out_of_scope.add(rule_id)
+    with pytest.raises(GraphError) as caught:
+        updatepush.finish_update(graph, store, rule, "boss@x.test", "manual")
+    assert caught.value.status == 404
+    assert store.get(rule_id) == rule and rule["device_group"]["id"] in intune.groups
+
+
+def test_push_for_an_app_outside_the_scope_tags_makes_no_second_rule(tmp_path):
+    intune, graph = make()
+    store = UpdateStore(tmp_path)
+    rule_id = push(graph, store, tmp_path, item(devices(intune, 2)))["rule_id"]
+    intune.out_of_scope.add(rule_id)
+    # Hidden is not gone: the rule is extended (its group is Entra's), never replaced.
+    result = push(graph, store, tmp_path, item(devices(intune, 1, start=3)))
+    assert result["rule_id"] == rule_id and result["extended"] is True
+    assert [rule["id"] for rule in store.all()] == [rule_id] and store.ended() == []

@@ -971,6 +971,9 @@ class RefusingGraph:
     def __init__(self) -> None:
         self.assigned: list[list[dict]] = []
 
+    def assignments(self, app_id: str) -> list[dict]:
+        return []
+
     def assign(self, app_id: str, assignments: list[dict]) -> None:
         self.assigned.append(assignments)
         if assignments:
@@ -1358,3 +1361,91 @@ def test_ending_an_on_demand_rule_asks_no_group_permission(client):
     assert client.post(f"/api/removals/{rule_id}/finish").json() == {"ok": True}
 
     assert client.get("/api/removals").json()["ended"][0]["id"] == rule_id
+
+
+# --------------------------------------------------------------------------- seen on a real tenant
+
+LEFT_OUT = "44444444-4444-4444-4444-444444444444"
+
+
+def left_out(intune, app_id, group_id=LEFT_OUT):
+    """An exclusion added in the portal: the group is left out of the rule."""
+    intune.assignments[app_id].append(
+        {
+            "id": "portal",
+            "@odata.type": "#microsoft.graph.mobileAppAssignment",
+            "intent": "uninstall",
+            "target": {"@odata.type": appmodel.EXCLUSION_TARGET, "groupId": group_id},
+            "settings": None,
+        }
+    )
+
+
+def excluded_groups(intune, app_id):
+    return [
+        item["target"]["groupId"]
+        for item in intune.assignments[app_id]
+        if item["target"]["@odata.type"] == appmodel.EXCLUSION_TARGET
+    ]
+
+
+def test_new_targets_keep_the_groups_left_out_in_the_portal(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client, targets=[{"type": "allDevices"}])
+    left_out(intune, rule_id)
+    answer = client.put(
+        f"/api/removals/{rule_id}/targets", json={"targets": [{"type": "group", "id": GROUP}]}
+    )
+    assert answer.status_code == 200
+    assert excluded_groups(intune, rule_id) == [LEFT_OUT]
+    targeted = [item for item in intune.assignments[rule_id] if item["intent"] == "uninstall"]
+    assert {item["target"].get("groupId") for item in targeted} == {GROUP, LEFT_OUT}
+
+
+def test_a_group_now_targeted_is_no_longer_left_out(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client, targets=[{"type": "allDevices"}])
+    left_out(intune, rule_id, GROUP)
+    client.put(
+        f"/api/removals/{rule_id}/targets", json={"targets": [{"type": "group", "id": GROUP}]}
+    )
+    assert excluded_groups(intune, rule_id) == []
+    [assignment] = intune.assignments[rule_id]
+    assert assignment["target"]["groupId"] == GROUP
+
+
+def test_a_refused_deletion_puts_the_groups_left_out_back_too(client):
+    intune = client.app.state.intune
+    rule_id = create_rule(client, targets=[{"type": "allDevices"}])
+    left_out(intune, rule_id)
+    intune.refuse_app_delete = True
+    assert client.post(f"/api/removals/{rule_id}/finish").status_code != 200
+    assert excluded_groups(intune, rule_id) == [LEFT_OUT]
+    assert [rule["id"] for rule in client.get("/api/removals").json()["rules"]] == [rule_id]
+
+
+def test_a_rule_outside_the_administrators_scope_tags_is_not_ended(client):
+    """Intune answers 404 for an application whose scope tags the role does not cover:
+    that is not a deleted application, and the rule keeps its application and group."""
+    intune = client.app.state.intune
+    rule_id = create_rule(client, targets=[{"type": "allDevices"}])
+    intune.out_of_scope.add(rule_id)
+    assert client.post(f"/api/removals/{rule_id}/finish").status_code != 200
+    assert rule_id in intune.apps
+    body = client.get("/api/removals").json()
+    assert [rule["id"] for rule in body["rules"]] == [rule_id] and body["ended"] == []
+
+
+def test_only_the_wording_of_a_missing_application_means_gone():
+    from iafd.graph import app_not_found
+
+    def answer(text, status=404):
+        return GraphError(status, "ResourceNotFound", json.dumps({"Message": text}))
+
+    assert app_not_found(answer("App with id 'x' not found. - Operation ID: 0"))
+    assert not app_not_found(
+        answer("Resource does not contain a tag allowed by the current role. - Operation ID")
+    )
+    assert not app_not_found(answer("something else"))
+    assert not app_not_found(answer("App with id 'x' not found.", status=400))
+    assert not app_not_found(ValueError("not found"))

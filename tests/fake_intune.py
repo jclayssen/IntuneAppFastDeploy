@@ -65,6 +65,9 @@ class FakeIntune:
         self.error_after_relationship_update_for: set[str] = set()
         self.detected_list_empty = False  # a new tenant: Intune has no software list yet
         self.statuses_not_found = False  # deviceStatuses answers 404 while the app exists
+        # Apps outside the scope tags of the signed-in administrator: Intune answers 404 on
+        # every request about them, with its own wording, and leaves them out of the list.
+        self.out_of_scope: set[str] = set()
         # Devices deviceStatuses leaves out: they have not checked in since the assignment.
         self.unlisted_devices: set[str] = set()
         # Update catalog the demo and the tests fill; nothing is seeded.
@@ -247,6 +250,11 @@ class FakeIntune:
             assert isinstance(schedule["useUtc"], bool)
         if kind == "RunOnceSchedule":
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", schedule["date"]), schedule
+
+    @staticmethod
+    def _app_not_found(text: str) -> httpx.Response:
+        message = json.dumps({"_version": 3, "Message": f"{text} - Operation ID: 0"})
+        return httpx.Response(404, json={"error": {"code": "ResourceNotFound", "message": message}})
 
     def _health(self, request: httpx.Request, path: str) -> httpx.Response:
         method = request.method
@@ -821,7 +829,14 @@ class FakeIntune:
             if self.refuse_app_list:
                 return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             return httpx.Response(
-                200, json={"value": [self._with_counts(app) for app in self.apps.values()]}
+                200,
+                json={
+                    "value": [
+                        self._with_counts(app)
+                        for app_id, app in self.apps.items()
+                        if app_id not in self.out_of_scope
+                    ]
+                },
             )
         if path == "" and method == "POST":
             for forbidden in ("id", "committedContentVersion", "isAssigned", "detectionRules"):
@@ -835,8 +850,13 @@ class FakeIntune:
 
         match = re.fullmatch(r"/([^/]+)(/.*)?", path)
         app_id, rest = match.group(1), match.group(2) or ""
+        # The two wordings of a real tenant (December 2026), message nested as Intune does.
+        if app_id in self.out_of_scope:
+            return self._app_not_found(
+                "Resource does not contain a tag allowed by the current role."
+            )
         if app_id not in self.apps:
-            return httpx.Response(404, json={"error": {"code": "NotFound", "message": app_id}})
+            return self._app_not_found(f"App with id '{app_id}' not found.")
         app = self.apps[app_id]
 
         if rest == "" and method == "GET":

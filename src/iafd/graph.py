@@ -36,6 +36,10 @@ IDEMPOTENT = {"GET", "HEAD", "PUT", "DELETE"}
 # Well above the largest tenant's device inventory at Graph's page sizes.
 MAX_PAGES = 5000
 MAX_WAIT = 60
+# Seen on a real tenant (December 2026): an application whose scope tags the signed-in
+# administrator's role does not cover answers 404 ResourceNotFound, like a deleted one,
+# with this in its message. A deleted application answers "App with id '...' not found".
+OUT_OF_SCOPE = "tag allowed by the current role"
 
 
 def _retry_delay(value: str | None, attempt: int) -> float:
@@ -58,6 +62,19 @@ class GraphError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+def app_not_found(exc: BaseException) -> bool:
+    """True when Intune answered that the application does not exist.
+
+    A 404 is not enough: an application outside the scope tags of the signed-in
+    administrator answers 404 too. Only the wording of a missing application counts; any
+    other wording is not taken as proof that it is gone.
+    """
+    if not isinstance(exc, GraphError) or exc.status != 404:
+        return False
+    text = exc.message.casefold()
+    return "not found" in text and OUT_OF_SCOPE not in text
 
 
 class Graph:
@@ -186,6 +203,22 @@ class Graph:
 
     def get_app(self, app_id: str) -> dict:
         return self.request("GET", f"/deviceAppManagement/mobileApps/{app_id}")
+
+    def app_gone(self, app_id: str) -> bool:
+        """True only when Intune says the application does not exist (``app_not_found``).
+
+        False when it is read, or hidden by the administrator's scope tags; any other
+        error is raised.
+        """
+        try:
+            self.get_app(app_id)
+        except GraphError as exc:
+            if app_not_found(exc):
+                return True
+            if exc.status == 404:
+                return False
+            raise
+        return False
 
     def create_app(self, body: dict) -> dict:
         return self.request("POST", "/deviceAppManagement/mobileApps", json=body)

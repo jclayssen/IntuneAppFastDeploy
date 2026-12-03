@@ -23,17 +23,6 @@ __all__ = ["CHECK_INTERVAL", "SweepResult", "UpdateSweeper"]
 log = logging.getLogger("iafd.updates")
 
 
-def _app_exists(graph: Graph, app_id: str) -> bool:
-    """False only when Intune answers that the application is not found."""
-    try:
-        graph.get_app(app_id)
-    except GraphError as exc:
-        if exc.status == 404:
-            return False
-        raise
-    return True
-
-
 class UpdateSweeper(DailyCheck):
     subject = "update"
 
@@ -116,12 +105,13 @@ class UpdateSweeper(DailyCheck):
         if statuses is None:
             if unreadable.status != 404:
                 raise unreadable
-            if not _app_exists(graph, rule["app_id"]):
+            # An application outside this administrator's scope tags answers 404 as well.
+            if graph.app_gone(rule["app_id"]):
                 return "app_gone", 0
             # A report that cannot be read never ends a rule: only a missing application does.
             log.warning(
-                "update rule %s kept: its application exists but its status report "
-                "answers HTTP 404",
+                "update rule %s kept: its application exists, or is outside the scope tags "
+                "of the administrator who signed in, but its status report answers HTTP 404",
                 rule["id"],
             )
             return None

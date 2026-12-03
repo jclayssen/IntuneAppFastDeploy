@@ -733,6 +733,26 @@ def merge_assignments(current: list[dict], extra: list[dict]) -> list[dict]:
 EXCLUSION_TARGET = "#microsoft.graph.exclusionGroupAssignmentTarget"
 
 
+def exclusions(current: list[dict]) -> list[dict]:
+    """The exclusions among ``current`` (groups left out of the app), ready to send again."""
+    return [
+        clean_assignment(item)
+        for item in current
+        if (item.get("target") or {}).get("@odata.type") == EXCLUSION_TARGET
+    ]
+
+
+def keeping_exclusions(wanted: list[dict], kept: list[dict]) -> list[dict]:
+    """``wanted``, plus the exclusions of ``kept`` on groups ``wanted`` does not target.
+
+    Sending the assignments of an app replaces all of them, exclusions included (seen on a
+    real tenant, December 2026): an exclusion added in the portal is lost unless it is sent
+    again. A group ``wanted`` now targets is no longer left out.
+    """
+    taken = {target_key(item["target"]) for item in wanted}
+    return [*wanted, *(item for item in kept if target_key(item["target"]) not in taken)]
+
+
 def _left_alone_by_sync(assignment: dict) -> bool:
     """Removals and exclusions are managed elsewhere: a sync never touches them."""
     target = assignment.get("target") or {}

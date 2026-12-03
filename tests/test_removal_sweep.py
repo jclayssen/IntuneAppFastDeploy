@@ -551,3 +551,20 @@ def test_the_sign_in_survives_a_broken_sweeper(client, monkeypatch, caplog):
     response = sign_in(client)
     assert response.headers["location"] == "/" and response.cookies.get(COOKIE)
     assert "RuntimeError: a bug" in caplog.text
+
+
+def test_a_rule_outside_the_administrators_scope_tags_is_kept(client, caplog):
+    """Seen on a real tenant: such an application answers 404, like a deleted one."""
+    intune = client.app.state.intune
+    rule_id = create_rule(client)
+    sync(client)
+    groups = dict(intune.groups)
+    intune.out_of_scope.add(rule_id)
+    sign_in(client)
+    body = client.get("/api/removals").json()
+    assert [rule["id"] for rule in body["rules"]] == [rule_id] and body["ended"] == []
+    assert rule_id in intune.apps and intune.groups == groups
+    assert any(
+        record.levelno == logging.WARNING and rule_id in record.getMessage()
+        for record in caplog.records
+    )
