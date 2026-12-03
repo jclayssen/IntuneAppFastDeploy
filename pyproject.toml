@@ -18,6 +18,8 @@ dependencies = [
     "olefile>=0.47",
     "pefile>=2024.8.26",
     "python-multipart>=0.0.20",
+    # Read the winget manifests (safe loader only, sources/wingetmanifest.py).
+    "pyyaml>=6.0.2",
     "uvicorn>=0.34",
 ]
 

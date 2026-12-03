@@ -1,0 +1,455 @@
+"""Where the latest version of an application comes from: winget, GitHub releases, a fixed link."""
+
+import io
+import json
+import time
+import zipfile
+
+import httpx
+import pytest
+
+from iafd.sources import (
+    Release,
+    SourceError,
+    check_hash,
+    fixedurl,
+    github,
+    packaged_type,
+    wingetmanifest,
+)
+from iafd.sources.fetch import Fetcher
+from iafd.sources.wingetindex import INDEX_URL, WingetIndex
+
+from .fake_sources import (
+    GIT_SINGLETON,
+    SEVEN_ZIP_INSTALLER,
+    Web,
+    github_release,
+    index_bytes,
+    manifest_url,
+    winget_pages,
+)
+
+
+def code_of(caught) -> str:
+    return caught.value.code
+
+
+# --------------------------------------------------------------------------- types and hashes
+
+
+@pytest.mark.parametrize(
+    ("given", "packaged"),
+    [
+        ("msi", "msi"),
+        ("wix", "msi"),
+        ("exe", "exe"),
+        ("inno", "exe"),
+        ("nullsoft", "exe"),
+        ("burn", "exe"),
+        ("WIX", "msi"),
+    ],
+)
+def test_installer_types_the_tool_can_package(given, packaged):
+    assert packaged_type(given) == packaged
+
+
+@pytest.mark.parametrize("given", ["zip", "msix", "appx", "portable", "pwa", "font", "", None])
+def test_other_installer_types_are_not_supported(given):
+    with pytest.raises(SourceError) as caught:
+        packaged_type(given)
+    assert code_of(caught) == "error.source_unsupported_type"
+
+
+def test_a_file_whose_hash_differs_from_the_source_is_refused():
+    release = Release("winget", "1.0", "https://x/a.msi", "ab" * 32, "msi", "", {})
+    check_hash(release, "AB" * 32)  # same, whatever the case
+    with pytest.raises(SourceError) as caught:
+        check_hash(release, "cd" * 32)
+    assert code_of(caught) == "error.source_hash_mismatch"
+    check_hash(Release("url", "", "https://x/a.msi", "", "", "", {}), "cd" * 32)  # nothing known
+
+
+# --------------------------------------------------------------------------- fetching
+
+
+def fetcher(pages) -> tuple[Fetcher, Web]:
+    web = Web(pages)
+    return Fetcher(transport=web.transport()), web
+
+
+def test_only_https_on_the_listed_hosts_is_fetched():
+    found, web = fetcher({"https://a.example/x": (200, b"ok", {})})
+    assert found.get("https://a.example/x", {"a.example"}, 10) == b"ok"
+    for url in ("http://a.example/x", "https://b.example/x", "https://user:pw@a.example/x"):
+        with pytest.raises(SourceError) as caught:
+            found.get(url, {"a.example"}, 10)
+        assert code_of(caught) == "error.source_bad_url"
+    assert len(web.requests) == 1
+
+
+def test_a_redirect_to_another_host_is_refused():
+    pages = {"https://a.example/x": (302, b"", {"location": "https://evil.example/x"})}
+    found, web = fetcher({**pages, "https://evil.example/x": (200, b"ok", {})})
+    with pytest.raises(SourceError) as caught:
+        found.get("https://a.example/x", {"a.example"}, 10)
+    assert code_of(caught) == "error.source_bad_url"
+    assert [str(r.url) for r in web.requests] == ["https://a.example/x"]
+
+
+def test_an_answer_larger_than_the_cap_is_refused():
+    found, _ = fetcher({"https://a.example/x": (200, b"x" * 11, {})})
+    with pytest.raises(SourceError) as caught:
+        found.get("https://a.example/x", {"a.example"}, 10)
+    assert code_of(caught) == "error.too_large"
+
+
+def test_an_error_status_is_reported():
+    found, _ = fetcher({"https://a.example/x": (500, b"", {})})
+    with pytest.raises(SourceError) as caught:
+        found.get("https://a.example/x", {"a.example"}, 10)
+    assert code_of(caught) == "error.source_http"
+    assert caught.value.detail == "500"
+
+
+def test_the_real_transport_is_the_download_guard(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        "iafd.sources.fetch.guarded_transport",
+        lambda allowed=(): (
+            seen.append(tuple(allowed)) or httpx.MockTransport(lambda r: httpx.Response(200))
+        ),
+    )
+    Fetcher(allowed_networks=["10.0.0.0/8"]).get("https://a.example/", {"a.example"}, 10)
+    assert seen == [("10.0.0.0/8",)]
+
+
+# --------------------------------------------------------------------------- winget index
+
+
+@pytest.fixture
+def index(tmp_path):
+    web = Web({INDEX_URL: (200, index_bytes(), {})})
+    found = WingetIndex(tmp_path / "work", Fetcher(transport=web.transport()))
+    found.web = web
+    return found
+
+
+@pytest.mark.parametrize(
+    ("query", "first"),
+    [
+        ("7-zip", "7zip.7zip"),
+        ("7zip", "7zip.7zip"),
+        ("vscode", "Microsoft.VisualStudioCode"),
+        ("visual studio code", "Microsoft.VisualStudioCode"),
+        ("VideoLAN", "VideoLAN.VLC"),
+        ("git_is1", "Git.Git"),
+        ("notepad++", "Notepad++.Notepad++"),
+        ("Git.Git", "Git.Git"),
+    ],
+)
+def test_the_catalog_is_searched_by_name_id_moniker_publisher_and_product_code(index, query, first):
+    found = index.search(query)
+    assert found and found[0]["id"] == first
+    assert set(found[0]) == {"id", "name", "moniker", "version"}
+
+
+def test_an_exact_id_comes_before_names_that_contain_it(index):
+    assert index.search("git")[0]["id"] == "Git.Git"
+
+
+def test_wildcards_in_the_query_are_taken_literally(index):
+    assert index.search("%%") == []
+    assert index.search("_") == []
+
+
+def test_a_query_too_short_or_too_long_finds_nothing_without_downloading(index):
+    assert index.search("a") == []
+    assert index.search("x" * 101) == []
+    assert index.web.requests == []
+
+
+def test_the_index_is_downloaded_once_a_day(index):
+    index.search("git")
+    index.search("vlc")
+    assert len(index.web.requests) == 1
+    index.clock = lambda: time.time() + 25 * 3600
+    index.search("git")
+    assert len(index.web.requests) == 2
+
+
+def test_a_package_is_looked_up_by_its_id_whatever_the_case(index):
+    assert index.lookup("videolan.vlc")["version"] == "3.0.21"
+    assert index.lookup("Nope.Nope") is None
+
+
+def test_an_index_without_its_database_is_unreadable(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("Public/other.db", b"x")
+        archive.writestr("../Public/index.db", b"x")
+    web = Web({INDEX_URL: (200, buffer.getvalue(), {})})
+    with pytest.raises(SourceError) as caught:
+        WingetIndex(tmp_path, Fetcher(transport=web.transport())).search("git")
+    assert code_of(caught) == "error.source_index_unreadable"
+    assert not list(tmp_path.rglob("*.db"))
+
+
+def test_a_database_that_would_unpack_too_large_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr("iafd.sources.wingetindex.MAX_DATABASE", 1000)
+    web = Web({INDEX_URL: (200, index_bytes(), {})})
+    with pytest.raises(SourceError) as caught:
+        WingetIndex(tmp_path, Fetcher(transport=web.transport())).search("git")
+    assert code_of(caught) == "error.too_large"
+
+
+def test_a_database_that_is_not_sqlite_is_unreadable(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("Public/index.db", b"not a database" * 100)
+    web = Web({INDEX_URL: (200, buffer.getvalue(), {})})
+    with pytest.raises(SourceError) as caught:
+        WingetIndex(tmp_path, Fetcher(transport=web.transport())).search("git")
+    assert code_of(caught) == "error.source_index_unreadable"
+
+
+# --------------------------------------------------------------------------- winget manifests
+
+
+def manifests(pages=None) -> tuple[Fetcher, Web]:
+    web = Web(winget_pages() if pages is None else pages)
+    return Fetcher(transport=web.transport()), web
+
+
+def test_the_latest_release_of_a_package_from_its_manifests():
+    found, _ = manifests()
+    release = wingetmanifest.release("7zip.7zip", "24.09", found, architecture="x64")
+    assert release.source == "winget"
+    assert release.version == "24.09"
+    assert release.url == "https://www.7-zip.org/a/7z2409-x64.msi"
+    assert release.sha256 == "0d7f3c1b9f1a2e4c5b6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b"
+    assert release.installer_type == "msi"
+    assert release.released_at == "2024-11-29"
+    hints = release.hints
+    assert hints["winget_type"] == "wix"
+    assert hints["scope"] == "machine"  # inherited from the root of the manifest
+    assert hints["product_code"] == "{23170F69-40C1-2702-2409-000001000000}"
+    assert hints["switches"] == {"custom": "ADDLOCAL=ALL"}
+    assert hints["arp"][0]["upgrade_code"] == "{23170F69-40C1-2702-0000-000004000000}"
+    assert hints["publisher"] == "Igor Pavlov"
+    assert hints["license"] == "LGPL-2.1-or-later"
+    assert hints["homepage"] == "https://www.7-zip.org/"
+
+
+def test_another_architecture_is_picked_when_asked():
+    found, _ = manifests()
+    release = wingetmanifest.release("7zip.7zip", "24.09", found, architecture="x86")
+    assert release.installer_type == "exe"
+    assert release.hints["winget_type"] == "nullsoft"
+    assert release.hints["product_code"] == "7-Zip"
+
+
+def test_x86_is_taken_when_there_is_no_x64_installer():
+    found, _ = manifests()
+    pages = winget_pages()
+    url = manifest_url("7zip.7zip", "24.09", "7zip.7zip.installer.yaml")
+    body = SEVEN_ZIP_INSTALLER.split("- Architecture: x64")[0] + "ManifestType: installer\n"
+    pages[url] = (200, body.encode(), {})
+    found, _ = manifests(pages)
+    assert wingetmanifest.release("7zip.7zip", "24.09", found).hints["architecture"] == "x86"
+
+
+def test_a_singleton_manifest_is_read_too():
+    found, web = manifests()
+    release = wingetmanifest.release("Git.Git", "2.47.1", found)
+    assert release.installer_type == "exe"
+    assert release.hints["winget_type"] == "inno"
+    assert release.hints["publisher"] == "The Git Development Community"
+    assert len(web.requests) == 1
+
+
+@pytest.mark.parametrize("package_id", ["../x.y", "x", "a b.c", "-a.b", "a.b/../../c"])
+def test_a_bad_id_never_reaches_a_url(package_id):
+    found, web = manifests()
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release(package_id, "1.0", found)
+    assert code_of(caught) == "error.source_bad_id"
+    assert web.requests == []
+
+
+@pytest.mark.parametrize("version", ["../1", "1/2", "", "a" * 200, "1 0"])
+def test_a_bad_version_never_reaches_a_url(version):
+    found, web = manifests()
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("7zip.7zip", version, found)
+    assert code_of(caught) == "error.source_bad_version"
+    assert web.requests == []
+
+
+def test_a_missing_manifest_is_reported():
+    found, _ = manifests({})
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("7zip.7zip", "24.09", found)
+    assert code_of(caught) == "error.source_not_found"
+
+
+def replaced(old: str, new: str) -> dict:
+    pages = winget_pages()
+    url = manifest_url("Git.Git", "2.47.1", "Git.Git.yaml")
+    pages[url] = (200, GIT_SINGLETON.replace(old, new).encode(), {})
+    return pages
+
+
+def test_only_types_the_tool_cannot_package_are_refused():
+    found, _ = manifests(replaced("InstallerType: inno", "InstallerType: msix"))
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("Git.Git", "2.47.1", found)
+    assert code_of(caught) == "error.source_unsupported_type"
+
+
+def test_an_installer_link_that_is_not_https_is_refused():
+    found, _ = manifests(
+        replaced("https://github.com/git-for-windows", "http://github.com/git-for-windows")
+    )
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("Git.Git", "2.47.1", found)
+    assert code_of(caught) == "error.source_bad_url"
+
+
+def test_an_installer_hash_that_is_not_sha256_is_refused():
+    found, _ = manifests(replaced("A" * 64, "XYZ"))
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("Git.Git", "2.47.1", found)
+    assert code_of(caught) == "error.source_bad_hash"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"- just\n- a list\n", b"key: [unclosed", b"a: &x [1]\nb: *x\n", b"\xff\xfe\x00"],
+)
+def test_a_manifest_that_is_not_a_plain_mapping_is_unreadable(body):
+    pages = winget_pages()
+    pages[manifest_url("Git.Git", "2.47.1", "Git.Git.yaml")] = (200, body, {})
+    found, _ = manifests(pages)
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("Git.Git", "2.47.1", found)
+    assert code_of(caught) == "error.source_unreadable"
+
+
+def test_text_from_a_manifest_is_cleaned_and_cut():
+    found, _ = manifests(
+        replaced(
+            "Publisher: The Git Development Community",
+            'Publisher: "Git\\u202e\\u0007 ' + "x" * 500 + '"',
+        )
+    )
+    publisher = wingetmanifest.release("Git.Git", "2.47.1", found).hints["publisher"]
+    assert "‮" not in publisher and "\x07" not in publisher
+    assert len(publisher) <= 200
+
+
+# --------------------------------------------------------------------------- GitHub releases
+
+API = "https://api.github.com/repos/owner/tool/releases/latest"
+
+
+def releases(body: bytes | None = None, status: int = 200) -> tuple[Fetcher, Web]:
+    web = Web({API: (status, github_release() if body is None else body, {})})
+    return Fetcher(transport=web.transport()), web
+
+
+def test_the_latest_github_release_with_its_matching_asset():
+    found, web = releases()
+    release = github.latest("owner/tool", "*x64*.msi", found)
+    assert release.source == "github"
+    assert release.version == "1.2.3"
+    assert release.installer_type == "msi"
+    assert release.url.endswith("tool-1.2.3-x64.msi")
+    assert release.sha256 == "ab" * 32
+    assert release.released_at == "2026-11-20"
+    assert "authorization" not in web.requests[0].headers
+
+
+def test_a_token_is_sent_when_given_and_never_shown_in_an_error():
+    found, web = releases(status=403)
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.msi", found, token="ghp_secret")
+    assert web.requests[0].headers["authorization"] == "Bearer ghp_secret"
+    assert "ghp_secret" not in str(caught.value) + caught.value.detail
+
+
+@pytest.mark.parametrize(
+    "repo", ["owner", "owner/tool/x", "../tool", "own er/tool", "owner/..", "-x/tool"]
+)
+def test_a_bad_repository_never_reaches_a_url(repo):
+    found, web = releases()
+    with pytest.raises(SourceError) as caught:
+        github.latest(repo, "*.msi", found)
+    assert code_of(caught) == "error.source_bad_repo"
+    assert web.requests == []
+
+
+@pytest.mark.parametrize("pattern", ["", "../*.msi", "a" * 101, "*.msi;rm"])
+def test_a_bad_asset_pattern_is_refused(pattern):
+    found, _ = releases()
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", pattern, found)
+    assert code_of(caught) == "error.source_bad_pattern"
+
+
+def test_no_matching_asset_and_unsupported_assets_are_reported():
+    found, _ = releases()
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*arm64*", found)
+    assert code_of(caught) == "error.source_no_asset"
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.zip", found)
+    assert code_of(caught) == "error.source_unsupported_type"
+
+
+def test_a_prerelease_or_a_tag_that_is_not_a_version_is_refused():
+    body = json.loads(github_release())
+    body["prerelease"] = True
+    found, _ = releases(json.dumps(body).encode())
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.msi", found)
+    assert code_of(caught) == "error.source_prerelease"
+    found, _ = releases(github_release(tag="nightly"))
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.msi", found)
+    assert code_of(caught) == "error.source_bad_version"
+
+
+def test_an_asset_link_that_is_not_https_is_refused():
+    assets = [{"name": "a.msi", "browser_download_url": "http://example.com/a.msi"}]
+    found, _ = releases(github_release(assets=assets))
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.msi", found)
+    assert code_of(caught) == "error.source_bad_url"
+
+
+# --------------------------------------------------------------------------- fixed link
+
+
+def test_a_fixed_link_tells_whether_it_changed():
+    url = "https://vendor.example/latest/setup.msi"
+    web = Web({url: (200, b"", {"etag": '"v2"', "last-modified": "Wed, 02 Dec 2026 10:00:00 GMT"})})
+    found = Fetcher(transport=web.transport())
+    state = fixedurl.state(url, found)
+    assert state == {"etag": '"v2"', "last_modified": "Wed, 02 Dec 2026 10:00:00 GMT"}
+    assert web.requests[0].method == "HEAD"
+    assert not fixedurl.changed(state, {"etag": '"v2"', "last_modified": "x"})
+    assert fixedurl.changed(state, {"etag": '"v1"', "last_modified": ""})
+    assert fixedurl.changed({"etag": "", "last_modified": ""}, {"etag": "", "last_modified": ""})
+
+
+def test_a_fixed_link_is_a_release_to_download_and_analyse():
+    release = fixedurl.release("https://vendor.example/latest/setup.msi")
+    assert release == Release(
+        "url", "", "https://vendor.example/latest/setup.msi", "", "msi", "", {}
+    )
+    assert fixedurl.release("https://vendor.example/download?id=3").installer_type == ""
+    for url in ("ftp://vendor.example/a.msi", "https://u:p@vendor.example/a.msi", "file:///etc/x"):
+        with pytest.raises(SourceError) as caught:
+            fixedurl.release(url)
+        assert code_of(caught) == "error.source_bad_url"

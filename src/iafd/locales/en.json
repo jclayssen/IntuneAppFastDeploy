@@ -1017,5 +1017,21 @@
   "winver.d_os": "Version reported to Intune",
   "winver.d_exploited": "Exploited vulnerabilities missing",
   "winver.yes": "Yes",
-  "winver.no": "No"
+  "winver.no": "No",
+  "error.source_unsupported_type": "The source offers only an installer type the tool cannot package (it packages MSI and EXE installers)",
+  "error.source_hash_mismatch": "The downloaded file is not the one the source announced (its SHA-256 differs): nothing is published",
+  "error.source_bad_url": "The source gave a link that is not allowed (https only, on the expected site, without a user name or password)",
+  "error.source_not_found": "The source has no such package or version",
+  "error.source_http": "The source answered with an error",
+  "error.source_failed": "The source could not be reached",
+  "error.source_index_unreadable": "The winget catalog could not be read",
+  "error.source_unreadable": "The answer of the source could not be read",
+  "error.source_bad_id": "This winget identifier is not valid",
+  "error.source_bad_version": "This version is not valid",
+  "error.source_no_installer": "The package has no installer for this architecture",
+  "error.source_bad_hash": "The source gave no valid SHA-256 for the installer",
+  "error.source_bad_repo": "This GitHub repository name is not valid (owner/name)",
+  "error.source_bad_pattern": "This asset pattern is not valid (letters, digits, . _ - + and the wildcards * ?)",
+  "error.source_prerelease": "The latest release is a draft or a prerelease: it is not taken",
+  "error.source_no_asset": "No file of the release matches the asset pattern"
 }

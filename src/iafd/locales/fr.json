@@ -1017,5 +1017,21 @@
   "winver.d_os": "Version remontée à Intune",
   "winver.d_exploited": "Vulnérabilités exploitées non corrigées",
   "winver.yes": "Oui",
-  "winver.no": "Non"
+  "winver.no": "Non",
+  "error.source_unsupported_type": "La source ne propose qu'un type d'installeur que l'outil ne sait pas empaqueter (il empaquette les installeurs MSI et EXE)",
+  "error.source_hash_mismatch": "Le fichier téléchargé n'est pas celui annoncé par la source (son SHA-256 diffère) : rien n'est publié",
+  "error.source_bad_url": "La source a donné un lien qui n'est pas autorisé (https uniquement, sur le site attendu, sans nom d'utilisateur ni mot de passe)",
+  "error.source_not_found": "La source n'a pas ce paquet ou cette version",
+  "error.source_http": "La source a répondu par une erreur",
+  "error.source_failed": "La source n'a pas pu être jointe",
+  "error.source_index_unreadable": "Le catalogue winget n'a pas pu être lu",
+  "error.source_unreadable": "La réponse de la source n'a pas pu être lue",
+  "error.source_bad_id": "Cet identifiant winget n'est pas valide",
+  "error.source_bad_version": "Cette version n'est pas valide",
+  "error.source_no_installer": "Le paquet n'a pas d'installeur pour cette architecture",
+  "error.source_bad_hash": "La source n'a pas donné de SHA-256 valide pour l'installeur",
+  "error.source_bad_repo": "Ce nom de dépôt GitHub n'est pas valide (propriétaire/nom)",
+  "error.source_bad_pattern": "Ce motif de fichier n'est pas valide (lettres, chiffres, . _ - + et les jokers * ?)",
+  "error.source_prerelease": "La dernière publication est un brouillon ou une préversion : elle n'est pas prise",
+  "error.source_no_asset": "Aucun fichier de la publication ne correspond au motif"
 }
