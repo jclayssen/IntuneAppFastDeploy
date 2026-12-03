@@ -16,7 +16,7 @@ from collections.abc import Mapping
 
 log = logging.getLogger("iafd.alerts")
 
-MAX_SECRET = 64 * 1024  # a password, a URL or a PEM certificate and key fit well within it
+MAX_FILE_BYTES = 64 * 1024  # a password, a URL or a PEM certificate and key fit well within it
 
 
 def read(name: str, environ: Mapping[str, str] | None = None) -> str:
@@ -36,17 +36,17 @@ def read_file(path: str) -> str:
     names the setting that is still missing."""
     try:
         with open(path, "rb") as file:
-            data = file.read(MAX_SECRET + 1)
+            data = file.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
-        log.warning("notifications: a secret file cannot be read (%s)", type(exc).__name__)
+        log.warning("notifications: a setting file cannot be read (%s)", type(exc).__name__)
         return ""
-    if len(data) > MAX_SECRET:
-        log.warning("notifications: a secret file is larger than %d bytes", MAX_SECRET)
+    if len(data) > MAX_FILE_BYTES:
+        log.warning("notifications: a setting file is larger than %d bytes", MAX_FILE_BYTES)
         return ""
     try:
         return data.decode("utf-8").strip()
     except UnicodeDecodeError:
-        log.warning("notifications: a secret file is not UTF-8 text")
+        log.warning("notifications: a setting file is not UTF-8 text")
         return ""
 
 

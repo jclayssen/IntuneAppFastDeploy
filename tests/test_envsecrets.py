@@ -42,7 +42,7 @@ def test_a_missing_file_is_logged_with_its_reason_only(tmp_path, caplog):
 
 def test_a_file_too_large_or_not_text_is_refused(tmp_path, caplog):
     large = tmp_path / "large"
-    large.write_bytes(b"x" * (envsecrets.MAX_SECRET + 1))
+    large.write_bytes(b"x" * (envsecrets.MAX_FILE_BYTES + 1))
     binary = tmp_path / "binary"
     binary.write_bytes(b"\xff\xfe\x00")
 
