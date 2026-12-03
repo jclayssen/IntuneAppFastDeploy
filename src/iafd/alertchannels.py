@@ -200,7 +200,7 @@ class MailApp:
         with self._lock:
             if self._credential is not None and self._credential.signature == signature:
                 return self._credential
-        text = envsecrets.read_file(path, "MAIL_APP_CERT_FILE")
+        text = envsecrets.read_file(path)
         if not text:
             raise AlertError("error.alert_certificate", "unreadable")
         private_key, certificate, not_after = _parse_pem(text)
@@ -255,7 +255,7 @@ class MailApp:
         codes = " ".join(str(code) for code in (result.get("error_codes") or [])[:3])
         detail = one_line(f"{result.get('error', 'no_token')} {codes}", 80)
         # The description of Entra carries trace ids and sometimes more: not logged.
-        log.warning("mail registration: no token (%s)", detail)
+        log.warning("mail registration refused by Entra (%s)", detail)
         raise AlertError("error.alert_token", detail)
 
 

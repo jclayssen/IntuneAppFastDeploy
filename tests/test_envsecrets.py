@@ -32,11 +32,11 @@ def test_nothing_set_is_an_empty_secret():
     assert not envsecrets.is_set("SMTP_PASSWORD", {})
 
 
-def test_a_missing_file_is_logged_by_name_only(tmp_path, caplog):
+def test_a_missing_file_is_logged_with_its_reason_only(tmp_path, caplog):
     path = tmp_path / "nowhere" / "secret"
     with caplog.at_level(logging.WARNING):
         assert envsecrets.read("TEAMS_WORKFLOW_URL", {"TEAMS_WORKFLOW_URL_FILE": str(path)}) == ""
-    assert "TEAMS_WORKFLOW_URL_FILE" in caplog.text
+    assert "cannot be read (FileNotFoundError)" in caplog.text
     assert str(path) not in caplog.text
 
 
@@ -49,7 +49,7 @@ def test_a_file_too_large_or_not_text_is_refused(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         assert envsecrets.read("A", {"A_FILE": str(large)}) == ""
         assert envsecrets.read("B", {"B_FILE": str(binary)}) == ""
-    assert "A_FILE" in caplog.text and "B_FILE" in caplog.text
+    assert "larger than" in caplog.text and "not UTF-8" in caplog.text
 
 
 def test_the_process_environment_is_read_by_default(monkeypatch):

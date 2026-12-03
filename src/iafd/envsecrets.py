@@ -3,8 +3,9 @@
 A credential named ``X`` is the value of the variable ``X``, or else the content of the
 file that ``X_FILE`` names (a Docker secret, mounted read-only). It is read each time it is
 used, so a rotated secret needs no restart. Nothing here writes a credential anywhere: not
-in ``config/``, not in a log line (only the variable's name is logged), not in an answer
-of the API, which says *configured* or *not configured*.
+in ``config/``, not in a log line (a file that cannot be read is logged with the reason
+only, never its name, path or content), not in an answer of the API, which says
+*configured* or *not configured* and names the variables still missing.
 """
 
 from __future__ import annotations
@@ -27,24 +28,25 @@ def read(name: str, environ: Mapping[str, str] | None = None) -> str:
     path = env.get(f"{name}_FILE", "").strip()
     if not path:
         return ""
-    return read_file(path, f"{name}_FILE")
+    return read_file(path)
 
 
-def read_file(path: str, label: str) -> str:
-    """A small text file, or empty (logged under ``label``, never its path or content)."""
+def read_file(path: str) -> str:
+    """A small text file, or empty. A failure is logged with its reason only: the page
+    names the setting that is still missing."""
     try:
         with open(path, "rb") as file:
             data = file.read(MAX_SECRET + 1)
     except OSError as exc:
-        log.warning("%s: the file cannot be read (%s)", label, type(exc).__name__)
+        log.warning("notifications: a secret file cannot be read (%s)", type(exc).__name__)
         return ""
     if len(data) > MAX_SECRET:
-        log.warning("%s: the file is larger than %d bytes", label, MAX_SECRET)
+        log.warning("notifications: a secret file is larger than %d bytes", MAX_SECRET)
         return ""
     try:
         return data.decode("utf-8").strip()
     except UnicodeDecodeError:
-        log.warning("%s: the file is not UTF-8 text", label)
+        log.warning("notifications: a secret file is not UTF-8 text")
         return ""
 
 
