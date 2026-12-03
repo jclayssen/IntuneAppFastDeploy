@@ -972,6 +972,7 @@ td.wv-device a { font-weight: 500; }
   --accent-text: #2a0a1b;
 }
 .auto-timer { align-items: flex-start; }
+.auto-name .hint { margin: 4px 0 0; max-width: 60ch; }
 .auto-timer .field { flex: 0 1 260px; }
 /* A switch: a button with role="switch"; its state is in words next to the track. */
 button.switch {

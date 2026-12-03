@@ -23,6 +23,7 @@ You paste the link of the new installer, the tool downloads it, reads what it ca
 - [Pending winget updates](#pending-winget-updates)
 - [The Windows sub-tab](#the-windows-sub-tab)
 - [The Windows versions sub-tab](#the-windows-versions-sub-tab)
+- [Automations](#automations)
 - [Running on a server with HTTPS](#running-on-a-server-with-https)
 - [Who can sign in](#who-can-sign-in)
 - [Securing your installation](#securing-your-installation)
@@ -209,7 +210,7 @@ One file is enough: `docker-compose.yml`. There is nothing to clone or build.
 
 5. Open <http://localhost:8080> and click **Sign in with Microsoft**.
 
-The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`), the winget update rules and their history (`config/updates.json`), the settings and history of the Windows build policy (`config/windowsbuild.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file. Each of these files is replaced in one step (written to a temporary file of its own in the folder, flushed to the disk, then renamed), so a crash never leaves half of one. The new file belongs to the account the container runs as (`user:` in `docker-compose.yml`): a file the tool creates is readable by that account only, and a file it replaces keeps its permissions where the folder keeps any, so backing up or comparing `./config` from another account may need that one or `sudo`. A file edited by hand that is not in the shape the tool writes is reported as unreadable and left as it is. An entry in it that is not an object (in `windowsbuild.json`, also a setting or a history that cannot be read) is ignored, with a warning in the container log; the file as it was is first copied beside it (`rollout.json.bak`, for example), and the next write leaves that entry out.
+The `config` folder next to `docker-compose.yml` holds the pilot/production groups (`config/rollout.json`), the removal rules (`config/removals.json`), the winget update rules and their history (`config/updates.json`), the settings and history of the Windows build policy (`config/windowsbuild.json`), the switches, daily time and run history of the [automations](#automations) (`config/automations.json`) and the light or dark theme each person chose (`config/preferences.json`, by Entra account). It is a plain folder on your disk, not a Docker volume: back it up like any other file. Each of these files is replaced in one step (written to a temporary file of its own in the folder, flushed to the disk, then renamed), so a crash never leaves half of one. The new file belongs to the account the container runs as (`user:` in `docker-compose.yml`): a file the tool creates is readable by that account only, and a file it replaces keeps its permissions where the folder keeps any, so backing up or comparing `./config` from another account may need that one or `sudo`. A file edited by hand that is not in the shape the tool writes is reported as unreadable and left as it is. An entry in it that is not an object (in `windowsbuild.json`, also a setting or a history that cannot be read) is ignored, with a warning in the container log; the file as it was is first copied beside it (`rollout.json.bak`, for example), and the next write leaves that entry out.
 
 Downloads and packages being built go to a Docker volume named `tmp` (the container's `/tmp`), on disk since an installer can weigh several GB. It holds nothing to back up. The rest of the container is read-only.
 
@@ -459,7 +460,7 @@ A device only acts when it next checks in with Intune, and the inventory is refr
 
 A rule created with **Duration: One-off** ("One-off: closed automatically once the software is gone from the devices it targets") ends itself. A permanent rule never does.
 
-- **When**: at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background with that administrator's delegated rights, and needs the device inventory permission. Nothing happens while nobody signs in. Intune's audit log names that administrator as the one who deleted the application.
+- **When**: at the first administrator sign-in once 24 hours have passed since the last completed check (kept in `config/automations.json`, so a restart does not run it again), or from **Run now** on the [Automations](#automations) tab. The check runs in the background with that administrator's delegated rights, and needs the device inventory permission. Nothing happens while nobody signs in. Intune's audit log names that administrator as the one who deleted the application.
 - **A rule ends only when all of this is true**:
   - it has not changed for 24 hours: the 24 hours count from its creation, and again from the last change of its targets, of its devices picked one by one or of its settings;
   - Intune lists at least one device for its application, and every listed device is removed or not applicable (none pending, failed or unknown);
@@ -690,7 +691,7 @@ The page of a rule shows its winget Id, scope, target version, the devices in th
 
 **End now** (after an inline question) deletes the Intune application and the device group: devices that have not installed the update yet will not get it. It needs the group permissions, since the group is deleted.
 
-A rule also ends by itself, checked at the first administrator sign-in after the container starts, then at the first sign-in once 24 hours have passed since the last completed check, with that administrator's delegated rights (as for [one-off removals](#one-off-rules-end-themselves)):
+A rule also ends by itself, checked at the first administrator sign-in once 24 hours have passed since the last completed check (or from **Run now** on the [Automations](#automations) tab), with that administrator's delegated rights (as for [one-off removals](#one-off-rules-end-themselves)):
 
 - **Every device updated**: every device stored in the rule is *Updated* or *Not applicable*;
 - **Expired after 30 days**: 30 days after the rule was created or last extended (devices added or target raised), whichever is later; the history says how many devices were still pending. Expiry does not depend on Intune's report being readable, but it does need an administrator to sign in, and the rule to still be in `config/updates.json`: until then the application stays in Intune and keeps targeting its devices;
@@ -753,7 +754,7 @@ The tool only changes the build ranges of the policy it created. If the marker i
 
 In **automatic** mode the tool raises the ranges of the policy by itself, once a day, with nobody pressing a button.
 
-- **When**: at the first sign-in of an administrator whose token holds the permissions of the sub-tab (`DeviceManagementConfiguration.ReadWrite.All` and the device inventory one), then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background: the sign-in does not wait for it. Nothing happens while nobody signs in (there is no scheduler and no token is kept). In manual mode nothing is read.
+- **When**: at the first sign-in of an administrator whose token holds the permissions of the sub-tab (`DeviceManagementConfiguration.ReadWrite.All` and the device inventory one), then at the first sign-in once 24 hours have passed since the last completed check. The check runs in the background: the sign-in does not wait for it. Nothing happens while nobody signs in (the daily time of the [Automations](#automations) tab acts on nothing in Intune, and no token is kept). In manual mode nothing is read.
 - **What it does**: it reads the catalog, the policy and the device inventory (which decides the default versions), and raises every range the policy already has when the proposed minimum of its version is higher. Two ranges of one build that are raised to the same release become one range (same coverage); no range is otherwise removed. That is one change of the policy. The history gets a line marked *automatic* that names the account whose sign-in started the check, with the ranges before and after, the account that last chose the mode, the delay or the allowed versions (*settings chosen by*), and how many devices of the raised versions are now below the new minimum (also written to the container log). There is no preview and no cap: assign the policy to a pilot group first, and use the delay and the grace period to give devices time.
 - **What it never does**: lower a range, add a first range for a version, remove a range, touch a policy that does not carry the marker (`[iafd:windows-build]`), or create the policy. The first range of a version is always written by a manual apply (**Create the policy** writes them). Switching to automatic applies nothing at once: the next check does.
 - **What it says about what it leaves**: each allowed version whose range is left as it is (no range yet, proposal lower than the range, no release old enough) gets an INFO line in the container log.
@@ -834,6 +835,22 @@ Reading the scripts needs the Scripts permission (see below); without it, or whi
 - The permission `DeviceManagementConfiguration.Read.All` (the update catalog; the `ReadWrite` variant counts too) and the one of the [device inventory](#device-inventory). Nothing here writes: an administrator with read rights only can open the page. Without them the sub-tab is **Locked** and says what to grant.
 - For the script columns: `DeviceManagementScripts.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts)); without it the rest of the page works.
 - Devices that report their OS version to Intune. The primary user's name and email address and the Windows edition are read from the managed devices (`userDisplayName`, `emailAddress`, `skuFamily`).
+
+## Automations
+
+The **Automations** tab lists what the tool does on its own. Today that is the three daily checks: ending the [removals](#following-and-ending-a-removal) that are done, ending the [winget update rules](#following-and-ending-an-update-rule), and raising the [minimum Windows build](#automatic-mode).
+
+- **Each row** shows its state (*Done today*, *Waiting for a sign-in*, *Running*, *Off*), its last run with its result, and when it runs next. A check your account cannot run is marked **Locked**, with the permissions to grant.
+- **The switch** turns an automation off or on. One that is off no longer starts at sign-in, and **Run now** refuses it. Switching first checks that Intune gives you a role (a small read of the applications), like the other local settings.
+- **Run now** starts the check at once with your account, even if it already ran today. Two runs of one check never overlap. The page follows the run and shows its result in the history when it ends.
+- **The history** lists each run, newest first: what started it (a sign-in or **Run now**), the account, when, and how it ended. *Done*; *Not finished*, tried again at the next sign-in; or *Error*. The last 200 runs are kept in `config/automations.json`.
+- **The daily time** sets the time and time zone of the tool's daily pass. In this version that pass acts on nothing in Intune: every check still runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**.
+
+The day of the last pass and the last completed check of each automation are kept in `config/automations.json`. Restarting the container therefore does not run again a check done less than 24 hours before.
+
+If two containers are given the same `config` folder, only one runs the daily pass, through a lock file, `config/.scheduler.lock`. The other one says so on the page.
+
+<img src="docs/screenshots/en/31-automations.png" alt="Automations tab: the daily time, the three daily checks with their state, switch and Run now, and the history with one run started with Run now" width="780">
 
 ## Running on a server with HTTPS
 
@@ -963,7 +980,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 ### The `config` folder
 
-It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json`, `windowsbuild.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection, change the groups that get an application, or switch the Windows build policy to automatic mode with a 0-day delay (`windowsbuild.json`). On Linux:
+It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json`, `windowsbuild.json`, `automations.json` and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection, change the groups that get an application, or switch the Windows build policy to automatic mode with a 0-day delay (`windowsbuild.json`). On Linux:
 
 ```bash
 chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*

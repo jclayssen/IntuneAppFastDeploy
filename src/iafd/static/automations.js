@@ -139,7 +139,7 @@ function runButton(row, live) {
 function automationRow(row, live, refresh) {
   const name = h(
     "td",
-    {},
+    { class: "auto-name" },
     h("strong", {}, t(row.label_key)),
     h("p", { class: "hint" }, t(row.hint_key)),
     row.note_key ? h("p", { class: "hint" }, t(row.note_key)) : null,
