@@ -8,31 +8,44 @@ only. The tables read are those of the V2 schema of winget-cli
 ``moniker``, ``latest_version``), and when present ``norm_names2``, ``norm_publishers2``
 and ``productcodes2`` (each ``<value>, package``). A table missing in a later schema is
 left out of the search instead of breaking it.
+
+The database comes from Microsoft's CDN but is still read as untrusted: ``packages`` must
+be a plain table, the schema is not trusted (no view or trigger runs), only the known
+tables can be read, and a query that runs too long is stopped. When a day's refresh
+fails, yesterday's copy keeps answering.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import winget
 from . import SourceError
 from .fetch import Fetcher
+
+log = logging.getLogger("iafd.sources")
 
 INDEX_URL = "https://cdn.winget.microsoft.com/cache/source2.msix"
 INDEX_HOSTS = ("cdn.winget.microsoft.com",)
 MEMBER = "Public/index.db"
 MAX_PACKAGE = 128 * 1024 * 1024  # the msix as downloaded
 MAX_DATABASE = 512 * 1024 * 1024  # index.db once unpacked
+DOWNLOAD_DEADLINE = 900.0
 CACHE_SECONDS = 24 * 3600
 QUERY_MIN, QUERY_MAX = 2, 100
 RESULTS = 25
-_CANDIDATES = 300  # rows read before ranking
+_CANDIDATES = 300  # rows read, best first, before the final ranking
+_MAX_STEPS = 50_000_000  # SQLite virtual-machine steps for one query
 _UNREADABLE = "error.source_index_unreadable"
 # Optional value tables: (table, value column, how the query is compared).
 _VALUE_TABLES = (
@@ -40,6 +53,15 @@ _VALUE_TABLES = (
     ("norm_publishers2", "norm_publisher", "like_normalized"),
     ("productcodes2", "productcode", "exact"),
 )
+_READABLE = {"packages", "sqlite_master", *(table for table, _, _ in _VALUE_TABLES)}
+# One lock per folder, for every WingetIndex of the process.
+_LOCKS: dict[Path, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(folder: Path) -> threading.Lock:
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(folder.resolve(), threading.Lock())
 
 
 def _escape_like(text: str) -> str:
@@ -51,12 +73,23 @@ def _normalized(text: str) -> str:
     return re.sub(r"[^\w+&]|_", "", text.casefold())
 
 
+def _authorize(action: int, first, second, _database, _trigger) -> int:
+    """Only reads of the known tables, and the functions the search uses."""
+    if action == sqlite3.SQLITE_READ:
+        return sqlite3.SQLITE_OK if first in _READABLE else sqlite3.SQLITE_DENY
+    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION):
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_PRAGMA and first in ("table_info", "trusted_schema"):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
 class WingetIndex:
     def __init__(self, work_dir: Path, fetcher: Fetcher) -> None:
         self.folder = work_dir / "winget-index"
         self.fetcher = fetcher
         self.clock: Callable[[], float] = time.time
-        self._lock = threading.Lock()
+        self._lock = _lock_for(self.folder)
 
     @property
     def database(self) -> Path:
@@ -69,17 +102,30 @@ class WingetIndex:
             return False
         return 0 <= age < CACHE_SECONDS
 
+    def _temp(self, suffix: str) -> Path:
+        handle, name = tempfile.mkstemp(dir=self.folder, prefix=".index-", suffix=suffix)
+        os.close(handle)
+        return Path(name)
+
     def _refresh(self) -> None:
-        package = self.folder / "source2.msix.part"
-        unpacked = self.folder / "index.db.part"
         try:
-            self.fetcher.get_to_file(INDEX_URL, INDEX_HOSTS, MAX_PACKAGE, package)
+            self.folder.mkdir(parents=True, exist_ok=True)
+            package = self._temp(".msix")
+            unpacked = self._temp(".db")
+        except OSError as exc:
+            raise SourceError("error.source_failed", type(exc).__name__) from exc
+        try:
+            self.fetcher.get_to_file(
+                INDEX_URL, INDEX_HOSTS, MAX_PACKAGE, package, DOWNLOAD_DEADLINE
+            )
             self._unpack(package, unpacked)
             self._check(unpacked)
             os.replace(unpacked, self.database)
             # The age of the copy is the time it was fetched, whatever the clock of the zip.
             now = self.clock()
             os.utime(self.database, (now, now))
+        except OSError as exc:
+            raise SourceError("error.source_failed", type(exc).__name__) from exc
         finally:
             package.unlink(missing_ok=True)
             unpacked.unlink(missing_ok=True)
@@ -101,31 +147,56 @@ class WingetIndex:
                         if written > MAX_DATABASE:  # a size that lied in the zip header
                             raise SourceError("error.too_large")
                         out.write(chunk)
-        except (zipfile.BadZipFile, OSError, EOFError) as exc:
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            RuntimeError,  # an encrypted member
+            NotImplementedError,  # a compression method zipfile does not know
+        ) as exc:
             raise SourceError(_UNREADABLE) from exc
 
-    def _connect(self, path: Path) -> sqlite3.Connection:
+    @staticmethod
+    def _connect(path: Path) -> sqlite3.Connection:
         uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
         try:
-            return sqlite3.connect(uri, uri=True, check_same_thread=False)
+            db = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            db.execute("PRAGMA trusted_schema = OFF")
         except sqlite3.Error as exc:
             raise SourceError(_UNREADABLE) from exc
+        db.set_authorizer(_authorize)
+        steps = {"left": _MAX_STEPS // 1000}
+
+        def progress() -> int:
+            steps["left"] -= 1
+            return 1 if steps["left"] < 0 else 0  # non-zero stops the query
+
+        db.set_progress_handler(progress, 1000)
+        return db
 
     def _check(self, path: Path) -> None:
         db = self._connect(path)
         try:
+            kind = db.execute("SELECT type FROM sqlite_master WHERE name = 'packages'").fetchone()
             columns = {row[1] for row in db.execute("PRAGMA table_info(packages)")}
         except sqlite3.Error as exc:
             raise SourceError(_UNREADABLE) from exc
         finally:
             db.close()
-        if not {"id", "name", "latest_version"} <= columns:
+        if kind is None or kind[0] != "table" or not {"id", "name", "latest_version"} <= columns:
             raise SourceError(_UNREADABLE)
 
     def _open(self) -> sqlite3.Connection:
         with self._lock:
             if not self._fresh():
-                self._refresh()
+                try:
+                    self._refresh()
+                except SourceError as exc:
+                    if not self.database.exists():
+                        raise
+                    log.warning(
+                        "winget catalog not refreshed (%s): yesterday's copy is used", exc.code
+                    )
         return self._connect(self.database)
 
     @staticmethod
@@ -133,19 +204,26 @@ class WingetIndex:
         return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
     def search(self, query: str) -> list[dict]:
-        """Up to 25 packages whose id, name, moniker, publisher or product code matches."""
+        """Up to 25 packages whose id, name, moniker, publisher or product code matches,
+        best first: exact id, exact name or moniker, id or name that starts with it."""
         query = str(query or "").strip()
         if not QUERY_MIN <= len(query) <= QUERY_MAX:
             return []
         folded = query.casefold()
         normalized = _normalized(query)
-        like = f"%{_escape_like(folded)}%"
+        escaped = _escape_like(folded)
+        params = {
+            "like": f"%{escaped}%",
+            "prefix": f"{escaped}%",
+            "suffix": f"%.{escaped}",
+            "nlike": f"%{_escape_like(normalized)}%",
+            "exact": folded,
+        }
         clauses = [
             "lower(p.id) LIKE :like ESCAPE '\\'",
             "lower(p.name) LIKE :like ESCAPE '\\'",
             "lower(coalesce(p.moniker, '')) LIKE :like ESCAPE '\\'",
         ]
-        params = {"like": like, "nlike": f"%{_escape_like(normalized)}%", "exact": folded}
         db = self._open()
         try:
             tables = self._tables(db)
@@ -155,7 +233,7 @@ class WingetIndex:
                 test = (
                     f"lower({column}) = :exact"
                     if mode == "exact"
-                    else (f"lower({column}) LIKE :nlike ESCAPE '\\'")
+                    else f"lower({column}) LIKE :nlike ESCAPE '\\'"
                 )
                 # Table and column names come from _VALUE_TABLES, never from the query,
                 # which only reaches SQLite as bound parameters.
@@ -163,16 +241,21 @@ class WingetIndex:
             sql = (
                 "SELECT p.id, p.name, p.moniker, p.latest_version FROM packages p WHERE "  # noqa: S608
                 + " OR ".join(clauses)
-                + f" LIMIT {_CANDIDATES}"
+                + " ORDER BY CASE"
+                " WHEN lower(p.id) = :exact THEN 0"
+                " WHEN lower(coalesce(p.moniker, '')) = :exact OR lower(p.name) = :exact THEN 1"
+                " WHEN lower(p.id) LIKE :prefix ESCAPE '\\' OR lower(p.id) LIKE :suffix ESCAPE '\\'"
+                " THEN 2"
+                " WHEN lower(p.name) LIKE :prefix ESCAPE '\\' THEN 3"
+                " ELSE 4 END, lower(p.name), p.id"
+                f" LIMIT {_CANDIDATES}"
             )
             rows = db.execute(sql, params).fetchall()
         except sqlite3.Error as exc:
             raise SourceError(_UNREADABLE) from exc
         finally:
             db.close()
-        found = [_row(row) for row in rows]
-        found.sort(key=lambda item: (_rank(item, folded), item["name"].casefold(), item["id"]))
-        return found[:RESULTS]
+        return [_row(row) for row in rows][:RESULTS]
 
     def lookup(self, package_id: str) -> dict | None:
         """The package of that id (any case), or None."""
@@ -191,24 +274,8 @@ class WingetIndex:
 
 def _row(row: tuple) -> dict:
     return {
-        "id": str(row[0])[:128],
-        "name": str(row[1])[:200],
-        "moniker": str(row[2] or "")[:100],
-        "version": str(row[3])[:64],
+        "id": winget.clean_text(str(row[0]), 128),
+        "name": winget.clean_text(str(row[1]), 200),
+        "moniker": winget.clean_text(str(row[2] or ""), 100),
+        "version": winget.clean_text(str(row[3]), 64),
     }
-
-
-def _rank(item: dict, folded: str) -> int:
-    """Exact id, then id that starts with the query, exact name or moniker, name that
-    starts with it, then the rest."""
-    package_id = item["id"].casefold()
-    name = item["name"].casefold()
-    if package_id == folded:
-        return 0
-    if item["moniker"].casefold() == folded or name == folded:
-        return 1
-    if package_id.startswith(folded) or package_id.split(".")[-1] == folded:
-        return 2
-    if name.startswith(folded):
-        return 3
-    return 4

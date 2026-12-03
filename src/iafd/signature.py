@@ -1,12 +1,19 @@
-"""Who signed an installer (Authenticode), to notice when a later version is signed by
-someone else.
+"""Who an installer says signed it (Authenticode).
 
 This reads the signer's certificate from the signature: for an EXE, the security
 directory of the PE file (a ``WIN_CERTIFICATE`` holding PKCS#7 SignedData); for an MSI,
-the ``\\x05DigitalSignature`` stream. It does **not** verify the signature or the
-certificate chain (Windows does that when it runs the file); it gives a stable identity
-to pin: the subject and the SHA-256 of the public key. A file with no signature gives
-None, so does one whose signature cannot be read.
+the ``DigitalSignature`` stream. It gives the subject and the SHA-256 of the public key
+of the code-signing certificate found there.
+
+**It verifies nothing**: not the signature, not the file's digest, not the chain.
+Certificates are public, so a tampered file can carry the vendor's own certificate and
+read the same here. It notices a vendor that changes its certificate, or a file that is
+not signed any more; it is not a trust gate. Trusting a file needs the SHA-256 the source
+announced, or an Authenticode verification (``osslsigncode``, ``signify``), which the
+automations add before they rely on a signer.
+
+A file with no signature gives None; a signature that cannot be read raises
+``error.signature_unreadable``, never "unsigned".
 """
 
 from __future__ import annotations
@@ -21,6 +28,8 @@ import pefile
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, pkcs7
 from cryptography.x509.oid import ExtendedKeyUsageOID
+
+from .sources import SourceError
 
 log = logging.getLogger("iafd.signature")
 
@@ -53,16 +62,18 @@ def _is_code_signing(cert: x509.Certificate) -> bool:
 def signer_of(der: bytes) -> Signer | None:
     """The code-signing certificate of a PKCS#7 SignedData: the one that is not a CA, has
     the code-signing usage, and issued no other certificate of the bag."""
-    try:
-        certs = pkcs7.load_der_pkcs7_certificates(der)
-    except ValueError:
-        return None
+    certs = pkcs7.load_der_pkcs7_certificates(der)
     signing = [cert for cert in certs if _is_code_signing(cert)]
     issuers = {cert.issuer for cert in certs}
     leaves = [cert for cert in signing if cert.subject not in issuers] or signing
     if not leaves:
         return None
-    cert = leaves[0]
+    found = [_describe(cert) for cert in leaves]
+    # A file signed twice lists two leaves; the same one is picked whatever their order.
+    return min(found, key=lambda item: (item.spki_sha256, item.subject))
+
+
+def _describe(cert: x509.Certificate) -> Signer:
     key = cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     return Signer(
         subject=cert.subject.rfc4514_string()[:500],
@@ -84,37 +95,41 @@ def _pe_blob(path: Path) -> bytes | None:
         return None
     finally:
         pe.close()
-    if not offset or not 8 < size <= MAX_SIGNATURE:
-        return None
+    if not offset or not size:
+        return None  # no security directory: not signed
+    if not 8 < size <= MAX_SIGNATURE:
+        raise ValueError("security directory size")
     with path.open("rb") as file:
         file.seek(offset)
         header = file.read(8)
         if len(header) < 8:
-            return None
+            raise ValueError("security directory past the end of the file")
         length = int.from_bytes(header[:4], "little")
         kind = int.from_bytes(header[6:8], "little")
         if kind != _PKCS_SIGNED_DATA or not 8 < length <= size:
-            return None
-        return file.read(length - 8)
+            raise ValueError("not a PKCS#7 signature")
+        blob = file.read(length - 8)
+        if len(blob) < length - 8:
+            raise ValueError("signature cut short")
+        return blob
 
 
 def _msi_blob(path: Path) -> bytes | None:
-    try:
-        if not olefile.isOleFile(str(path)):
-            return None
-        with olefile.OleFileIO(str(path)) as ole:
-            if not ole.exists(MSI_STREAM) or ole.get_size(MSI_STREAM) > MAX_SIGNATURE:
-                return None
-            return ole.openstream(MSI_STREAM).read(MAX_SIGNATURE)
-    except OSError:
+    if not olefile.isOleFile(str(path)):
         return None
+    with olefile.OleFileIO(str(path)) as ole:
+        if not ole.exists(MSI_STREAM):
+            return None
+        if ole.get_size(MSI_STREAM) > MAX_SIGNATURE:
+            raise ValueError("signature too large")
+        return ole.openstream(MSI_STREAM).read(MAX_SIGNATURE)
 
 
 def signer(path: Path, kind: str) -> Signer | None:
-    """The signer of an ``msi`` or ``exe`` file, or None (unsigned or unreadable)."""
+    """The signer of an ``msi`` or ``exe`` file, or None when it carries no signature."""
     try:
         blob = _msi_blob(path) if kind == "msi" else _pe_blob(path)
-    except (OSError, ValueError) as exc:
-        log.warning("signature of %s not read: %s", path.name, type(exc).__name__)
-        return None
-    return signer_of(blob) if blob else None
+        return signer_of(blob) if blob else None
+    except Exception as exc:  # pefile, olefile and cryptography each raise their own
+        log.warning("signature not read: %s", type(exc).__name__)
+        raise SourceError("error.signature_unreadable") from exc

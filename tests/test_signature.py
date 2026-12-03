@@ -3,6 +3,7 @@
 import datetime
 import struct
 
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -10,6 +11,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat,
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from iafd.signature import Signer, signer, signer_of
+from iafd.sources import SourceError
 
 NOW = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
 
@@ -88,10 +90,6 @@ def test_the_signer_is_the_code_signing_certificate_of_the_bag():
     )
 
 
-def test_bytes_that_are_not_a_signature_give_none():
-    assert signer_of(b"not der") is None
-
-
 def test_the_signer_of_a_signed_exe(tmp_path):
     der, _ = signed_data()
     path = tmp_path / "setup.exe"
@@ -109,3 +107,34 @@ def test_an_unsigned_or_broken_file_gives_none(tmp_path):
     not_ole = tmp_path / "setup.msi"
     not_ole.write_bytes(b"\0" * 100)
     assert signer(not_ole, "msi") is None
+
+
+def test_a_signature_that_cannot_be_read_is_never_taken_for_unsigned(tmp_path):
+    broken = tmp_path / "broken.exe"
+    broken.write_bytes(minimal_pe(bytes([0x30, 0x82]) + b"garbage that is not DER"))
+    with pytest.raises(SourceError) as caught:
+        signer(broken, "exe")
+    assert caught.value.code == "error.signature_unreadable"
+    cut = tmp_path / "cut.exe"
+    der, _ = signed_data()
+    cut.write_bytes(minimal_pe(der)[:-50])  # the security directory runs past the end
+    with pytest.raises(SourceError):
+        signer(cut, "exe")
+
+
+def test_a_file_signed_twice_gives_the_same_signer_whatever_the_order():
+    der, _ = signed_data()
+    other, _ = signed_data()
+    from cryptography.hazmat.primitives.serialization import pkcs7 as p7
+
+    first = p7.load_der_pkcs7_certificates(der)
+    second = p7.load_der_pkcs7_certificates(other)
+    one = signer_of(_bag(first + second))
+    two = signer_of(_bag(second + first))
+    assert one == two
+
+
+def _bag(certs):
+    from cryptography.hazmat.primitives.serialization import pkcs7 as p7
+
+    return p7.serialize_certificates(certs, Encoding.DER)

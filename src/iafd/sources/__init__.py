@@ -46,6 +46,12 @@ class Release:
     def __post_init__(self) -> None:
         object.__setattr__(self, "hints", MappingProxyType(dict(self.hints)))
 
+    @property
+    def hash_known(self) -> bool:
+        """Whether the source announced the file's SHA-256 (winget always does; a GitHub
+        asset only when GitHub gives its digest; a fixed link never)."""
+        return bool(self.sha256)
+
 
 def packaged_type(installer_type: object) -> str:
     """``msi`` or ``exe`` for an installer type the tool can package; refused otherwise."""

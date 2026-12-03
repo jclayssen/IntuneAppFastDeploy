@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from . import Release
+from . import Release, SourceError
 from .fetch import Fetcher, check_url
 
 _EXTENSIONS = {".msi": "msi", ".exe": "exe"}
@@ -24,7 +24,14 @@ def release(url: str) -> Release:
 
 
 def state(url: str, fetcher: Fetcher) -> dict:
-    headers = fetcher.head(url)
+    """What the server says of the file now; empty (so "changed") when it does not answer
+    HEAD, as many download servers do (403, 405)."""
+    try:
+        headers = fetcher.head(url)
+    except SourceError as exc:
+        if exc.code != "error.source_http":
+            raise
+        return {"etag": "", "last_modified": ""}
     return {
         "etag": headers.get("etag", "")[:200],
         "last_modified": headers.get("last-modified", "")[:100],

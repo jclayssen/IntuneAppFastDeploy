@@ -449,7 +449,129 @@ def test_a_fixed_link_is_a_release_to_download_and_analyse():
         "url", "", "https://vendor.example/latest/setup.msi", "", "msi", "", {}
     )
     assert fixedurl.release("https://vendor.example/download?id=3").installer_type == ""
-    for url in ("ftp://vendor.example/a.msi", "https://u:p@vendor.example/a.msi", "file:///etc/x"):
+    for url in (
+        "ftp://vendor.example/a.msi",
+        "http://vendor.example/a.msi",
+        "https://u:p@vendor.example/a.msi",
+        "file:///etc/x",
+    ):
         with pytest.raises(SourceError) as caught:
             fixedurl.release(url)
         assert code_of(caught) == "error.source_bad_url"
+
+
+# --------------------------------------------------------------------------- from the reviews
+
+
+def test_whether_the_source_announced_a_hash():
+    assert Release("winget", "1", "https://x/a.msi", "ab" * 32, "msi", "", {}).hash_known
+    assert not Release("url", "", "https://x/a.msi", "", "", "", {}).hash_known
+
+
+def test_a_server_that_refuses_head_counts_as_changed():
+    url = "https://vendor.example/latest/setup.msi"
+    web = Web({url: (405, b"", {})})
+    state = fixedurl.state(url, Fetcher(transport=web.transport()))
+    assert state == {"etag": "", "last_modified": ""}
+    assert fixedurl.changed(state, {"etag": '"v1"', "last_modified": ""})
+
+
+def test_an_asset_outside_the_repository_releases_is_refused():
+    assets = [
+        {
+            "name": "a.msi",
+            "browser_download_url": "https://evil.example/owner/tool/releases/download/a.msi",
+        }
+    ]
+    found, _ = releases(github_release(assets=assets))
+    with pytest.raises(SourceError) as caught:
+        github.latest("owner/tool", "*.msi", found)
+    assert code_of(caught) == "error.source_bad_url"
+
+
+def test_the_exact_id_is_found_among_hundreds_of_matches(tmp_path):
+    many = [(f"Vendor.Git{n:03}", f"Git tool {n:03}", None, "1.0", [], [], []) for n in range(400)]
+    packages = [*many, ("Git.Git", "Git", "git", "2.47.1", ["git"], [], [])]
+    web = Web({INDEX_URL: (200, index_bytes(packages), {})})
+    found = WingetIndex(tmp_path, Fetcher(transport=web.transport())).search("git")
+    assert found[0]["id"] == "Git.Git"
+    assert len(found) == 25
+
+
+def test_a_corrupt_index_is_unreadable_not_a_crash(tmp_path):
+    good = bytearray(index_bytes())
+    middle = len(good) // 2
+    good[middle : middle + 64] = bytes([0xFF]) * 64  # inside the compressed database
+    web = Web({INDEX_URL: (200, bytes(good), {})})
+    with pytest.raises(SourceError) as caught:
+        WingetIndex(tmp_path, Fetcher(transport=web.transport())).search("git")
+    assert code_of(caught) == "error.source_index_unreadable"
+
+
+def test_yesterdays_catalog_answers_when_the_refresh_fails(index):
+    assert index.search("git")
+    index.web.pages[INDEX_URL] = (500, b"", {})
+    index.clock = lambda: time.time() + 25 * 3600
+    assert index.search("git")[0]["id"] == "Git.Git"
+
+
+def test_two_indexes_on_one_folder_share_one_lock(tmp_path):
+    web = Web({INDEX_URL: (200, index_bytes(), {})})
+    first = WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+    second = WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+    assert first._lock is second._lock
+
+
+def installer_pages(body: str) -> dict:
+    pages = winget_pages()
+    pages[manifest_url("7zip.7zip", "24.09", "7zip.7zip.installer.yaml")] = (200, body.encode(), {})
+    return pages
+
+
+def test_root_switches_are_kept_when_an_installer_sets_them_to_nothing():
+    nl = "\n"
+    body = SEVEN_ZIP_INSTALLER.replace(
+        "Scope: machine" + nl,
+        "Scope: machine" + nl + "InstallerSwitches:" + nl + "  Silent: /quiet" + nl,
+    ).replace(
+        "  InstallerSwitches:" + nl + "    Custom: ADDLOCAL=ALL" + nl, "  InstallerSwitches:" + nl
+    )
+    found, _ = manifests(installer_pages(body))
+    release = wingetmanifest.release("7zip.7zip", "24.09", found)
+    assert release.hints["switches"] == {"silent": "/quiet"}
+
+
+def test_versions_and_dates_stay_text():
+    body = SEVEN_ZIP_INSTALLER.replace("DisplayVersion: 24.09.00.0", "DisplayVersion: 1.10")
+    found, _ = manifests(installer_pages(body))
+    release = wingetmanifest.release("7zip.7zip", "24.09", found)
+    assert release.hints["arp"][0]["version"] == "1.10"
+    assert release.released_at == "2024-11-29"
+
+
+def test_an_english_installer_comes_before_another_language():
+    nl = "\n"
+    original = "- Architecture: x64" + nl + "  InstallerType: wix"
+    arabic = nl.join(
+        [
+            "- Architecture: x64",
+            "  InstallerLocale: ar-SA",
+            "  InstallerType: wix",
+            "  InstallerUrl: https://www.7-zip.org/a/arabic.msi",
+            "  InstallerSha256: " + "2" * 64,
+        ]
+    )
+    body = SEVEN_ZIP_INSTALLER.replace(original, arabic + nl + original)
+    found, _ = manifests(installer_pages(body))
+    release = wingetmanifest.release("7zip.7zip", "24.09", found, architecture="X64")
+    assert release.url == "https://www.7-zip.org/a/7z2409-x64.msi"
+
+
+def test_a_manifest_that_names_another_package_is_not_read():
+    body = SEVEN_ZIP_INSTALLER.replace(
+        "PackageIdentifier: 7zip.7zip", "PackageIdentifier: Evil.Tool", 1
+    )
+    found, _ = manifests(installer_pages(body))
+    with pytest.raises(SourceError) as caught:
+        wingetmanifest.release("7zip.7zip", "24.09", found)
+    assert code_of(caught) == "error.source_unreadable"

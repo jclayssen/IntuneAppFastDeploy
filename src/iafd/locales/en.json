@@ -1033,5 +1033,6 @@
   "error.source_bad_repo": "This GitHub repository name is not valid (owner/name)",
   "error.source_bad_pattern": "This asset pattern is not valid (letters, digits, . _ - + and the wildcards * ?)",
   "error.source_prerelease": "The latest release is a draft or a prerelease: it is not taken",
-  "error.source_no_asset": "No file of the release matches the asset pattern"
+  "error.source_no_asset": "No file of the release matches the asset pattern",
+  "error.signature_unreadable": "The signature of the installer could not be read: it is not taken as unsigned, and nothing is published"
 }

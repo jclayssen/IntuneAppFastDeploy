@@ -1033,5 +1033,6 @@
   "error.source_bad_repo": "Ce nom de dépôt GitHub n'est pas valide (propriétaire/nom)",
   "error.source_bad_pattern": "Ce motif de fichier n'est pas valide (lettres, chiffres, . _ - + et les jokers * ?)",
   "error.source_prerelease": "La dernière publication est un brouillon ou une préversion : elle n'est pas prise",
-  "error.source_no_asset": "Aucun fichier de la publication ne correspond au motif"
+  "error.source_no_asset": "Aucun fichier de la publication ne correspond au motif",
+  "error.signature_unreadable": "La signature de l'installeur n'a pas pu être lue : elle n'est pas prise pour une absence de signature, et rien n'est publié"
 }

@@ -6,9 +6,10 @@ locale, or a single "singleton" manifest holding everything), ``<Id>.installer.y
 ``<Id>.locale.<locale>.yaml``. Fields set at the root of the installer manifest apply to
 every installer that does not set them itself.
 
-YAML is read with a safe loader that also refuses aliases, each file is capped at 1 MiB,
-and every value used is checked: the link must be https, the hash a SHA-256, the texts
-are cleaned and cut.
+YAML is read with a safe loader that also refuses aliases and keeps dates and decimal
+numbers as the text they are (``DisplayVersion: 1.10`` stays "1.10"), each file is
+capped at 1 MiB, and every value used is checked: the link must be https, the hash a
+SHA-256, the identifier the one asked for, the texts are cleaned and cut.
 """
 
 from __future__ import annotations
@@ -53,12 +54,23 @@ TEXT = 200
 
 
 class _NoAliasLoader(yaml.SafeLoader):
-    """Safe, and without anchors: a manifest needs none, and they can multiply a document."""
+    """Safe, and without anchors: a manifest needs none, and they can multiply a document.
+    Floats and timestamps are not resolved: versions and dates stay text."""
 
     def compose_node(self, parent, index):  # type: ignore[override]
         if self.check_event(yaml.AliasEvent):
             raise yaml.YAMLError("aliases are not accepted")
         return super().compose_node(parent, index)
+
+
+_NoAliasLoader.yaml_implicit_resolvers = {
+    first: [
+        (tag, regexp)
+        for tag, regexp in resolvers
+        if tag not in ("tag:yaml.org,2002:float", "tag:yaml.org,2002:timestamp")
+    ]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 
 def _load(raw: bytes) -> dict:
@@ -72,7 +84,10 @@ def _load(raw: bytes) -> dict:
 
 
 def _text(value: object, limit: int = TEXT) -> str:
-    return winget.clean_text(str(value), limit).strip() if value is not None else ""
+    """A scalar as clean text; a mapping or a list (an unquoted ``{GUID}``) gives ""."""
+    if value is None or isinstance(value, dict | list):
+        return ""
+    return winget.clean_text(str(value), limit).strip()
 
 
 def folder(package_id: str, version: str) -> str:
@@ -98,17 +113,26 @@ def manifests(package_id: str, version: str, fetcher: Fetcher) -> tuple[dict, di
     base = folder(package_id, version)
     name = quote(package_id, safe="")
     head = _fetch(fetcher, f"{base}/{name}.yaml")
+    _same_package(head, package_id)
     if str(head.get("ManifestType", "")).casefold() == "singleton":
         return head, head
     locale = str(head.get("DefaultLocale", ""))
     if not _LOCALE.fullmatch(locale):
         raise SourceError(_UNREADABLE)
     installer = _fetch(fetcher, f"{base}/{name}.installer.yaml")
+    _same_package(installer, package_id)
     try:
         texts = _fetch(fetcher, f"{base}/{name}.locale.{quote(locale, safe='')}.yaml")
     except SourceError:
         texts = {}  # the descriptions are a nicety; the installer is what matters
     return installer, texts
+
+
+def _same_package(manifest: dict, package_id: str) -> None:
+    """A manifest that names another package is not read as this one."""
+    found = manifest.get("PackageIdentifier")
+    if found is not None and str(found).casefold() != package_id.casefold():
+        raise SourceError(_UNREADABLE)
 
 
 def installers(manifest: dict) -> list[dict]:
@@ -120,9 +144,9 @@ def installers(manifest: dict) -> list[dict]:
     for entry in given:
         if not isinstance(entry, dict):
             continue
-        item = {key: manifest[key] for key in _INHERITED if key in manifest}
+        item = {key: manifest[key] for key in _INHERITED if manifest.get(key) is not None}
         root_switches = manifest.get("InstallerSwitches")
-        item.update(entry)
+        item.update({key: value for key, value in entry.items() if value is not None})
         if isinstance(root_switches, dict) and isinstance(entry.get("InstallerSwitches"), dict):
             item["InstallerSwitches"] = {**root_switches, **entry["InstallerSwitches"]}
         merged.append(item)
@@ -141,20 +165,24 @@ def pick(items: list[dict], architecture: str = "x64", scope: str = "machine") -
     """The installer to package: the architecture asked (or one that runs there), machine
     scope first, an MSI before an EXE. Refused when only types the tool cannot package
     are offered."""
+    architecture, scope = architecture.casefold(), scope.casefold()
     order = _ARCH_ORDER.get(architecture, (architecture, "neutral"))
 
     def rank(item: dict) -> tuple:
         arch = str(item.get("Architecture", "")).casefold()
         item_scope = str(item.get("Scope", "")).casefold()
+        locale = str(item.get("InstallerLocale", "")).casefold()
         return (
             order.index(arch) if arch in order else len(order),
             0 if item_scope == scope else (1 if not item_scope else 2),
             0 if packaged_type(item.get("InstallerType")) == "msi" else 1,
+            # An installer for every language, or in English, before one in another language.
+            0 if locale in ("", "en-us") else (1 if locale.startswith("en") else 2),
         )
 
     usable = [item for item in items if _usable(item)]
     if not usable:
-        kinds = sorted({str(item.get("InstallerType", "")) for item in items})
+        kinds = sorted({_text(item.get("InstallerType"), 20) for item in items})
         raise SourceError("error.source_unsupported_type", ", ".join(kinds)[:80])
     candidates = [item for item in usable if str(item.get("Architecture", "")).casefold() in order]
     if not candidates:
@@ -194,7 +222,8 @@ def _return_codes(item: dict) -> list[dict]:
         return []
     found = []
     for entry in codes[:20]:
-        if isinstance(entry, dict) and isinstance(entry.get("InstallerReturnCode"), int):
+        code = entry.get("InstallerReturnCode") if isinstance(entry, dict) else None
+        if isinstance(code, int) and not isinstance(code, bool):
             found.append(
                 {
                     "code": entry["InstallerReturnCode"],

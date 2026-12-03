@@ -70,7 +70,9 @@ def latest(repo: str, pattern: str, fetcher: Fetcher, token: str = "") -> Releas
         raise SourceError("error.source_unsupported_type", _extension(matching[0]))
     asset = supported[0]
     url = str(asset.get("browser_download_url", ""))
-    if not url.startswith("https://"):
+    # Only a file of this repository's releases: never a link the release text points to.
+    expected = f"https://github.com/{repo}/releases/download/".casefold()
+    if not url.casefold().startswith(expected) or "/../" in url:
         raise SourceError("error.source_bad_url")
     digest = _SHA256.fullmatch(str(asset.get("digest") or ""))
     published = str(data.get("published_at", ""))[:10]

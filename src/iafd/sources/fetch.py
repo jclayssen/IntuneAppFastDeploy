@@ -8,6 +8,7 @@ the hosts it is given, over HTTPS, redirects included.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,15 +19,16 @@ from ..download import USER_AGENT, Network, guarded_transport
 from . import SourceError
 
 TIMEOUT = httpx.Timeout(30, read=60)
+DEADLINE = 300.0  # seconds for a whole answer: a server sending a byte now and then is cut
 
 
 def check_url(url: str, hosts: Iterable[str] | None = None) -> str:
-    """``url`` when it is https (or http for a fixed link) without credentials, on one of
-    ``hosts`` when given; refused otherwise."""
+    """``url`` when it is https without credentials, on one of ``hosts`` when given;
+    refused otherwise. Plain http is never taken: nothing could tell a file swapped on the
+    way."""
     parts = urlsplit(url)
-    schemes = ("https",) if hosts is not None else ("https", "http")
     if (
-        parts.scheme not in schemes
+        parts.scheme != "https"
         or not parts.hostname
         or parts.username is not None
         or parts.password is not None
@@ -58,8 +60,11 @@ class Fetcher:
             event_hooks={"request": [check]},
         )
 
-    def _stream(self, url: str, hosts, max_bytes: int, headers, sink) -> None:
+    def _stream(
+        self, url: str, hosts, max_bytes: int, headers, sink, deadline: float = DEADLINE
+    ) -> None:
         check_url(url, hosts)
+        stop = time.monotonic() + deadline
         try:
             with self._client(hosts, headers) as client, client.stream("GET", url) as response:
                 if response.status_code == 404:
@@ -74,6 +79,8 @@ class Fetcher:
                     size += len(chunk)
                     if size > max_bytes:
                         raise SourceError("error.too_large")
+                    if time.monotonic() > stop:
+                        raise SourceError("error.download_slow")
                     sink(chunk)
         except httpx.HTTPError as exc:
             raise SourceError("error.source_failed", type(exc).__name__) from exc
@@ -85,13 +92,19 @@ class Fetcher:
         self._stream(url, tuple(hosts), max_bytes, headers, chunks.append)
         return b"".join(chunks)
 
-    def get_to_file(self, url: str, hosts: Iterable[str], max_bytes: int, dest: Path) -> None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+    def get_to_file(
+        self,
+        url: str,
+        hosts: Iterable[str],
+        max_bytes: int,
+        dest: Path,
+        deadline: float = DEADLINE,
+    ) -> None:
         with dest.open("wb") as out:
-            self._stream(url, tuple(hosts), max_bytes, None, out.write)
+            self._stream(url, tuple(hosts), max_bytes, None, out.write, deadline)
 
     def head(self, url: str) -> httpx.Headers:
-        """The headers of ``url`` (any public host, http or https)."""
+        """The headers of ``url`` (any public host, over https)."""
         check_url(url)
         try:
             with self._client(None, None) as client:
