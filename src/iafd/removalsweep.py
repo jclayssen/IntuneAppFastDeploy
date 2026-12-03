@@ -35,17 +35,6 @@ class _Refused(Exception):
     """Intune refused to delete a rule's application: someone with more rights must act."""
 
 
-def _app_exists(graph: Graph, app_id: str) -> bool:
-    """False only when Intune answers that the application is not found."""
-    try:
-        graph.get_app(app_id)
-    except GraphError as exc:
-        if exc.status == 404:
-            return False
-        raise
-    return True
-
-
 class RemovalSweeper(DailyCheck):
     subject = "removal"
 
@@ -141,10 +130,12 @@ class RemovalSweeper(DailyCheck):
             if exc.status != 404:
                 raise
             # A report that cannot be read never ends a rule: only a missing application does.
-            if _app_exists(graph, rule["app_id"]):
+            # An application outside this administrator's scope tags answers 404 as well.
+            if not graph.app_gone(rule["app_id"]):
                 log.warning(
-                    "removal rule %s kept: its application exists but its status report "
-                    "answers HTTP 404",
+                    "removal rule %s kept: its application exists, or is outside the scope "
+                    "tags of the administrator who signed in, but its status report answers "
+                    "HTTP 404",
                     rule["id"],
                 )
                 return False

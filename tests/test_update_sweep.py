@@ -281,3 +281,26 @@ def test_a_broken_removal_sweeper_does_not_stop_the_update_check(client, monkeyp
     response = sign_in(client)
     assert response.headers["location"] == "/" and response.cookies.get(COOKIE)
     assert len(called) == 1
+
+
+def test_app_outside_the_administrators_scope_tags_keeps_rule(tmp_path, caplog):
+    """Seen on a real tenant: such an application answers 404, like a deleted one."""
+    setup = Setup(tmp_path)
+    rule_id = setup.push()
+    setup.intune.out_of_scope.add(rule_id)
+    with caplog.at_level(logging.WARNING, logger="iafd.updates"):
+        result = setup.sweeper.run(setup.session)
+    assert result.ended == []
+    assert setup.store.get(rule_id) is not None and rule_id in setup.intune.apps
+    assert any(rule_id in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_expired_rule_outside_the_scope_tags_keeps_its_app_and_group(tmp_path):
+    setup = Setup(tmp_path)
+    rule_id = setup.push()
+    group_id = setup.store.get(rule_id)["device_group"]["id"]
+    setup.intune.out_of_scope.add(rule_id)
+    setup.now += 31 * DAY
+    assert setup.sweeper.run(setup.session).ended == []
+    assert setup.store.get(rule_id) is not None
+    assert rule_id in setup.intune.apps and group_id in setup.intune.groups

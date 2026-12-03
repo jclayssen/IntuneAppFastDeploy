@@ -776,3 +776,22 @@ def test_sync_assignments_with_nothing_different_changes_nothing():
     current = [_a({"type": "allDevices"})]
     plan = appmodel.sync_assignments(current, [_a({"type": "allDevices"})])
     assert plan["added"] == plan["removed"] == plan["changed"] == []
+
+
+def test_keeping_exclusions_sends_back_the_groups_left_out():
+    exclusion = {
+        "id": "x",
+        "intent": "uninstall",
+        "target": {"@odata.type": appmodel.EXCLUSION_TARGET, "groupId": "g-out"},
+        "settings": None,
+    }
+    other = {
+        "intent": "uninstall",
+        "target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g-old"},
+    }
+    kept = appmodel.exclusions([exclusion, other])
+    assert kept == [appmodel.clean_assignment(exclusion)]
+    wanted = appmodel.uninstall_assignments([{"type": "allDevices"}])
+    assert appmodel.keeping_exclusions(wanted, kept) == [*wanted, *kept]
+    retargeted = appmodel.uninstall_assignments([{"type": "group", "id": "g-out"}])
+    assert appmodel.keeping_exclusions(retargeted, kept) == retargeted

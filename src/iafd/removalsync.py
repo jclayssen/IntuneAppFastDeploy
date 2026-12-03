@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 
 from . import appmodel, inventory, protected, publish, removal
-from .graph import Graph, GraphError
+from .graph import Graph, GraphError, app_not_found
 from .store import RemovalStore
 
 log = logging.getLogger("iafd.removals")
@@ -175,7 +175,8 @@ def still_as_stored(graph: Graph, store: RemovalStore, rule: dict, can_groups: b
     try:
         fresh = _fetch_rule(graph, rule["app_id"], can_groups, _Devices(graph))
     except GraphError as exc:
-        if exc.status == 404:
+        # Out of this administrator's scope tags, it answers 404 as well: not gone.
+        if app_not_found(exc):
             return True
         raise
     except _NotTheToolsScript:

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import devicegroups, intunewin, jobs, removal, updaterule, winget
+from . import appmodel, devicegroups, intunewin, jobs, removal, updaterule, winget
 from .auth import AuthError
 from .graph import Graph, GraphError
 from .store import UpdateStore
@@ -90,21 +90,11 @@ def push_package(
     with lock_for(config["package_id"], config["scope"]):
         rule = store.active_for(config["package_id"], config["scope"])
         if rule is not None:
-            if _app_exists(graph, rule["app_id"]):
+            if not graph.app_gone(rule["app_id"]):
                 return _extend(graph, store, rule, item, ids, step)
             # Deleted in the portal: the rule is over, a new one takes its place.
             _finish(graph, store, rule, user, "app_gone", 0)
         return _create(graph, store, config, item, user, work_dir, ids, step, progress)
-
-
-def _app_exists(graph: Graph, app_id: str) -> bool:
-    try:
-        graph.get_app(app_id)
-    except GraphError as exc:
-        if exc.status == 404:
-            return False
-        raise
-    return True
 
 
 def _package(config: dict, work_dir: Path) -> intunewin.Package:
@@ -263,7 +253,11 @@ def _extend(
         # The group was only just made: the application must target it.
         if rule.get("device_group") is None:
             rule = _replace(store, rule, {**rule, "device_group": group})
-        graph.assign(rule["app_id"], updaterule.assignments(group))
+        # Groups left out in the portal stay left out: the call replaces every assignment.
+        kept = appmodel.exclusions(graph.assignments(rule["app_id"]))
+        graph.assign(
+            rule["app_id"], appmodel.keeping_exclusions(updaterule.assignments(group), kept)
+        )
     target = _new_target(rule["target"], item)
     if target != rule["target"]:
         config = updaterule.clean_config({**rule["config"], "target": target})
@@ -406,9 +400,11 @@ def _finish(
 def _delete_app(graph: Graph, rule: dict) -> None:
     """Unassign and delete a rule's application; an application already gone is fine."""
     try:
+        kept = appmodel.exclusions(graph.assignments(rule["app_id"]))
         graph.assign(rule["app_id"], [])
     except GraphError as exc:
-        if exc.status != 404:
+        # Out of this administrator's scope tags, it answers 404 as well: it stays.
+        if exc.status != 404 or not graph.app_gone(rule["app_id"]):
             raise
         return
     try:
@@ -417,14 +413,16 @@ def _delete_app(graph: Graph, rule: dict) -> None:
         if isinstance(exc, GraphError) and exc.status == 404:
             return
         # The rule stays: its application must target its group again.
-        _put_assignment_back(graph, rule)
+        _put_assignment_back(graph, rule, kept)
         raise
 
 
-def _put_assignment_back(graph: Graph, rule: dict) -> None:
+def _put_assignment_back(graph: Graph, rule: dict, kept: list[dict]) -> None:
+    """Assign a rule's application to its group again, with the exclusions ``kept`` it had."""
     group = rule.get("device_group")
+    wanted = updaterule.assignments(group) if group else []
     try:
-        graph.assign(rule["app_id"], updaterule.assignments(group) if group else [])
+        graph.assign(rule["app_id"], appmodel.keeping_exclusions(wanted, kept))
     except Exception as exc:  # noqa: BLE001 - the refused deletion is the error to report
         log.warning(
             "update rule %s: its application was not deleted and its assignment could not "
