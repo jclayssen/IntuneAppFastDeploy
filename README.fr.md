@@ -1162,7 +1162,7 @@ Organisation :
 | `src/iafd/download.py`, `msi.py`, `exe.py`, `analyze.py` | Récupérer un installeur et lire ses informations |
 | `src/iafd/intunewin.py` | Créer (et déballer) les paquets `.intunewin` |
 | `src/iafd/appmodel.py` | Construire les données envoyées à Microsoft Graph (fonctions pures) |
-| `src/iafd/graph.py`, `publish.py` | Appels Microsoft Graph et enchaînements de publication |
+| `src/iafd/graph.py`, `publish.py`, `publishflow.py` | Appels Microsoft Graph, enchaînements de publication, et publication d'un installeur depuis son analyse, commune aux pages et aux automatisations |
 | `src/iafd/inventory.py` | Regroupement, recherche et pagination de l'inventaire des postes |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Règles de désinstallation, liste protégée et script exécuté sur les postes |
 | `src/iafd/removalsweep.py`, `removalsync.py` | La vérification quotidienne qui termine les règles de désinstallation ponctuelles achevées ; les règles relues dans Intune par une instance qui ne les a pas |

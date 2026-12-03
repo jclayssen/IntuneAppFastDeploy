@@ -499,6 +499,58 @@ def new_app_body(form: dict, analysis: dict) -> dict:
     return body
 
 
+def _check_replace(form: dict) -> None:
+    """The "remove the older version first" settings, and the wrapper they need."""
+    replace = _replace(form)
+    install = str(form.get("install_command") or "").strip()
+    if replace and replace["mode"] == "reinstall" and install:
+        removal.render_replace_script(replace["config"], install)
+
+
+def missing_fields(form: dict, analysis: dict, existing: dict | None = None) -> list[dict]:
+    """Every field the form still lacks or gets wrong, all at once.
+
+    ``new_app_body``, ``clone_app_body`` and ``inplace_patch`` stop at the first error, which
+    suits a person correcting a form field by field; an automation needs the whole list, to
+    ask only for what is missing. Each item is ``{"field", "code", "detail"}``, in the order
+    of the form. An empty list means the body can be built (``existing`` given: the update of
+    that application, whose publisher is kept).
+    """
+    checks: list[tuple[str, object]] = [
+        ("display_name", lambda: _require(form, "display_name", "error.name_required")),
+    ]
+    if existing is None:
+        checks.append(
+            ("publisher", lambda: _require(form, "publisher", "error.publisher_required"))
+        )
+    checks += [
+        ("install_command", lambda: _require(form, "install_command", "error.install_required")),
+        (
+            "uninstall_command",
+            lambda: _require(form, "uninstall_command", "error.uninstall_required"),
+        ),
+        ("detection", lambda: _rules_for(form, analysis, existing)),
+        ("run_as", lambda: _install_experience({"run_as": form.get("run_as")}, existing)),
+        (
+            "advanced",
+            lambda: (
+                _install_experience({**form, "run_as": None}, existing),
+                _advanced_fields(form, existing),
+            ),
+        ),
+        ("replace", lambda: _check_replace(form)),
+    ]
+    missing = []
+    for field, check in checks:
+        try:
+            check()
+        except (FormError, removal.RemovalError) as exc:
+            missing.append(
+                {"field": field, "code": str(exc), "detail": str(getattr(exc, "detail", ""))}
+            )
+    return missing
+
+
 def clone_app_body(existing: dict, form: dict, analysis: dict) -> dict:
     """A new app that is a copy of ``existing`` with the new installer."""
     body = {key: copy.deepcopy(value) for key, value in existing.items() if key not in READ_ONLY}
