@@ -1,0 +1,173 @@
+"""What the tool keeps about its automations, in ``config/automations.json``.
+
+Shape::
+
+    {"settings": {"daily_at": "06:40", "tz": "Europe/Paris"},
+     "automations": {"<automation id>": {
+         "enabled": true, "updated_by": "admin@contoso.com", "updated_at": "…",
+         "last_done": 1764748800.0}},
+     "runs": [{"automation": "…", "actor": "delegated:admin@contoso.com", "trigger": "sign_in",
+               "started": "…", "ended": "…", "result": "done", "count": 0}, …],
+     "scheduler": {"last_pass_day": "2026-12-03"}}
+
+``last_done`` is when the automation last completed (seconds since the epoch): a container
+restart no longer runs again a check done less than a day before. ``runs`` is newest first.
+Nothing here is secret, and nothing is written to Intune.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import re
+import threading
+import zoneinfo
+from pathlib import Path
+
+from .store import StoreError, _back_up, _load_json, _read_json, _write_json
+
+log = logging.getLogger("iafd.automations")
+
+RUNS_LIMIT = 200
+DEFAULT_SETTINGS = {"daily_at": "06:40", "tz": "Europe/Paris"}
+BAD_SETTING = "error.automation_bad_setting"
+_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+TEXT_LIMIT = 200
+
+
+@functools.cache
+def _time_zones() -> frozenset[str]:
+    return frozenset(zoneinfo.available_timezones())
+
+
+def _clean_time(value: object) -> str:
+    if not isinstance(value, str) or not _TIME.fullmatch(value):
+        raise StoreError(BAD_SETTING)
+    return value
+
+
+def _clean_tz(value: object) -> str:
+    if not isinstance(value, str) or value not in _time_zones():
+        raise StoreError(BAD_SETTING)
+    return value
+
+
+_CLEANERS = {"daily_at": _clean_time, "tz": _clean_tz}
+
+
+def _stored_settings(stored: object) -> tuple[dict, bool]:
+    """The settings read from the file, defaults for what is missing or not valid; True
+    when something stored was not valid (the file is then backed up)."""
+    stored = stored if isinstance(stored, dict) else {}
+    settings, lost = {}, False
+    for key, default in DEFAULT_SETTINGS.items():
+        if key not in stored:
+            settings[key] = default
+            continue
+        try:
+            settings[key] = _CLEANERS[key](stored[key])
+        except StoreError:
+            settings[key], lost = default, True
+    return settings, lost
+
+
+class AutomationStore:
+    """Read-modify-write under one lock: the routes, the sign-in checks and the timer write."""
+
+    def __init__(self, config_dir: Path) -> None:
+        self.path = config_dir / "automations.json"
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict:
+        original = _load_json(self.path)  # as it is on disk, for the copy
+        data = _read_json(self.path, "automations", "runs")
+        data["settings"], lost = _stored_settings(data.get("settings"))
+        scheduler = data.get("scheduler")
+        if scheduler is not None and not isinstance(scheduler, dict):
+            lost = True
+        data["scheduler"] = scheduler if isinstance(scheduler, dict) else {}
+        data.setdefault("runs", [])
+        if lost and isinstance(original, dict):
+            log.warning("%s: settings that are not valid are ignored", self.path.name)
+            _back_up(self.path, original)
+        return data
+
+    def _write(self, data: dict) -> None:
+        _write_json(self.path, data)
+
+    # ------------------------------------------------------------------ settings
+
+    def settings(self) -> dict:
+        with self._lock:
+            return dict(self._read()["settings"])
+
+    def update_settings(self, changes: object, by: str, at: str) -> dict:
+        """Validate every given key, merge them and return all the settings."""
+        if not isinstance(changes, dict) or any(key not in _CLEANERS for key in changes):
+            raise StoreError(BAD_SETTING)
+        cleaned = {key: _CLEANERS[key](value) for key, value in changes.items()}
+        with self._lock:
+            data = self._read()
+            data["settings"] = {**data["settings"], **cleaned}
+            data["settings_by"] = {"by": str(by)[:TEXT_LIMIT], "at": str(at)[:40]}
+            self._write(data)
+            return dict(data["settings"])
+
+    # ------------------------------------------------------------------ automations
+
+    def record(self, automation_id: str) -> dict:
+        with self._lock:
+            return dict(self._read()["automations"].get(automation_id, {}))
+
+    def is_enabled(self, automation_id: str) -> bool:
+        """An automation never switched off is on."""
+        return self.record(automation_id).get("enabled", True) is not False
+
+    def set_enabled(self, automation_id: str, enabled: bool, by: str, at: str) -> None:
+        with self._lock:
+            data = self._read()
+            record = data["automations"].setdefault(automation_id, {})
+            record.update(
+                {"enabled": bool(enabled), "updated_by": str(by)[:TEXT_LIMIT], "updated_at": at}
+            )
+            self._write(data)
+
+    def last_done(self, automation_id: str) -> float | None:
+        value = self.record(automation_id).get("last_done")
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return float(value)
+
+    def mark_done(self, automation_id: str, at: float) -> None:
+        with self._lock:
+            data = self._read()
+            data["automations"].setdefault(automation_id, {})["last_done"] = float(at)
+            self._write(data)
+
+    # ------------------------------------------------------------------ history
+
+    def record_run(self, entry: dict) -> None:
+        with self._lock:
+            data = self._read()
+            data["runs"] = [dict(entry), *data["runs"]][:RUNS_LIMIT]
+            self._write(data)
+
+    def runs(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            return [dict(entry) for entry in self._read()["runs"][: max(0, limit)]]
+
+    # ------------------------------------------------------------------ timer
+
+    def last_pass_day(self) -> str:
+        with self._lock:
+            day = self._read()["scheduler"].get("last_pass_day", "")
+        return day if isinstance(day, str) and _DAY.fullmatch(day) else ""
+
+    def mark_pass(self, day: str) -> None:
+        if not _DAY.fullmatch(day):
+            raise ValueError(day)
+        with self._lock:
+            data = self._read()
+            data["scheduler"]["last_pass_day"] = day
+            self._write(data)

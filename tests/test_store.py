@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from iafd import store as store_module
+from iafd.automationstore import AutomationStore
 from iafd.store import (
     PreferencesStore,
     RemovalStore,
@@ -158,6 +159,7 @@ def every_store(config):
         lambda: UpdateStore(config).save({"id": "u", "package_id": "Git.Git"}),
         lambda: PreferencesStore(config).set_theme("user", "dark"),
         lambda: WindowsBuildStore(config).update_settings({"lag_days": 3}),
+        lambda: AutomationStore(config).mark_done("removal_sweep", 1.0),
     ]
 
 
@@ -165,7 +167,7 @@ def test_every_store_writes_through_a_temporary_file_of_its_own(tmp_path):
     """Something left at a fixed temporary name (a folder here) does not block a write."""
     config = tmp_path / "config"
     config.mkdir()
-    for name in ("rollout", "removals", "updates", "preferences", "windowsbuild"):
+    for name in ("rollout", "removals", "updates", "preferences", "windowsbuild", "automations"):
         (config / f"{name}.tmp").mkdir()
 
     for save in every_store(config):
@@ -173,6 +175,7 @@ def test_every_store_writes_through_a_temporary_file_of_its_own(tmp_path):
 
     names = sorted(item.name for item in config.iterdir() if item.is_file())
     assert names == [
+        "automations.json",
         "preferences.json",
         "removals.json",
         "rollout.json",
