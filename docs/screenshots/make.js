@@ -307,6 +307,14 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.mouse.move(0, 0);
   await shot("30-windows-versions");
 
+  // 31. The Automations tab: the daily time, the three daily checks, one just run with Run now, the history.
+  await page.locator(`#nav button:has-text("${t("nav.automations")}")`).click();
+  await page.waitForSelector("main tbody tr");
+  await page.locator(`main tr:has-text("${t("auto.update_sweep")}") button:has-text("${t("auto.run_now")}")`).click();
+  await page.waitForSelector('main section[aria-labelledby="auto-history-title"] tbody tr', { timeout: 60000 });
+  await page.mouse.move(0, 0);
+  await shot("31-automations");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);
