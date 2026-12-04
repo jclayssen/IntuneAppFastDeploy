@@ -957,3 +957,59 @@ td.wv-device a { font-weight: 500; }
 .wv-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .wv-reason { font-size: 12px; }
 .wv-emails { margin-bottom: 12px; font-family: var(--font-mono); font-size: 13px; }
+
+/* ================================================================ automations tab
+   Every automation, its switch and Run now, the daily time, the history. */
+:root[data-section="automations"] {
+  --accent: #a1366e;
+  --accent-hover: #822b58;
+  --accent-soft: #f8e6ef;
+}
+:root[data-theme="dark"][data-section="automations"] {
+  --accent: #f08cc0;
+  --accent-hover: #f6aed4;
+  --accent-soft: #3b1a2c;
+  --accent-text: #2a0a1b;
+}
+.auto-timer { align-items: flex-start; }
+.auto-name .hint { margin: 4px 0 0; max-width: 60ch; }
+.auto-timer .field { flex: 0 1 260px; }
+/* A switch: a button with role="switch"; its state is in words next to the track. */
+button.switch {
+  --btn-bg: transparent;
+  --btn-fg: var(--text);
+  --btn-border: var(--line-strong);
+  --btn-bg-hover: var(--hover);
+  --btn-fg-hover: var(--text);
+  --btn-border-hover: var(--line-strong);
+  min-height: var(--control-sm);
+  padding: 2px 12px 2px 6px;
+  font-size: 13px;
+}
+button.switch:active:not(:disabled) { transform: none; }
+.switch-track {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--idle-soft);
+  box-shadow: inset 0 0 0 1.5px var(--idle);
+  transition: background var(--fast) var(--ease);
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--idle);
+  transition: transform var(--fast) var(--ease);
+}
+button.switch[aria-checked="true"] .switch-track { background: var(--accent); box-shadow: none; }
+button.switch[aria-checked="true"] .switch-track::after { background: var(--panel); transform: translateX(14px); }
+@media (pointer: coarse) {
+  button.switch { min-height: 44px; }
+}

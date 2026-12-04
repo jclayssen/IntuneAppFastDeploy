@@ -20,6 +20,9 @@ dependencies = [
     "python-multipart>=0.0.20",
     # Read the winget manifests (safe loader only, sources/wingetmanifest.py).
     "pyyaml>=6.0.2",
+    # Time zones of the automations: Windows has no system database, and a slim image
+    # may not carry one.
+    "tzdata>=2025.2",
     "uvicorn>=0.34",
 ]
 
