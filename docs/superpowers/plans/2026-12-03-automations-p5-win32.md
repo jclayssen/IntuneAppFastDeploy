@@ -79,6 +79,7 @@ lineage:  [app ids, oldest first]   (supersedence keeps two, as today)
 known:    {version, sha256, host}
 pinned:   {signer: {subject, spki_sha256} | null, host}   (set by the person's first confirmation)
 overrides: the form fields the person set (install/uninstall, detection, run_as, …)
+languages: null (the default of the settings) | [preferred language tags, best first]
 rollout:  {promote_after_days: 3, min_installed: 1, max_failed: 0}
 guards:   {min_release_age_hours: 48, max_publish_per_day: 1}
 state:    {status: ok|waiting_age|ready|needs_info|blocked|pilot|error,
@@ -90,7 +91,7 @@ Every field is validated on write, the way `AutomationStore.update_settings` is,
 
 ### P5b — Task 4: `automation_win32.py`, the check (timer, no token)
 
-1. `release = source.latest()`, using P4 (`sources.wingetmanifest`, `github`, `fixedurl`). An unsupported type sets `blocked` with `error.source_unsupported_type`.
+1. `release = source.latest()`, using P4 (`sources.wingetmanifest`, `github`, `fixedurl`), with the preferred languages (the automation's, else `settings.defaults.languages`). An unsupported type sets `blocked` with `error.source_unsupported_type`.
 2. Not newer than `known.version` (`winget.compare_versions`): nothing to do. Older: `blocked` (no downgrade).
 3. `released_at` younger than `min_release_age_hours`: `waiting_age`. A fixed link counts from the first time it was seen.
 4. Download through `download.download` (the address guard) into a job owned by `automation:<id>`.
@@ -128,10 +129,11 @@ Every field is validated on write, the way `AutomationStore.update_settings` is,
 
 - **New automated application** (`#/work`):
   1. search the winget index, a GitHub repository or a link;
-  2. a release card;
+  2. a release card, with the channel (`WingetIndex.editions`: Firefox, ESR, Developer Edition) and the language package chosen from the preferred languages (`choose_language`), each changeable;
   3. only the missing fields, the others folded under *n fields filled in*;
   4. confirm, which pins the signer and the host and publishes to the pilot.
-- **Automation page** (`#/automations/<id>`): source, pins, current and pending versions with what is missing, rollout, guards, history, **Run now**, **Pause**, **Forget**.
+- **Automations page**: the preferred languages (`clean_languages`), saved in `settings.defaults.languages`.
+- **Automation page** (`#/automations/<id>`): source, languages (or the default), pins, current and pending versions with what is missing, rollout, guards, history, **Run now**, **Pause**, **Forget**.
 - **Update** on an application page: with an automation, no link is asked. Without one, **Find the source** looks in winget by name and publisher (`sameapp.software_key`).
 - Screenshots in both languages; both READMEs.
 
