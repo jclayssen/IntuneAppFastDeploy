@@ -87,6 +87,11 @@ class World:
                     "host": "github.com",
                 },
                 "snapshot": SNAPSHOT,
+                # The tool first saw 24.10 three days ago: past the age guard.
+                "state": {
+                    "status": "waiting_age",
+                    "pending": {"version": "24.10", "first_seen": "2027-01-12T00:00:00Z"},
+                },
             },
             "admin",
             "now",
@@ -169,7 +174,10 @@ def test_a_release_younger_than_the_guard_waits(world):
 
 
 def test_a_fixed_link_waits_from_the_first_time_its_version_is_seen(world):
-    world.change(source={"type": "url", "url": "https://github.com/latest.msi"})
+    world.change(
+        source={"type": "url", "url": "https://github.com/latest.msi"},
+        state={"status": "ok"},  # 24.10 never seen before
+    )
     world.release = release(
         version="", released_at="", sha256="", url="https://github.com/latest.msi"
     )
@@ -252,3 +260,30 @@ def test_the_preferred_languages_reach_the_source(world):
     world.change(languages=["de-DE"])
     world.check.check(world.id)
     assert seen == [("fr-FR",), ("de-DE",)]
+
+
+def test_a_backdated_manifest_date_does_not_skip_the_wait(world):
+    world.release = release(version="24.11", released_at="2020-01-01")
+    assert world.check.check(world.id) == "waiting_age"
+
+
+def test_a_github_date_counts_on_its_own(world):
+    world.release = Release(**{**world.release.__dict__, "version": "24.11", "source": "github"})
+    assert world.check.check(world.id) == "ready"
+
+
+def test_an_installer_that_cannot_be_read_is_an_error_kept_in_the_state(world):
+    def broken(result):
+        raise ValueError("not an msi")
+
+    world.tools.analyze = broken
+    assert world.check.check(world.id) == "error"
+    assert world.state()["last_error"] == "error.source_unreadable"
+
+
+def test_a_missing_field_says_so_in_its_alert(world):
+    world.analysis = {**analysis(), "uninstall_command": ""}
+    world.change(snapshot=None)
+    world.check.check(world.id)
+    assert world.state()["pending"]["reason"] == "missing_fields"
+    assert events(world) == [("needs_info", "24.10:missing_fields")]

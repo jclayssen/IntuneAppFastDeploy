@@ -25,12 +25,21 @@ UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 _GUID = re.compile(r"\{[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}", re.ASCII)
 # A key name in the Uninstall key: no path, no wildcard, printable.
 _KEY_NAME = re.compile(r"[^\\/*?\x00-\x1f]{1,200}")
+# Switches of a community manifest go into a command run as SYSTEM: letters, digits and
+# the signs switches use, nothing a shell reads (& | < > ^ % " ` or a new line).
+_SWITCHES = re.compile(r"[A-Za-z0-9 /\\:=._,+{}-]{1,300}", re.ASCII)
 
 
 def _hinted(form: dict, analysis: dict, hints: Mapping) -> None:
-    """Fill what the installer left empty from the manifest of a new application."""
+    """Fill what the installer left empty from the manifest of a new application; a
+    switch with any other sign is not used (the command is then missing)."""
     file_name = analysis.get("file_name", "")
-    switches = hints.get("switches") or {}
+    given = hints.get("switches") or {}
+    switches = {
+        key: value
+        for key, value in given.items()
+        if isinstance(value, str) and _SWITCHES.fullmatch(value)
+    }
     silent = switches.get("silent") or switches.get("silent_progress") or ""
     if not form.get("install_command") and silent and file_name:
         custom = switches.get("custom") or ""
@@ -79,8 +88,9 @@ def _moved(detection: dict, analysis: dict, version: str) -> dict:
         code = (analysis.get("msi") or {}).get("product_code", "")
         if code:
             detection["product_code"] = code
-    elif (
-        detection.get("type") in ("file", "registry") and detection.get("operator") == "version_ge"
+    elif detection.get("type") in ("file", "registry") and detection.get("operator") in (
+        "version_ge",
+        "string_eq",
     ):
         detection["value"] = version
     return detection

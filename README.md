@@ -854,7 +854,7 @@ An automated application follows a source (a winget package, the releases of a G
 - **Each day, at the daily time**, without a token, the tool asks the source for its latest version. A newer one is downloaded, checked and read, and its form is filled: from the installer, from what the source says (silent switches, scope, MSI product code, uninstall entry), and from the settings a person gave once. The file is then deleted.
 - **The checks always apply** and no setting turns them off:
   - no older version than the one published;
-  - a version is taken only once it is at least 48 hours old (24 at the least); a fixed link counts from the first day the tool saw that version;
+  - a version is taken only once it is at least 48 hours old (24 at the least), counted from the first day the tool saw it; only a GitHub release's own date counts on its own, since a winget manifest's date is written by whoever submits it;
   - the file must have the SHA-256 the source announced; a source that gives none (a fixed link, a GitHub release without a digest) needs a person to confirm;
   - the signer pinned at the first publication must sign it: another one blocks the version, the same one with a new certificate needs a confirmation. The tool reads who signed the file but does not verify the signature itself: this check goes as far as the SHA-256 and the site go;
   - a file from another site than before needs a confirmation;

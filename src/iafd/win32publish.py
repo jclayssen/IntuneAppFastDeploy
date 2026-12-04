@@ -26,7 +26,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import publish, win32form, win32record
+from . import publish, win32form, win32record, winget
 from .alerts import Alert
 from .appmodel import FormError
 from .auth import AuthError, Session
@@ -36,7 +36,7 @@ from .download import DownloadError, DownloadResult
 from .graph import Graph, GraphError
 from .jobs import Job
 from .publishflow import PublishFlow
-from .store import RolloutStore
+from .store import RolloutStore, StoreError
 
 log = logging.getLogger("iafd.automations")
 
@@ -144,7 +144,7 @@ class Win32Publisher(DailyCheck):
         )
         try:
             return self._publish(automation_id, record, graph, login, job)
-        except (FormError, GraphError, DownloadError) as exc:
+        except (FormError, GraphError, DownloadError, StoreError) as exc:
             code = str(getattr(exc, "code", "") or exc)
             if not code.startswith("error."):
                 code = "error.publish_failed"
@@ -154,9 +154,26 @@ class Win32Publisher(DailyCheck):
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def _still_ready(self, automation_id: str, pending: dict) -> dict | None:
+        """The record as it is now, when it still asks to publish this very file: the timer
+        may have prepared another version, or blocked this one, since the run started."""
+        current = self.store.win32_record(automation_id)
+        if current is None or current["state"]["status"] != "ready":
+            return None
+        now_pending = current["state"]["pending"]
+        if now_pending is None or now_pending["sha256"] != pending["sha256"]:
+            return None
+        known = current["known"]["version"]
+        if known and winget.compare_versions(pending["version"], known) <= 0:
+            return None  # no downgrade, and never the same version twice
+        return current
+
     def _publish(self, automation_id: str, record: dict, graph: Graph, login: str, job: Job) -> str:
         pending = record["state"]["pending"]
         version = pending["version"]
+        record = self._still_ready(automation_id, pending)
+        if record is None:
+            return ""
         job.work_dir.mkdir(parents=True, exist_ok=True)
         result = self.fetch(pending["url"], job.work_dir)
         if result.sha256.casefold() != pending["sha256"]:
@@ -177,17 +194,18 @@ class Win32Publisher(DailyCheck):
         plan = self.flow.check(job, form)
         outcome = self.flow.publish(job, form, plan, graph, saved_by=login)
         new_id = outcome["app_id"]
-        snapshot = graph.get_app(new_id)
         now = win32record.now_iso(self.clock())
 
-        def change(current: dict) -> dict:
+        def published(current: dict) -> dict:
+            # Intune has the version: this is kept whatever happened to the record meanwhile,
+            # or the next sign-in would publish it a second time.
             state = current["state"]
             return {
                 **current,
                 "app_id": new_id,
                 "lineage": [*current["lineage"], new_id][-win32record.MAX_LINEAGE :],
                 "known": {"version": version, "sha256": pending["sha256"], "host": pending["host"]},
-                "snapshot": snapshot,
+                "snapshot": None,
                 "state": {
                     **state,
                     "status": "pilot",
@@ -198,7 +216,15 @@ class Win32Publisher(DailyCheck):
                 },
             }
 
-        self.store.update_win32(automation_id, change)
+        self.store.update_win32(automation_id, published)
+        try:
+            snapshot = graph.get_app(new_id)
+            self.store.update_win32(
+                automation_id, lambda current: {**current, "snapshot": snapshot}
+            )
+        except (GraphError, StoreError) as exc:
+            # The check that runs without a token then builds the next form without it.
+            log.warning("automation %s: snapshot not kept (%s)", automation_id, reason(exc))
         self._alert("published", automation_id, record, version, who=login)
         return "published"
 

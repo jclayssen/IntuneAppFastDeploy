@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 from . import win32form, win32record, winget
 from .alerts import Alert
 from .automationstore import AutomationStore
-from .download import DownloadError, DownloadResult
+from .download import DownloadResult
 from .signature import Signer
 from .sources import Release, SourceError, check_hash
 
@@ -72,6 +72,12 @@ def _epoch(iso: str) -> float | None:
 
 def _state(record: dict, status: str, pending: dict | None, error: str = "") -> dict:
     return {**record["state"], "status": status, "pending": pending, "last_error": error}
+
+
+def _same(kept: dict, state: dict) -> bool:
+    """Whether the state kept is the one this check computed (the store cleans it)."""
+    pending, wanted = kept["pending"] or {}, state["pending"] or {}
+    return kept["status"] == state["status"] and pending.get("version") == wanted.get("version")
 
 
 def _pending(version: str, **fields) -> dict:
@@ -119,7 +125,7 @@ class Win32Check:
             return {**current, "state": state}
 
         kept = self.store.update_win32(automation_id, change)
-        if kept is None or kept["state"] != state:
+        if kept is None or not _same(kept["state"], state):
             return None
         if alert is not None and self.tools.notify is not None:
             self.tools.notify(alert)
@@ -164,7 +170,11 @@ class Win32Check:
         """The state of a release younger than the guard allows, or None."""
         now = self.tools.clock()
         first_seen = self._first_seen(record, version)
-        released = _epoch(release.released_at) or _epoch(first_seen) or now
+        seen = _epoch(first_seen) or now
+        released = _epoch(release.released_at)
+        if released is None or release.source != "github":
+            # A manifest's ReleaseDate is written by whoever submits it: never trusted alone.
+            released = seen if released is None else max(released, seen)
         if now - released >= record["guards"]["min_release_age_hours"] * HOUR:
             return None
         waiting = _pending(
@@ -213,8 +223,13 @@ class Win32Check:
         shutil.rmtree(folder, ignore_errors=True)
         try:
             return self._read(automation_id, record, release, folder)
-        except (DownloadError, OSError) as exc:
-            code = getattr(exc, "code", "error.source_failed")
+        except Exception as exc:  # noqa: BLE001 - analysers raise their own; kept in the state
+            code = getattr(exc, "code", "")
+            if not isinstance(code, str) or not code.startswith("error."):
+                code = "error.source_unreadable"
+                log.warning(
+                    "automation %s: installer not read (%s)", automation_id, type(exc).__name__
+                )
             if code == "error.source_hash_mismatch":
                 return self._blocked(automation_id, record, release.version, "hash_mismatch")
             return _state(record, "error", record["state"]["pending"], code), None
@@ -263,7 +278,8 @@ class Win32Check:
         )
         if pending["reason"]:
             state = _state(record, "needs_info", pending)
-            return state, self._alert("needs_info", automation_id, record, version, reason)
+            alert = self._alert("needs_info", automation_id, record, version, pending["reason"])
+            return state, alert
         return _state(record, "ready", pending), self._alert(
             "new_version", automation_id, record, version
         )

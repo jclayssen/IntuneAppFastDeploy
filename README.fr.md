@@ -856,7 +856,7 @@ Une application automatisée suit une source (un paquet winget, les publications
 - **Chaque jour, à l'heure quotidienne**, sans jeton, l'outil demande à la source sa dernière version. Une version plus récente est téléchargée, contrôlée et lue, et son formulaire est rempli : depuis l'installeur, depuis ce que dit la source (commutateurs silencieux, portée, code produit MSI, entrée de désinstallation), et depuis les réglages donnés une fois par une personne. Le fichier est ensuite supprimé.
 - **Les contrôles s'appliquent toujours**, aucun réglage ne les désactive :
   - jamais de version plus ancienne que celle publiée ;
-  - une version n'est prise qu'une fois âgée d'au moins 48 heures (24 au minimum) ; un lien fixe compte à partir du premier jour où l'outil a vu cette version ;
+  - une version n'est prise qu'une fois âgée d'au moins 48 heures (24 au minimum), comptées à partir du premier jour où l'outil l'a vue ; seule la date d'une publication GitHub compte d'elle-même, la date d'un manifeste winget étant écrite par qui le soumet ;
   - le fichier doit avoir le SHA-256 annoncé par la source ; une source qui n'en donne pas (un lien fixe, une publication GitHub sans empreinte) demande la confirmation d'une personne ;
   - le signataire épinglé à la première publication doit le signer : un autre bloque la version, le même avec un nouveau certificat demande une confirmation. L'outil lit qui a signé le fichier mais ne vérifie pas la signature elle-même : ce contrôle ne va pas plus loin que le SHA-256 et le site ;
   - un fichier venu d'un autre site qu'avant demande une confirmation ;

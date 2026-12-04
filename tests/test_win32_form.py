@@ -109,3 +109,25 @@ def test_an_update_follows_the_application_in_intune_not_the_manifest():
     assert form["install_command"] == '"npp.8.7.0.Installer.x64.exe" /S /NCRC'
     assert form["mode"] == "supersede"
     assert form["run_as"] == "system"  # the application's, not the manifest's scope
+
+
+def test_a_switch_a_shell_would_read_is_not_used():
+    hints = {**EXE_HINTS, "switches": {"silent": "/S & calc.exe"}}
+    form = win32form.build(exe(), None, hints, {})
+    assert form["install_command"] == ""
+    assert "install_command" in win32form.missing(form, exe(), None)
+
+
+def test_a_string_detection_set_by_a_person_moves_to_the_version():
+    overrides = {
+        "detection": {
+            "type": "registry",
+            "key": r"HKEY_LOCAL_MACHINE\SOFTWARE\Notepad++",
+            "value_name": "Version",
+            "operator": "string_eq",
+            "value": "8.6.0",
+            "check32": False,
+        }
+    }
+    form = win32form.build(exe("8.7.1"), None, EXE_HINTS, overrides)
+    assert form["detection"]["value"] == "8.7.1"

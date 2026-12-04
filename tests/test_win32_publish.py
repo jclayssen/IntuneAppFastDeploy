@@ -207,3 +207,48 @@ def test_a_pilot_is_not_promoted_without_enough_proof(world, monkeypatch, states
     world.publisher.promote(world.id, record, StatusGraph(states))
     assert promoted == []
     assert world.saved()["state"]["status"] == "pilot"
+
+
+def test_a_failure_after_intune_took_the_version_never_publishes_it_twice(world, monkeypatch):
+    from iafd.graph import GraphError
+
+    real = Graph.get_app
+
+    def broken(self, app_id):
+        if app_id != NOTEPAD:  # the new version, read back for the snapshot
+            raise GraphError(503, "Unavailable", "")
+        return real(self, app_id)
+
+    monkeypatch.setattr(Graph, "get_app", broken)
+    world.run()
+    record = world.saved()
+    assert record["app_id"] != NOTEPAD, "the publication is recorded before anything else"
+    assert record["state"]["status"] == "pilot"
+    assert record["snapshot"] is None
+    monkeypatch.undo()
+    apps = len(world.intune.apps)
+    world.run()
+    assert len(world.intune.apps) == apps
+
+
+def test_a_record_that_changed_since_the_run_started_is_not_published(world):
+    def stale(automation_id, record, graph, login):
+        world.store.update_win32(
+            automation_id,
+            lambda current: {**current, "state": {**current["state"], "status": "blocked"}},
+        )
+        return original(automation_id, record, graph, login)
+
+    original = world.publisher.publish
+    world.publisher.publish = stale
+    world.run()
+    assert world.saved()["app_id"] == NOTEPAD
+    assert world.saved()["state"]["status"] == "blocked"
+
+
+def test_a_version_not_newer_than_the_published_one_is_not_published(world):
+    world.store.update_win32(
+        world.id, lambda current: {**current, "known": {**current["known"], "version": "8.7.0"}}
+    )
+    world.run()
+    assert world.saved()["app_id"] == NOTEPAD
