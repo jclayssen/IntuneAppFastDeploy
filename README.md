@@ -844,8 +844,24 @@ The **Automations** tab lists what the tool does on its own. Today that is the t
 - **The switch** turns an automation off or on. One that is off no longer starts at sign-in, and **Run now** refuses it. Switching first checks that Intune gives you a role (a small read of the applications), like the other local settings.
 - **Run now** starts the check at once with your account, even if it already ran today, once Intune has shown it gives you a role. Two runs of one check never overlap, and one check can be started this way once every 5 minutes. The page follows the run and shows its result in the history when it ends.
 - **The history** lists each run, newest first: what started it (a sign-in or **Run now**), the account, when, and how it ended. *Done*; *Not finished*, tried again at the next sign-in; or *Error*. The last 200 runs are kept in `config/automations.json`.
-- **The daily time** sets the time and time zone of the tool's daily pass. In this version that pass acts on nothing in Intune: every check still runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**. The pass only looks at the certificate of the [mail registration](#the-mail-registration), to warn before it ends.
+- **The daily time** sets the time and time zone of the tool's daily pass. In this version that pass acts on nothing in Intune: every check still runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**. The pass looks at the certificate of the [mail registration](#the-mail-registration), to warn before it ends, and checks the [automated applications](#automated-applications) for a new version: that check reads public sources only, and never Intune.
 - **A check that stops on an error** can send a [notification](#notifications).
+
+### Automated applications
+
+An automated application follows a source (a winget package, the releases of a GitHub repository, or a fixed link of the vendor) and publishes each new version as a new version of its Intune application, to its pilot groups first. In this version the engine is in place but an automated application cannot yet be created from the page.
+
+- **Each day, at the daily time**, without a token, the tool asks the source for its latest version. A newer one is downloaded, checked and read, and its form is filled: from the installer, from what the source says (silent switches, scope, MSI product code, uninstall entry), and from the settings a person gave once. The file is then deleted.
+- **The checks always apply** and no setting turns them off:
+  - no older version than the one published;
+  - a version is taken only once it is at least 48 hours old (24 at the least), counted from the first day the tool saw it; only a GitHub release's own date counts on its own, since a winget manifest's date is written by whoever submits it;
+  - the file must have the SHA-256 the source announced; a source that gives none (a fixed link, a GitHub release without a digest) needs a person to confirm;
+  - the signer pinned at the first publication must sign it: another one blocks the version, the same one with a new certificate needs a confirmation. The tool reads who signed the file but does not verify the signature itself: this check goes as far as the SHA-256 and the site go;
+  - a file from another site than before needs a confirmation;
+  - at most one version a day is published (three at the most).
+- **At the next sign-in of an administrator**, or with **Run now** on the *Automated applications* row, a version that passed is published with that account: downloaded again (it must have the same SHA-256), its form built again against the application as it is in Intune, then published like the review screen does, as a new version that supersedes the current one, to the pilot groups. A version that misses a setting waits, and the notification says which.
+- **After the pilot** (3 days by default), it goes to production when at least one device installed it and none failed. A pilot that no device reported is never taken for a success.
+- Everything is kept in `config/automations.json`, beside the other automations.
 
 The day of the last pass and the last completed check of each automation are kept in `config/automations.json`. Restarting the container therefore does not run again a check done less than 24 hours before.
 
@@ -855,7 +871,7 @@ If two containers are given the same `config` folder, only one runs the daily pa
 
 ### Notifications
 
-The tool sends a message when an automation stops on an error, at most once a day for each automation and channel. It also sends one when the certificate of the [mail registration](#the-mail-registration) ends in 30 days or less, again 7 days before, and once it has ended. Open **Automations → Set up notifications**.
+The tool sends a message when an automation stops on an error, at most once a day for each automation and channel. It also sends one when the certificate of the [mail registration](#the-mail-registration) ends in 30 days or less, again 7 days before, and once it has ended. For the [automated applications](#automated-applications), it says once per version when a new one is ready, needs a person, is blocked, is published to the pilot, or goes to production. Open **Automations → Set up notifications**.
 
 - **Four channels:** e-mail through SMTP, e-mail through Microsoft Graph, Microsoft Teams, and a webhook. Each one is set in the `environment:` of the container. The page shows it as *Configured*, or names the settings still missing. Nothing secret is kept in `config` or shown on the page. Any setting `X` below can be read from a file instead, with `X_FILE` (a Docker secret, mounted read-only).
 - **On the page:** for each channel, turn it on, choose its events and, for e-mail, its recipients (20 at most). Then pick the language of the messages, save, and **Send a test**. Opening the page, saving and testing first check that Intune gives you a role, like the other settings. A channel takes one test every 30 seconds and 10 an hour. The settings and the last result of each channel are kept in `config/alerts.json`.

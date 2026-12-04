@@ -52,6 +52,8 @@ def test_each_section_names_the_permissions_it_needs():
             "available": False,
             "missing": [INVENTORY, "DeviceManagementConfiguration.Read.All"],
         },
+        # Automated applications publish with the base permissions alone.
+        "automated_apps": {"available": True, "missing": []},
     }
 
 
@@ -112,7 +114,9 @@ def test_the_signed_in_person_is_told_which_sections_are_open(tmp_path):
         assert features["group_picker"] == {"available": False, "missing": ["GroupMember.Read.All"]}
     with client_with(permissions=[BASE]) as client:
         features = client.get("/api/me").json()["features"]
-        assert [name for name, state in features.items() if state["available"]] == []
+        assert [name for name, state in features.items() if state["available"]] == [
+            "automated_apps"
+        ]
 
 
 @pytest.mark.parametrize(

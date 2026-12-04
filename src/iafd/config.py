@@ -22,6 +22,8 @@ FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "updates": (),  # nothing of its own: it reads what the scripts and the inventory hold
     "windows_build": ("DeviceManagementConfiguration.ReadWrite.All",),
     "windows_versions": ("DeviceManagementConfiguration.Read.All",),
+    # Automated Win32 applications: the base permissions publish and promote them.
+    "automated_apps": (),
 }
 # Sections that only make sense with others: they need those sections' permissions too.
 FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
