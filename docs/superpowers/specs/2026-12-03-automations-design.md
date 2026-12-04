@@ -212,21 +212,23 @@ The interactive flows use the same code through `publishflow.py`:
   - for packages the collectors report: `updatepush` as today, with today's trust rules (only devices that reported the update).
 - **Lists:** a *winget apps* page (apps found by their marker, install state, update setting); an *available on winget* badge in the inventory from matching `detectedApps` name and publisher against the normalised index, shown as approximate (Intune does not say how software was installed), with **Manage with winget**.
 
-### Notifications — `notify.py`, `notifychannels.py`, `secrets.py`
+### Notifications — `alerts.py`, `alertchannels.py`, `envsecrets.py`, `alertsweb.py`
 
-- Events: `new_version`, `published`, `needs_info`, `blocked`, `failed`, `promoted`, `winget_pushed`, `cert_expiring`. One message per (automation, event, version).
+Built in P2 under the name *alerts* (the locale prefix `notify` and the word *notifications* already name what Intune shows the people on the devices).
+
+- Events: `failed` (an automation run ended in error, keyed by its day) and `cert_expiring` (the certificate of the mail registration, at 30 and 7 days and once ended) in P2; `new_version`, `published`, `needs_info`, `blocked`, `promoted`, `winget_pushed` arrive with the automations that raise them (P5, P6). One message per (channel, event, automation, key), the key being a day, a version or a certificate's end; a channel that fails is tried again the next time. A change to the channels is always announced (`settings_changed`) on the channels that were on before it, whatever their events; `NOTIFY_ALLOWED_DOMAINS` bounds the mail recipients.
 - Channels:
-  - `smtp`: STARTTLS; password, or XOAUTH2 with a certificate (`SMTP.SendAsApp`, Exchange service principal);
-  - `teams`: Workflows webhook, Adaptive Card envelope;
-  - `graph_mail`: `sendMail` from the signed-in administrator's mailbox (delegated `Mail.Send`, optional feature) or, in app-only mode, from one mailbox scoped by RBAC for Applications;
-  - `webhook`: JSON, HMAC-SHA256 signature header.
-- `config/notifications.json` holds channels, events and recipients, and a reference to each secret, never the secret.
-- Recommended for mail without anyone signed in: a "mail only" registration with a certificate and no Intune right.
+  - `smtp`: STARTTLS (default) or TLS, never in clear text; no sign-in (a relay), a password, or XOAUTH2 with the mail registration (`SMTP.SendAsApp`, Exchange service principal, one mailbox);
+  - `teams`: Workflows webhook, `message` envelope with an Adaptive Card 1.4 of `RichTextBlock` / `TextRun` (no Markdown from a manifest);
+  - `graph_mail`: `sendMail` from one mailbox, with the mail registration and `Mail.Send` granted through Exchange RBAC for Applications. **Changed from this design:** no delegated `Mail.Send` from the signed-in administrator's mailbox. Most alerts are raised while nobody is signed in, and granting `Mail.Send` on the sign-in registration would let the tool send mail as every administrator;
+  - `webhook`: JSON, `X-IAFD-Signature` = HMAC-SHA256 of `<X-IAFD-Timestamp>.<body>`.
+- `config/alerts.json` holds channels, events, recipients, the language of the messages, fingerprints of what was sent and the last result per channel; never a credential. Credentials are read from `X` or `X_FILE` at each use.
+- The *mail registration* (`MAIL_APP_CLIENT_ID`, `MAIL_APP_CERT_FILE`) is a registration of its own with a certificate and no Intune right, shared by SMTP and Graph mail. It is not the app-only identity of P3, which acts in Intune.
 
 ### Permissions
 
 - The **Automations** page needs only the base permission (`DeviceManagementApps.ReadWrite.All`, without which nobody signs in), so it adds no entry to `config.FEATURE_PERMISSIONS`. Each automation is gated by the feature of what it does (`device_inventory` for the removal check, `updates` for the update check, `windows_build`…), shown as *Locked* like a section. Changing an automation or the daily settings also needs `intunerole.require_intune_role`.
-- Feature `notify_mail`: delegated `Mail.Send`, optional.
+- No feature `notify_mail`: mail goes through the mail registration, not through the signed-in administrator (see *Notifications*).
 - Groups in the rollout editor use the existing `group_picker` feature; winget device groups the existing `device_groups` feature.
 - App-only: the same names as *Application* permissions, read from the `roles` claim.
 
@@ -241,7 +243,7 @@ The interactive flows use the same code through `publishflow.py`:
 | `PUT /api/automations/settings` | daily time, time zone, defaults, suspend app-only |
 | `GET /api/sources/search?q=` | winget catalogue search |
 | `POST /api/automations/win32` | create from a source (returns a job) |
-| `GET /api/notifications` · `PUT` · `POST /api/notifications/test` | channels and events; test send |
+| `GET /api/alerts` · `PUT` · `POST /api/alerts/{channel}/test` | channels and events; test send |
 | `GET /api/winget/apps` · `POST /api/winget/apps` | winget apps of the tool; deploy a package |
 
 Every route checks the session, the feature, `X-IAFD`, and validates identifiers before they reach Graph or a URL.
@@ -263,7 +265,7 @@ Screens:
 - **Automations** (`#/automations`, sixth tab): daily time and next pass; preferred languages; app-only state (*off*, *on*, *suspended*); groups *Applications*, *winget*, *Maintenance* (the three existing checks); per row: name, kind, status, last and next run, on/off; primary action **New automated application**.
 - **Automation** (`#/automations/<id>`): source and pinned signer and host; current and pending versions with what is missing; rollout (`stageEditor`, promotion delay and thresholds); guards; execution mode; events notified; history; **Run now**, **Pause**, **Forget**.
 - **New automated application** (`#/work`): search (winget / GitHub / link) → release card (version, publisher, installer type, release date, SHA-256; the channel, and the language chosen from the preferred languages, each changeable when winget has others) → missing fields only, the prefilled ones folded under *n fields filled in* → confirm.
-- **Notifications** (`#/automations/notifications`): each channel *configured / not configured* from the environment, events, recipients, **Send a test**.
+- **Notifications** (`#/automations/alerts`): each channel *configured / not configured* from the environment, events, recipients, **Send a test**.
 - **winget catalogue** and **winget apps** (sub-tabs of Updates, `#/updates/catalog`, `#/updates/apps`); badge in the inventory.
 
 ## Delivery

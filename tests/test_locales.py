@@ -11,9 +11,9 @@ LOCALES = {
 PREFIXES = (
     "error|warning|step|action|apps|app|stage|intent|target|rollout|wizard|review|form|arch"
     "|run_as|detection|mode|done|setup|login|footer|nav|inventory|removal|replace|notify|advanced|groups|locked"
-    "|scripts|template|updates|winbuild|winver|auto"
+    "|scripts|template|updates|winbuild|winver|auto|alerts"
 )
-NOT_KEYS = {"rollout.json", "updates.json", "app.exe", "app.js"}
+NOT_KEYS = {"rollout.json", "updates.json", "alerts.json", "app.exe", "app.js"}
 
 
 def used_keys() -> set[str]:

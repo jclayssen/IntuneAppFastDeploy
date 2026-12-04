@@ -48,6 +48,27 @@ services:
       # Adresses du proxy dont les en-têtes X-Forwarded-* sont crus (journal seulement).
       # FORWARDED_ALLOW_IPS: "172.16.0.0/12"
       # CLIENT_SECRET: ""             # only for a "Web" app registration
+
+      # --- Notifications (README: Automations, Notifications) ------------------
+      # All optional. A secret X can be read from a file instead, with X_FILE.
+      # Toutes facultatives. Un secret X peut être lu dans un fichier, avec X_FILE.
+      # SMTP_HOST: "smtp.office365.com"
+      # SMTP_FROM: "intune-tools@contoso.com"
+      # SMTP_AUTH: "oauth"            # none, password, oauth
+      # SMTP_USERNAME: "intune-tools@contoso.com"
+      # SMTP_PASSWORD_FILE: "/run/secrets/smtp_password"
+      # Mail-only registration, never the sign-in one / jamais celle de connexion.
+      # MAIL_APP_CLIENT_ID: ""
+      # MAIL_APP_CERT_FILE: "/run/secrets/mail.pem"
+      # GRAPH_MAIL_SENDER: "intune-tools@contoso.com"
+      # TEAMS_WORKFLOW_URL_FILE: "/run/secrets/teams_workflow_url"
+      # NOTIFY_WEBHOOK_URL: "https://n8n.contoso.com/webhook/iafd"
+      # NOTIFY_WEBHOOK_SECRET_FILE: "/run/secrets/webhook_secret"
+      # NOTIFY_ALLOWED_NETWORKS: "10.0.7.0/24"   # a receiver on your own network
+      # NOTIFY_ALLOWED_DOMAINS: "contoso.com"     # mail only to these domains
+    # The files of the secrets above, readable by the user below (README).
+    # Les fichiers des secrets ci-dessus, lisibles par l'utilisateur ci-dessous.
+    # secrets: [mail.pem, teams_workflow_url]
     # Owner of the ./config folder (Linux: the output of `id -u` and `id -g`).
     # Propriétaire du dossier ./config (Linux : résultat de `id -u` et `id -g`).
     user: "1000:1000"
@@ -127,3 +148,11 @@ configs:
       	header Strict-Transport-Security "max-age=31536000"
       	reverse_proxy app:8080
       }
+
+# Docker secrets for the notifications, mounted read-only in /run/secrets (README).
+# Secrets Docker des notifications, montés en lecture seule dans /run/secrets.
+# secrets:
+#   mail.pem:
+#     file: ./secrets/mail.pem
+#   teams_workflow_url:
+#     file: ./secrets/teams_workflow_url

@@ -18,9 +18,10 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 
+import httpx
 import uvicorn
 
-from iafd import appmodel, scripttemplates, updatepush, windowsversionsweb
+from iafd import alertchannels, appmodel, scripttemplates, updatepush, windowsversionsweb
 from iafd.auth import Session
 from iafd.config import BASE_PERMISSION, FEATURE_PERMISSIONS, Settings
 from iafd.devicegroups import ObjectIds
@@ -29,6 +30,7 @@ from iafd.store import UpdateStore
 from iafd.web import create_app
 
 from . import windowsbuild_data
+from .fake_alerts import SmtpServer
 from .fake_intune import BASE, FakeIntune
 
 
@@ -693,12 +695,15 @@ def build(
     permissions: list[str] | None = None,
     update_rules: bool = False,
     windows_versions: bool = False,
+    demo_alerts: bool = False,
 ):
     """The demo application. ``permissions`` stands for what Entra grants the person.
 
     ``update_rules`` adds winget update rules, ``windows_versions`` PCs in every state of the
     Windows versions sub-tab (the demo server has both; tests start without, so the device
-    counts of ``windowsbuild_data`` hold).
+    counts of ``windowsbuild_data`` hold). ``demo_alerts`` gives the Notifications page
+    channels that answer without leaving the process (the demo server has them; tests read
+    the real environment).
     """
     intune = FakeIntune()
     seed(intune)
@@ -727,7 +732,10 @@ def build(
             token, BASE, transport=intune.transport(), sleep=lambda _: None
         ),
         auth=demo_auth,
+        alert_channels=demo_channels(settings) if demo_alerts else None,
     )
+    if demo_alerts:
+        seed_alerts(app.state.notifier)
     if update_rules:
         seed_update_rules(intune, settings.config_dir, settings.work_dir)
     # Tests and the screenshot script reach the simulated tenant through these.
@@ -747,6 +755,42 @@ def build(
     return app
 
 
+DEMO_ALERT_ENV = {
+    "SMTP_HOST": "smtp.contoso.com",
+    "SMTP_FROM": "intune-tools@contoso.com",
+    "TEAMS_WORKFLOW_URL": "https://prod-00.westeurope.logic.azure.com/workflows/demo/triggers/manual/paths/invoke?sig=demo",
+    "NOTIFY_WEBHOOK_URL": "https://n8n.contoso.com/webhook/iafd",
+    "NOTIFY_WEBHOOK_SECRET": "demo",
+}
+
+
+def demo_channels(settings: Settings) -> dict:
+    """SMTP through a relay, Teams and a signed webhook that accept every message without
+    leaving the process; Graph mail is left unset, as a page shows it."""
+    accept = httpx.MockTransport(lambda request: httpx.Response(202))
+    mail_app = alertchannels.MailApp(settings, DEMO_ALERT_ENV)
+    return {
+        "smtp": alertchannels.SmtpChannel(mail_app, DEMO_ALERT_ENV, smtp=SmtpServer()),
+        "graph_mail": alertchannels.GraphMailChannel(mail_app, BASE, DEMO_ALERT_ENV),
+        "teams": alertchannels.TeamsChannel(DEMO_ALERT_ENV, transport=accept),
+        "webhook": alertchannels.WebhookChannel(DEMO_ALERT_ENV, transport=accept),
+    }
+
+
+def seed_alerts(notifier) -> None:
+    notifier.store.update_settings(
+        {
+            "channels": {
+                "smtp": {"enabled": True, "to": ["it-team@contoso.com"]},
+                "teams": {"enabled": True, "events": ["failed"]},
+            }
+        },
+        "admin@contoso.com",
+        datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    )
+    notifier.test("teams", "admin@contoso.com")
+
+
 if __name__ == "__main__":
     uvicorn.run(
         build(
@@ -756,6 +800,7 @@ if __name__ == "__main__":
             else None,
             update_rules=True,
             windows_versions=True,
+            demo_alerts=True,
         ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),

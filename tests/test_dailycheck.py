@@ -175,3 +175,36 @@ def test_a_check_whose_record_fails_unexpectedly_is_still_released(tmp_path):
     assert probe.on_sign_in(make_session()) is True
     assert probe.running is False
     assert probe.last_done is not None
+
+
+def test_the_run_is_told_even_when_its_record_fails(tmp_path):
+    """A failed run whose store write breaks still reaches the notifications."""
+    told = []
+
+    class Broken(Probe):
+        def run(self, session):
+            raise RuntimeError("Graph down")
+
+    probe = Broken()
+    probe.attach("probe", AutomationStore(tmp_path / "config"), told.append)
+
+    def broken(*args):
+        raise RuntimeError("disk gone")
+
+    probe._record = broken
+    probe.on_sign_in(make_session())
+    (entry,) = told
+    assert entry["result"] == "error"
+    assert entry["automation"] == "probe"
+    assert entry["actor"] == "delegated:admin@example.com"
+
+
+def test_a_session_that_cannot_be_named_still_gives_an_entry(tmp_path, monkeypatch):
+    told = []
+    probe = Probe()
+    probe.attach("probe", AutomationStore(tmp_path / "config"), told.append)
+    monkeypatch.setattr(
+        "iafd.dailycheck.Actor.of_session", lambda session: (_ for _ in ()).throw(ValueError())
+    )
+    probe.on_sign_in(make_session())
+    assert told[0]["actor"] == "delegated:"

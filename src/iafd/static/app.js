@@ -2,6 +2,7 @@
 // All texts come from /locales/<language>.json: adding a language = adding a file.
 // The Scripts section lives in scripts.js and uses the helpers exported here.
 
+import { showAlerts } from "./alerts.js";
 import { showAutomations } from "./automations.js";
 import { showScript, showScripts } from "./scripts.js";
 import { showUpdateRule } from "./updaterules.js";
@@ -121,7 +122,7 @@ function openRoute() {
       if (first === "versions") return showWindowsVersions();
       return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
     }
-    if (area === "automations") return showAutomations();
+    if (area === "automations") return first === "alerts" ? showAlerts() : showAutomations();
     return showApps();
   } finally {
     replaceRoute = false;
