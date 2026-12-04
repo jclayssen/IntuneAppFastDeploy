@@ -8,7 +8,7 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -22,6 +22,8 @@ from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from . import (
     __version__,
+    alertchannels,
+    alertsweb,
     appmodel,
     automationsweb,
     intunewin,
@@ -39,6 +41,7 @@ from . import (
     windowsversionsweb,
 )
 from .accesslog import log_config
+from .alerts import AlertStore, Notifier
 from .analyze import analyze
 from .appmodel import FormError
 from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
@@ -118,6 +121,7 @@ def create_app(
     settings: Settings | None = None,
     graph_factory: Callable[[Callable[[], str]], Graph] | None = None,
     auth: Auth | None = None,
+    alert_channels: Mapping[str, alertchannels.Channel] | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     auth = auth or Auth(settings)
@@ -127,6 +131,15 @@ def create_app(
     preferences = PreferencesStore(settings.config_dir)
     windows_build = WindowsBuildStore(settings.config_dir)
     automation_store = AutomationStore(settings.config_dir)
+    mail_app = alertchannels.MailApp(settings)
+    notifier = Notifier(
+        AlertStore(settings.config_dir, settings.default_language),
+        alert_channels
+        if alert_channels is not None
+        else alertchannels.build(settings, mail_app=mail_app),
+        settings.public_url,
+        certificates=lambda: [("MAIL_APP_CERT_FILE", mail_app.not_after())],
+    )
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
@@ -672,7 +685,7 @@ def create_app(
         manual = windows_build.settings()["mode"] != "automatic"
         return "auto.windows_build_manual" if manual else ""
 
-    automations = Registry(automation_store)
+    automations = Registry(automation_store, notifier)
     for kind in (
         Kind(
             "removal_sweep",
@@ -704,6 +717,7 @@ def create_app(
         automations.register(kind)
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations
+    app.state.notifier = notifier
     app.state.scheduler = scheduler
 
     @app.get("/api/inventory/apps")
@@ -785,6 +799,7 @@ def create_app(
     automationsweb.register(
         app, current, allowed, make_graph, automations, automation_store, scheduler
     )
+    alertsweb.register(app, current, make_graph, notifier)
 
     # ------------------------------------------------------------------ removals
 

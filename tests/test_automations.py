@@ -129,3 +129,85 @@ def test_a_note_and_a_settings_link_are_passed_on(tmp_path):
 def test_an_unknown_id_is_not_found(tmp_path):
     assert registry(tmp_path, Probe()).get("nope") is None
     assert registry(tmp_path, Probe()).get("probe0") is not None
+
+
+# --------------------------------------------------------------------------- notifications
+
+
+class Alerts:
+    """Stands for the notifier: keeps what it is given."""
+
+    def __init__(self, probe: Probe | None = None) -> None:
+        self.alerts = []
+        self.expiry_checks: list[float] = []
+        self.probe = probe
+        self.running_when_told: list[bool] = []
+
+    def emit(self, alert):
+        if self.probe is not None:
+            self.running_when_told.append(self.probe.is_running())
+        self.alerts.append(alert)
+        return {}
+
+    def check_expiry(self, now):
+        self.expiry_checks.append(now)
+
+
+class Broken(Probe):
+    def run(self, session):
+        raise RuntimeError("Graph down")
+
+
+def notified_registry(tmp_path, check: Probe, alerts: Alerts) -> Registry:
+    found = Registry(AutomationStore(tmp_path / "config"), alerts)
+    found.register(
+        Kind(
+            id="removal_sweep",
+            label_key="auto.removal_sweep",
+            hint_key="auto.removal_sweep_hint",
+            feature="device_inventory",
+            check=check,
+            settings_route="#/removals",
+        )
+    )
+    return found
+
+
+def test_a_check_that_stops_on_an_error_raises_a_failed_alert(tmp_path, caplog):
+    probe = Broken()
+    alerts = Alerts(probe)
+    notified_registry(tmp_path, probe, alerts).on_sign_in(session())
+
+    (alert,) = alerts.alerts
+    assert alert.event == "failed"
+    assert alert.automation == "removal_sweep"
+    assert alert.label_key == "auto.removal_sweep"
+    assert alert.route == "#/removals"
+    assert alert.key == "2027-01-15"  # the day the run ended, UTC
+    assert alert.values == {"time": "2027-01-15 08:00 UTC", "who": "admin@example.com"}
+    assert alerts.running_when_told == [False], "told once the check is over"
+
+
+def test_a_check_that_completes_or_stays_incomplete_raises_nothing(tmp_path):
+    alerts = Alerts()
+    notified_registry(tmp_path, Probe(completed=True), alerts).on_sign_in(session())
+    notified_registry(tmp_path / "b", Probe(completed=False), alerts).on_sign_in(session())
+    assert alerts.alerts == []
+
+
+def test_a_notifier_that_breaks_never_breaks_the_check(tmp_path, caplog):
+    class Failing(Alerts):
+        def emit(self, alert):
+            raise RuntimeError("smtp down")
+
+    probe = Broken()
+    found = notified_registry(tmp_path, probe, Failing())
+    found.on_sign_in(session())
+    assert not probe.is_running()
+    assert "could not be notified" in caplog.text
+
+
+def test_the_daily_pass_checks_the_certificates(tmp_path):
+    alerts = Alerts()
+    notified_registry(tmp_path, Probe(), alerts).daily_pass(NOW)
+    assert alerts.expiry_checks == [NOW]

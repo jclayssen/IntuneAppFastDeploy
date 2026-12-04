@@ -315,6 +315,12 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.mouse.move(0, 0);
   await shot("31-automations");
 
+  // 32. Notifications: SMTP through a relay with its recipient, Graph mail not configured, Teams tested.
+  await page.locator(`main a:has-text("${t("alerts.summary_open")}")`).click();
+  await page.waitForSelector("main #alert-smtp-title");
+  await page.mouse.move(0, 0);
+  await shot("32-notifications");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);
