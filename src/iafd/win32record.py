@@ -17,6 +17,7 @@ Shape::
      "known": {"version": "24.09", "sha256": "…", "host": "github.com"},
      "pinned": {"signer": {"subject": "…", "spki_sha256": "…"} | null, "host": "…"},
      "overrides": {<form fields the person set: commands, detection, run_as, …>},
+     "snapshot": {<the application as Intune returned it at its publication>} | null,
      "languages": null | ["fr-FR", "en-US"],
      "rollout": {"promote_after_days": 3, "min_installed": 1, "max_failed": 0},
      "guards": {"min_release_age_hours": 48, "max_publish_per_day": 1},
@@ -29,6 +30,7 @@ versions are published in a day.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import unicodedata
@@ -182,6 +184,19 @@ def _clean_overrides(value: object) -> dict:
     return dict(value)
 
 
+def _clean_snapshot(value: object, app_id: str) -> dict | None:
+    """The application as Graph returned it, for the check that runs without a token; its
+    icon is not kept."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("id") != app_id:
+        raise _fail()
+    kept = {key: item for key, item in value.items() if key != "largeIcon"}
+    if len(json.dumps(kept, default=str)) > 64 * 1024:
+        raise _fail()
+    return kept
+
+
 def _clean_numbers(value: object, defaults: dict) -> dict:
     value = defaults if value is None else value
     if not isinstance(value, dict) or set(value) - set(defaults):
@@ -248,10 +263,11 @@ def clean(value: object) -> dict:
     if known_version and not winget.is_version(known_version):
         raise _fail()
     languages = value.get("languages")
+    app_id = _match(value.get("app_id"), _GUID)
     return {
         "name": _text(value.get("name")) or "",
         "source": clean_source(value.get("source")),
-        "app_id": _match(value.get("app_id"), _GUID),
+        "app_id": app_id,
         "lineage": [_match(item, _GUID, empty=False) for item in lineage],
         "known": {
             "version": known_version,
@@ -263,6 +279,7 @@ def clean(value: object) -> dict:
             "host": _match(pinned.get("host"), _HOST),
         },
         "overrides": _clean_overrides(value.get("overrides")),
+        "snapshot": _clean_snapshot(value.get("snapshot"), app_id),
         "languages": None if languages is None else list(clean_languages(languages)),
         "rollout": _clean_numbers(value.get("rollout"), DEFAULT_ROLLOUT),
         "guards": _clean_numbers(value.get("guards"), DEFAULT_GUARDS),
