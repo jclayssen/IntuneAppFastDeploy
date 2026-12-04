@@ -272,7 +272,7 @@ Each phase: tests first; `fake_intune.py` extended (per-device `deviceStatuses`,
 
 ## Facts checked while writing (to be checked again by the builder)
 
-- winget pre-indexed source V2 is `source2.msix`; `Public/index.db` tables `packages` (`id`, `name`, `moniker`, `latest_version`, `arp_min_version`, `arp_max_version`, `hash`) and value tables with `_map` link tables — [winget-cli#6433](https://github.com/microsoft/winget-cli/issues/6433), [PackagesTable.h](https://raw.githubusercontent.com/microsoft/winget-cli/master/src/AppInstallerRepositoryCore/Microsoft/Schema/2_0/PackagesTable.h).
+- winget pre-indexed source V2 is `source2.msix`; `Public/index.db` tables `packages` (`id`, `name`, `moniker`, `latest_version`, `arp_min_version`, `arp_max_version`, `hash`); names, publishers, product codes, upgrade codes and package family names in tables of `<value>, package` (`norm_names2`, `norm_publishers2`, `productcodes2`, `upgradecodes2`, `pfns2`), tags and commands through `_map` link tables. Checked on the published catalog on 2026-12-04: schema 2.1, 16 661 packages, a 4 MB package holding a 9 MB database; normalised names and publishers keep letters and digits only, with the architecture added (`7zip(X64)`) — [winget-cli#6433](https://github.com/microsoft/winget-cli/issues/6433), [PackagesTable.h](https://raw.githubusercontent.com/microsoft/winget-cli/master/src/AppInstallerRepositoryCore/Microsoft/Schema/2_0/PackagesTable.h).
 - `versionData.mszyml` is MSZIP-compressed (Windows Compression API) — [PackageVersionDataManifest.cpp](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerCommonCore/PackageVersionDataManifest.cpp); manifests are read from GitHub instead.
 - Installer manifest fields and inheritance — [schema 1.10](https://github.com/microsoft/winget-cli/blob/master/schemas/JSON/manifests/v1.10.0/manifest.installer.1.10.0.json); example [7zip.7zip.installer.yaml](https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/7/7zip/7zip/24.09/7zip.7zip.installer.yaml).
 - `winGetApp.packageIdentifier` is a Microsoft Store id — [winGetApp (beta)](https://learn.microsoft.com/en-us/graph/api/resources/intune-apps-wingetapp?view=graph-rest-beta).
@@ -285,7 +285,7 @@ Each phase: tests first; `fake_intune.py` extended (per-device `deviceStatuses`,
 ## Left to the builder
 
 - Whether `signify` works in the image; otherwise the `cryptography` fallback.
-- The size of `source2.msix` and of its `index.db` today, to set the caps.
+- ~~The size of `source2.msix` and of its `index.db` today, to set the caps.~~ 4 MB and 9 MB on 2026-12-04; the caps are 64 MB and 256 MB.
 - How `deviceStatuses` reads for an app assigned to a group with no device yet (promotion must not count "nothing failed" as success: `min_installed` guards it).
 - The Adaptive Card version Workflows accepts.
 

@@ -158,6 +158,84 @@ def test_an_exact_id_comes_before_names_that_contain_it(index):
     assert index.search("git")[0]["id"] == "Git.Git"
 
 
+@pytest.mark.parametrize(
+    ("query", "found_id"),
+    [
+        # winget keeps letters and digits only in its normalised names and publishers
+        ("Notepad++ Team", "Notepad++.Notepad++"),
+        ("AT&T", "AT&T.GlobalNetworkClient"),
+        ("igor pavlov", "7zip.7zip"),
+    ],
+)
+def test_names_and_publishers_are_compared_as_winget_normalises_them(index, query, found_id):
+    assert found_id in [item["id"] for item in index.search(query)]
+
+
+def test_every_word_of_the_query_must_match_somewhere_not_the_whole_phrase(index):
+    assert [item["id"] for item in index.search("adobe reader")] == ["Adobe.Acrobat.Reader.64-bit"]
+    assert index.search("adobe vlc") == []
+
+
+def test_a_product_code_with_spaces_is_still_matched_whole(index):
+    assert index.search("vlc media player")[0]["id"] == "VideoLAN.VLC"
+
+
+def test_the_main_package_comes_before_its_many_variants(tmp_path):
+    """The published catalog has a hundred Mozilla.Firefox.<language> packages, all with the
+    moniker "firefox": the main one must not be pushed out of the 25 results."""
+    variants = [
+        (f"Mozilla.Firefox.{code}", f"Mozilla Firefox ({code})", "firefox", "161.0.1", [], [], [])
+        for code in (f"a{n:02}" for n in range(60))
+    ]
+    packages = [
+        *variants,
+        (
+            "Mozilla.Firefox",
+            "Mozilla Firefox (en-US)",
+            "firefox",
+            "161.0.1",
+            ["mozillafirefox"],
+            ["mozilla"],
+            ["mozilla firefox"],
+        ),
+    ]
+    web = Web({INDEX_URL: (200, index_bytes(packages), {})})
+    found = WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+    assert found.search("firefox")[0]["id"] == "Mozilla.Firefox"
+    assert found.search("mozilla firefox")[0]["id"] == "Mozilla.Firefox"
+    assert found.search("Mozilla")[0]["id"] == "Mozilla.Firefox"
+
+
+def test_a_word_made_only_of_signs_does_not_match_everything(index):
+    assert [item["id"] for item in index.search("vlc +")] == ["VideoLAN.VLC"]
+    assert index.search("+ -") == []
+
+
+def test_a_one_letter_word_is_not_looked_for_in_normalised_names(index):
+    """Almost every publisher holds an "h": a one-letter word is looked for in the id, the
+    name and the moniker only."""
+    assert index.search("git h") == []  # "h" is only in "thegitdevelopmentcommunity"
+    assert index.search("git t")[0]["id"] == "Git.Git"
+
+
+def test_wildcards_inside_a_word_are_taken_literally(index):
+    assert index.search("git%git") == []
+    assert index.search("git_git") == []
+
+
+def test_words_after_the_sixth_are_left_out(index):
+    found = index.search("vlc media player videolan video lan nothing-like-it")
+    assert [item["id"] for item in found] == ["VideoLAN.VLC"]
+
+
+def test_a_catalog_without_its_optional_tables_is_still_searched(tmp_path):
+    web = Web({INDEX_URL: (200, index_bytes(optional_tables=False), {})})
+    found = WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+    assert found.search("visual studio")[0]["id"] == "Microsoft.VisualStudioCode"
+    assert found.search("vlc media player")[0]["id"] == "VideoLAN.VLC"
+    assert found.search("Notepad++ Team") == []  # the publisher is only in norm_publishers2
+
+
 def test_wildcards_in_the_query_are_taken_literally(index):
     assert index.search("%%") == []
     assert index.search("_") == []

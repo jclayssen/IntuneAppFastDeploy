@@ -7,7 +7,15 @@ only. The tables read are those of the V2 schema of winget-cli
 (``src/AppInstallerRepositoryCore/Microsoft/Schema/2_0``): ``packages`` (``id``, ``name``,
 ``moniker``, ``latest_version``), and when present ``norm_names2``, ``norm_publishers2``
 and ``productcodes2`` (each ``<value>, package``). A table missing in a later schema is
-left out of the search instead of breaking it.
+left out of the search instead of breaking it. The published catalog was checked on
+2026-12-04: schema 2.1, 16 661 packages, a 4 MB package holding a 9 MB database.
+
+winget stores names and publishers normalised: lower case, letters and digits only, with
+the architecture added (``7zip``, ``7zip(X64)``, ``notepadteam``). Product codes are in
+lower case and also hold the names of the uninstall entries (``mozilla firefox``).
+
+The package carries Microsoft's signature (``AppxSignature.p7x``), which is not checked:
+the copy is trusted because it comes over HTTPS from the CDN host alone.
 
 The database comes from Microsoft's CDN but is still read as untrusted: ``packages`` must
 be a plain table, the schema is not trusted (no view or trigger runs), only the known
@@ -19,7 +27,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import sqlite3
 import tempfile
 import threading
@@ -38,22 +45,22 @@ log = logging.getLogger("iafd.sources")
 INDEX_URL = "https://cdn.winget.microsoft.com/cache/source2.msix"
 INDEX_HOSTS = ("cdn.winget.microsoft.com",)
 MEMBER = "Public/index.db"
-MAX_PACKAGE = 128 * 1024 * 1024  # the msix as downloaded
-MAX_DATABASE = 512 * 1024 * 1024  # index.db once unpacked
+# 4 MB and 9 MB on 2026-12-04: room for the catalog to grow many times over.
+MAX_PACKAGE = 64 * 1024 * 1024  # the msix as downloaded
+MAX_DATABASE = 256 * 1024 * 1024  # index.db once unpacked
 DOWNLOAD_DEADLINE = 900.0
 CACHE_SECONDS = 24 * 3600
 QUERY_MIN, QUERY_MAX = 2, 100
+MAX_WORDS = 6
 RESULTS = 25
 _CANDIDATES = 300  # rows read, best first, before the final ranking
 _MAX_STEPS = 50_000_000  # SQLite virtual-machine steps for one query
 _UNREADABLE = "error.source_index_unreadable"
-# Optional value tables: (table, value column, how the query is compared).
-_VALUE_TABLES = (
-    ("norm_names2", "norm_name", "like_normalized"),
-    ("norm_publishers2", "norm_publisher", "like_normalized"),
-    ("productcodes2", "productcode", "exact"),
-)
-_READABLE = {"packages", "sqlite_master", *(table for table, _, _ in _VALUE_TABLES)}
+# Optional tables of normalised values each word is looked for in: (table, column).
+_WORD_TABLES = (("norm_names2", "norm_name"), ("norm_publishers2", "norm_publisher"))
+# Optional table the whole query is compared with, exactly: (table, column).
+_CODES = ("productcodes2", "productcode")
+_READABLE = {"packages", "sqlite_master", _CODES[0], *(table for table, _ in _WORD_TABLES)}
 # One lock per folder, for every WingetIndex of the process.
 _LOCKS: dict[Path, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()
@@ -69,8 +76,14 @@ def _escape_like(text: str) -> str:
 
 
 def _normalized(text: str) -> str:
-    """Letters, digits, + and & only, folded: close to how winget stores its names."""
-    return re.sub(r"[^\w+&]|_", "", text.casefold())
+    """Letters and digits only, folded: how winget stores names and publishers."""
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
+def _words(query: str) -> list[str]:
+    """The words of a query that hold a letter or a digit, each once, at most ``MAX_WORDS``."""
+    words = [word for word in query.casefold().split() if _normalized(word)]
+    return list(dict.fromkeys(words))[:MAX_WORDS]
 
 
 def _authorize(action: int, first, second, _database, _trigger) -> int:
@@ -204,50 +217,64 @@ class WingetIndex:
         return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
     def search(self, query: str) -> list[dict]:
-        """Up to 25 packages whose id, name, moniker, publisher or product code matches,
-        best first: exact id, exact name or moniker, id or name that starts with it."""
+        """Up to 25 packages where every word of the query is found in the id, the name,
+        the moniker, a normalised name or the publisher, or whose product code is the whole
+        query. Best first: exact id, exact name or moniker, id or name that starts with the
+        query; then the shortest id, so ``Mozilla.Firefox`` comes before its hundred
+        language packages."""
         query = str(query or "").strip()
         if not QUERY_MIN <= len(query) <= QUERY_MAX:
             return []
+        words = _words(query)
+        if not words:
+            return []
         folded = query.casefold()
-        normalized = _normalized(query)
         escaped = _escape_like(folded)
         params = {
-            "like": f"%{escaped}%",
             "prefix": f"{escaped}%",
             "suffix": f"%.{escaped}",
-            "nlike": f"%{_escape_like(normalized)}%",
             "exact": folded,
         }
-        clauses = [
-            "lower(p.id) LIKE :like ESCAPE '\\'",
-            "lower(p.name) LIKE :like ESCAPE '\\'",
-            "lower(coalesce(p.moniker, '')) LIKE :like ESCAPE '\\'",
-        ]
         db = self._open()
         try:
             tables = self._tables(db)
-            for table, column, mode in _VALUE_TABLES:
-                if table not in tables or (mode == "like_normalized" and len(normalized) < 2):
-                    continue
-                test = (
-                    f"lower({column}) = :exact"
-                    if mode == "exact"
-                    else f"lower({column}) LIKE :nlike ESCAPE '\\'"
-                )
-                # Table and column names come from _VALUE_TABLES, never from the query,
+            matches = []
+            for number, word in enumerate(words):
+                params[f"like{number}"] = f"%{_escape_like(word)}%"
+                params[f"nlike{number}"] = f"%{_escape_like(_normalized(word))}%"
+                # Parameter, table and column names are built here, never from the query,
                 # which only reaches SQLite as bound parameters.
-                clauses.append(f"p.rowid IN (SELECT package FROM {table} WHERE {test})")  # noqa: S608
+                tests = [
+                    f"lower(p.id) LIKE :like{number} ESCAPE '\\'",
+                    f"lower(p.name) LIKE :like{number} ESCAPE '\\'",
+                    f"lower(coalesce(p.moniker, '')) LIKE :like{number} ESCAPE '\\'",
+                ]
+                # A single letter is in almost every normalised name or publisher.
+                if len(_normalized(word)) >= 2:
+                    tests += [
+                        f"p.rowid IN (SELECT package FROM {table}"  # noqa: S608
+                        f" WHERE lower({column}) LIKE :nlike{number} ESCAPE '\\')"
+                        for table, column in _WORD_TABLES
+                        if table in tables
+                    ]
+                matches.append("(" + " OR ".join(tests) + ")")
+            where = "(" + " AND ".join(matches) + ")"
+            if _CODES[0] in tables:
+                table, column = _CODES
+                where += (
+                    f" OR p.rowid IN (SELECT package FROM {table}"  # noqa: S608
+                    f" WHERE lower({column}) = :exact)"
+                )
             sql = (
                 "SELECT p.id, p.name, p.moniker, p.latest_version FROM packages p WHERE "  # noqa: S608
-                + " OR ".join(clauses)
+                + where
                 + " ORDER BY CASE"
                 " WHEN lower(p.id) = :exact THEN 0"
                 " WHEN lower(coalesce(p.moniker, '')) = :exact OR lower(p.name) = :exact THEN 1"
                 " WHEN lower(p.id) LIKE :prefix ESCAPE '\\' OR lower(p.id) LIKE :suffix ESCAPE '\\'"
                 " THEN 2"
                 " WHEN lower(p.name) LIKE :prefix ESCAPE '\\' THEN 3"
-                " ELSE 4 END, lower(p.name), p.id"
+                " ELSE 4 END, length(p.id), lower(p.name), p.id"
                 f" LIMIT {_CANDIDATES}"
             )
             rows = db.execute(sql, params).fetchall()

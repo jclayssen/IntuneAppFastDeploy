@@ -20,7 +20,17 @@ RAW = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests"
 
 PACKAGES = [
     # (id, name, moniker, latest_version, norm_names, norm_publishers, product_codes)
-    ("7zip.7zip", "7-Zip", "7zip", "24.09", ["7zip"], ["igorpavlov"], ["7-zip"]),
+    # The normalised values are those the published catalog holds (December 2026): winget
+    # keeps letters and digits only, and adds the architecture, as in "7zip(X64)".
+    (
+        "7zip.7zip",
+        "7-Zip",
+        "7zip",
+        "24.09",
+        ["7zip", "7zip(X64)"],
+        ["igorpavlov"],
+        ["7-zip", "{23170f69-40c1-2701-2409-000001000000}"],
+    ),
     (
         "Microsoft.VisualStudioCode",
         "Microsoft Visual Studio Code",
@@ -31,7 +41,33 @@ PACKAGES = [
         ["{ea457b21-f73e-494c-acab-524313a0938a}_is1"],
     ),
     ("Git.Git", "Git", "git", "2.47.1", ["git"], ["thegitdevelopmentcommunity"], ["git_is1"]),
-    ("Notepad++.Notepad++", "Notepad++", "notepad++", "8.7.4", ["notepad++"], ["donho"], []),
+    (
+        "Notepad++.Notepad++",
+        "Notepad++",
+        "notepad++",
+        "8.7.4",
+        ["notepad"],
+        ["notepadteam"],
+        ["notepad++"],
+    ),
+    (
+        "Adobe.Acrobat.Reader.64-bit",
+        "Adobe Acrobat Reader (64-bit)",
+        "acrobatreader",
+        "25.001.20997",
+        ["adobeacrobat", "adobeacrobat(X64)", "adobeacrobatreader"],
+        ["adobe"],
+        [],
+    ),
+    (
+        "AT&T.GlobalNetworkClient",
+        "AT&T Global Network Client",
+        None,
+        "11.2.0",
+        ["attglobalnetworkclient"],
+        ["att"],
+        [],
+    ),
     (
         "VideoLAN.VLC",
         "VLC media player",
@@ -44,8 +80,13 @@ PACKAGES = [
 ]
 
 
-def index_bytes(packages=PACKAGES, extra_members: dict[str, bytes] | None = None) -> bytes:
-    """A ``source2.msix``: a zip holding ``Public/index.db`` in the V2 shape."""
+def index_bytes(
+    packages=PACKAGES,
+    extra_members: dict[str, bytes] | None = None,
+    optional_tables: bool = True,
+) -> bytes:
+    """A ``source2.msix``: a zip holding ``Public/index.db`` in the V2 shape, or with the
+    ``packages`` table alone when ``optional_tables`` is false."""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "index.db"
         db = sqlite3.connect(path)
@@ -69,11 +110,17 @@ def index_bytes(packages=PACKAGES, extra_members: dict[str, bytes] | None = None
                 "INSERT INTO packages(rowid, id, name, moniker, latest_version) VALUES (?,?,?,?,?)",
                 (number, pid, name, moniker, version),
             )
+            if not optional_tables:
+                continue
             db.executemany("INSERT INTO norm_names2 VALUES (?,?)", [(n, number) for n in names])
             db.executemany(
                 "INSERT INTO norm_publishers2 VALUES (?,?)", [(p, number) for p in publishers]
             )
             db.executemany("INSERT INTO productcodes2 VALUES (?,?)", [(c, number) for c in codes])
+        if not optional_tables:
+            db.executescript(
+                "DROP TABLE norm_names2; DROP TABLE norm_publishers2; DROP TABLE productcodes2;"
+            )
         db.commit()
         db.close()
         buffer = io.BytesIO()
