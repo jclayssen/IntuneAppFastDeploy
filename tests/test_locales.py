@@ -19,7 +19,7 @@ NOT_KEYS = {"rollout.json", "updates.json", "alerts.json", "app.exe", "app.js"}
 def used_keys() -> set[str]:
     keys: set[str] = set()
     pattern = re.compile(rf"""["'`]((?:{PREFIXES})\.[a-z0-9_]+)["'`]""")
-    for path in [*SRC.glob("*.py"), *(SRC / "static").glob("*.js")]:
+    for path in [*SRC.rglob("*.py"), *(SRC / "static").glob("*.js")]:
         keys.update(pattern.findall(path.read_text("utf-8")))
     return keys - NOT_KEYS
 
