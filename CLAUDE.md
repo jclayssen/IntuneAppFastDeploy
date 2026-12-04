@@ -32,6 +32,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 | `src/iafd/appmodel.py` | Pure functions building the Graph payloads for Win32 apps |
 | `src/iafd/graph.py` | Every Microsoft Graph call (beta endpoint) |
 | `src/iafd/publish.py` | Workflows: new app, supersedence, in-place update, promotion, deletion, removals |
+| `src/iafd/publishflow.py` | The publication of an installer outside of a request (analysis, review, checks before the upload, package, publication), shared by the routes of `web.py` and the automations; `appmodel.missing_fields` lists every missing field at once |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py` | Removal settings, script rendering, protected software |
 | `src/iafd/removalsweep.py`, `removalsync.py` | Daily end of finished one-off rules; rules read back from Intune by an instance that does not have them |

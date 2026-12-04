@@ -1018,6 +1018,7 @@
   "winver.d_exploited": "Exploited vulnerabilities missing",
   "winver.yes": "Yes",
   "winver.no": "No",
+  "error.bad_form": "A field of the form is not valid",
   "error.source_unsupported_type": "The source offers only an installer type the tool cannot package (it packages MSI and EXE installers)",
   "error.source_hash_mismatch": "The downloaded file is not the one the source announced (its SHA-256 differs): nothing is published",
   "error.source_bad_url": "The source gave a link that is not allowed (https only, on the expected site, without a user name or password)",

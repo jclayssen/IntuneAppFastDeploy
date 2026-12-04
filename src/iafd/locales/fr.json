@@ -1018,6 +1018,7 @@
   "winver.d_exploited": "Vulnérabilités exploitées non corrigées",
   "winver.yes": "Oui",
   "winver.no": "Non",
+  "error.bad_form": "Un champ du formulaire n'est pas valide",
   "error.source_unsupported_type": "La source ne propose qu'un type d'installeur que l'outil ne sait pas empaqueter (il empaquette les installeurs MSI et EXE)",
   "error.source_hash_mismatch": "Le fichier téléchargé n'est pas celui annoncé par la source (son SHA-256 diffère) : rien n'est publié",
   "error.source_bad_url": "La source a donné un lien qui n'est pas autorisé (https uniquement, sur le site attendu, sans nom d'utilisateur ni mot de passe)",

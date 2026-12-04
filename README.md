@@ -1280,7 +1280,7 @@ Layout:
 | `src/iafd/download.py`, `msi.py`, `exe.py`, `analyze.py` | Fetch an installer and read its metadata |
 | `src/iafd/intunewin.py` | Build (and unpack) `.intunewin` packages |
 | `src/iafd/appmodel.py` | Build the Microsoft Graph payloads (pure functions) |
-| `src/iafd/graph.py`, `publish.py` | Microsoft Graph calls and the publishing workflows |
+| `src/iafd/graph.py`, `publish.py`, `publishflow.py` | Microsoft Graph calls, the publishing workflows, and the publication of an installer from its analysis, shared by the pages and the automations |
 | `src/iafd/inventory.py` | Grouping, search and paging of the device inventory |
 | `src/iafd/removal.py`, `protected.py`, `scripts/Remove-Software.ps1` | Removal rules, the protected list and the script that runs on the devices |
 | `src/iafd/removalsweep.py`, `removalsync.py` | The daily check that ends finished one-off removal rules; the rules read back from Intune by an instance that does not have them |

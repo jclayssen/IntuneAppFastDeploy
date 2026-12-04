@@ -795,3 +795,98 @@ def test_keeping_exclusions_sends_back_the_groups_left_out():
     assert appmodel.keeping_exclusions(wanted, kept) == [*wanted, *kept]
     retargeted = appmodel.uninstall_assignments([{"type": "group", "id": "g-out"}])
     assert appmodel.keeping_exclusions(retargeted, kept) == retargeted
+
+
+# --------------------------------------------------------------------------- missing fields
+
+
+def fields_of(missing: list[dict]) -> list[str]:
+    return [item["field"] for item in missing]
+
+
+def test_a_proposed_exe_form_lists_everything_it_still_lacks_at_once():
+    form = appmodel.propose_form(exe_analysis(), None)
+    form["publisher"] = ""
+    missing = appmodel.missing_fields(form, exe_analysis())
+    assert fields_of(missing) == ["publisher", "uninstall_command", "detection"]
+    assert missing[0] == {
+        "field": "publisher",
+        "code": "error.publisher_required",
+        "detail": "",
+    }
+
+
+def test_a_complete_form_lacks_nothing():
+    assert appmodel.missing_fields(new_exe_form(), exe_analysis()) == []
+
+
+def test_an_empty_form_lacks_every_required_field():
+    missing = appmodel.missing_fields({}, exe_analysis())
+    assert fields_of(missing) == [
+        "display_name",
+        "publisher",
+        "install_command",
+        "uninstall_command",
+        "detection",
+    ]
+
+
+def test_wrong_settings_are_listed_with_their_field():
+    form = new_exe_form(run_as="admin", advanced={"max_run_time": "ten"})
+    missing = appmodel.missing_fields(form, exe_analysis())
+    assert fields_of(missing) == ["run_as", "advanced"]
+    assert missing[1]["code"] == "error.advanced_number"
+    assert missing[1]["detail"] == "maxRunTimeInMinutes"
+
+
+def test_an_update_takes_the_publisher_of_the_current_app():
+    form = appmodel.propose_form(exe_analysis(), updatable_app())
+    form["publisher"] = ""
+    assert appmodel.missing_fields(form, exe_analysis(), updatable_app()) == []
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {},
+        {"display_name": "App"},
+        new_exe_form(),
+        new_exe_form(publisher=""),
+        new_exe_form(install_command=" "),
+        new_exe_form(detection={"type": "file"}),
+        new_exe_form(detection={"type": "keep"}),
+        new_exe_form(run_as="nobody"),
+        new_exe_form(advanced="loud"),
+    ],
+)
+def test_nothing_missing_means_the_body_can_be_built(form):
+    """The list and the body builder agree: an empty list is a form Intune gets."""
+    missing = appmodel.missing_fields(form, exe_analysis())
+    try:
+        appmodel.new_app_body(form, exe_analysis())
+    except appmodel.FormError as exc:
+        assert missing, f"{exc} not listed"
+        assert str(exc) in [item["code"] for item in missing]
+    else:
+        assert missing == []
+
+
+def test_a_wrong_replacement_is_listed_once_under_its_own_field():
+    form = new_exe_form(replace={"enabled": True, "mode": "bogus"})
+    missing = appmodel.missing_fields(form, exe_analysis())
+    assert [(item["field"], item["code"]) for item in missing] == [
+        ("replace", "error.replace_bad_mode")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "code"),
+    [
+        ({"detection": "x"}, "detection", "error.bad_detection"),
+        ({"replace": "x"}, "replace", "error.replace_bad_mode"),
+        ({"architecture": ["x64"]}, "architecture", "error.bad_form"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_listed_not_raised(changes, field, code):
+    missing = appmodel.missing_fields(new_exe_form(**changes), exe_analysis())
+    assert (field, code) in [(item["field"], item["code"]) for item in missing]

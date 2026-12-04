@@ -12,7 +12,6 @@ from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -32,7 +31,6 @@ from . import (
     publish,
     removal,
     removalsync,
-    sameapp,
     scriptsweb,
     sessioncache,
     updaterulesweb,
@@ -42,7 +40,6 @@ from . import (
 )
 from .accesslog import log_config
 from .alerts import AlertStore, Notifier
-from .analyze import analyze
 from .appmodel import FormError
 from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .automations import Kind, Registry
@@ -60,6 +57,7 @@ from .jobs import (
     describe_graph_error,
 )
 from .msi import MsiError
+from .publishflow import PublishFlow
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
 from .scheduler import Scheduler
@@ -141,6 +139,7 @@ def create_app(
         certificates=lambda: [("MAIL_APP_CERT_FILE", mail_app.not_after())],
     )
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
+    flow = PublishFlow(settings, store, removals, updates)
     upload_limit = settings.max_download_mb * 1024 * 1024
     # FastAPI reads and spools a multipart body before the route runs, so the size is
     # enforced while the body arrives (Content-Length or not), not in the route.
@@ -1106,27 +1105,6 @@ def create_app(
 
     # ------------------------------------------------------------------ jobs
 
-    def load_review(graph: Graph, job: Job, app_id: str | None) -> dict:
-        """What the review screen shows for the app a new installer would update, if any."""
-        existing = None
-        older: list[dict] = []
-        if app_id:
-            existing = graph.get_app(app_id)
-            # Its rule assigns and ends it: a new version would take it from the rule.
-            publish.refuse_rule_app(existing, removals, updates)
-            older = [
-                publish._old(item) for item in appmodel.older_versions(graph.relationships(app_id))
-            ]
-        job.data["existing"] = existing
-        # The publication deletes no older version but these, the ones the person saw.
-        job.data["older"] = [item["id"] for item in older]
-        return {
-            "form": appmodel.propose_form(job.data["analysis"], existing),
-            "existing": appmodel.summarize(existing) if existing else None,
-            "older": older,
-            "rollout": store.get(app_id or ""),
-        }
-
     def start_analysis(
         session: Session,
         app_id: str,
@@ -1145,28 +1123,11 @@ def create_app(
 
         def work(job: Job) -> None:
             result = fetch(job)
-            job.set_step("step.analyze")
-            analysis = analyze(result).to_dict()
-            job.data.update(path=result.path, analysis=analysis, app_id=app_id or None)
             graph = make_graph(session)
             try:
-                if app_id:
-                    review = load_review(graph, job, app_id)
-                    match = None
-                else:
-                    match = sameapp.find(graph, analysis)
-                    try:
-                        review = load_review(graph, job, match["chosen"])
-                    except (GraphError, httpx.HTTPError, appmodel.FormError):
-                        match = {**match, "chosen": None}
-                        review = load_review(graph, job, None)
+                flow.analyze(job, result, graph, app_id)
             finally:
                 graph.close()
-            job.data["match"] = match
-            result = {"analysis": analysis, **review}
-            if match is not None:
-                result["match"] = match
-            job.result = result
 
         jobs.run(job, work, final_state="ready", busy_state="running")
         return job
@@ -1244,36 +1205,6 @@ def create_app(
             raise HTTPException(409, {"code": "error.job_busy", "detail": ""})
         return {"ok": True}
 
-    def ensure_package(job: Job) -> intunewin.Package:
-        if "package" not in job.data:
-            job.data["package"] = intunewin.build_package(job.data["path"], job.work_dir / "pkg")
-        return job.data["package"]
-
-    def replacement(form: dict) -> dict | None:
-        """Settings of "remove the older version first", validated, or None."""
-        # The wrapper uninstalls software: the protected list applies.
-        return publish.check_replace(form, settings.config_dir)
-
-    def publish_package(job: Job, form: dict) -> intunewin.Package:
-        """The package to send: the installer alone, or with the scripts that
-        remove the older version before installing."""
-        replace = replacement(form)
-        if replace is None:
-            return ensure_package(job)
-        config = replace["config"]
-        folder = job.work_dir / "replace"
-        folder.mkdir(parents=True, exist_ok=True)
-        remove = folder / removal.script_file_name(config)
-        remove.write_text(removal.render_script(config, "Uninstall"), encoding="utf-8-sig")
-        wrapper = folder / removal.replace_script_name(config)
-        wrapper.write_text(
-            removal.render_replace_script(config, str(form.get("install_command") or "")),
-            encoding="utf-8-sig",
-        )
-        return intunewin.build_package(
-            wrapper, job.work_dir / "pkg-replace", [job.data["path"], remove]
-        )
-
     @app.get("/api/jobs/{job_id}/intunewin")
     def job_intunewin(request: Request, job_id: str) -> Response:
         session, job = job_for(request, job_id)
@@ -1293,7 +1224,7 @@ def create_app(
             # One more copy of the installer: booked against the space really left, which
             # also counts a .intunewin still being sent to the browser.
             jobs.reserve(job, analysis["size"])
-            package = ensure_package(job)
+            package = flow.ensure_package(job)
             name = appmodel.intunewin_name(analysis["file_name"])
             # A name of its own, removed once sent: another download never overwrites it.
             intunewin.write_intunewin(
@@ -1334,7 +1265,7 @@ def create_app(
         try:
             graph = make_graph(session)
             try:
-                review = load_review(graph, job, app_id)
+                review = flow.review(graph, job, app_id)
             finally:
                 graph.close()
             job.data["match"] = {**match, "chosen": app_id}
@@ -1349,80 +1280,18 @@ def create_app(
         session, job = job_for(request, job_id)
         if job.state != "ready":
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
-        analysis = job.data["analysis"]
-        existing = job.data.get("existing")
-        mode = form.get("mode") if existing else "new"
-        if mode not in ("new", "supersede", "inplace"):
-            raise appmodel.FormError("error.bad_mode")
-        if mode != "new":
-            # A new version of a rule's application would take it from its rule.
-            publish.refuse_rule_app(existing, removals, updates)
         # Fail fast on an incomplete form, before the long upload starts.
-        if mode == "new":
-            appmodel.new_app_body(form, analysis)
-        elif mode == "supersede":
-            appmodel.clone_app_body(existing, form, analysis)
-        else:
-            appmodel.inplace_patch(existing, form, analysis, "pending")
-        if mode != "inplace":
-            publish.check_rollout(form, new_app=mode == "new")
-        replacement(form)
+        plan = flow.check(job, form)
         # Two clicks, or a request sent again by a proxy, must not publish twice.
         if not jobs.claim(job, "ready", "publishing"):
             raise HTTPException(409, {"code": "error.job_not_ready", "detail": ""})
 
         def work(job: Job) -> None:
-            job.set_step("step.package")
-            package = publish_package(job, form)
             graph = make_graph(session)
             try:
-                current = existing
-                if mode != "new":
-                    # The review may be hours old: act on the application as it is now.
-                    current = graph.get_app(existing["id"])
-                    publish.refuse_rule_app(current, removals, updates)
-                if mode == "new":
-                    outcome = publish.publish_new(
-                        graph,
-                        store,
-                        package,
-                        analysis,
-                        form,
-                        job.set_step,
-                        job.set_progress,
-                        saved_by=session.login,
-                        config_dir=settings.config_dir,
-                    )
-                elif mode == "supersede":
-                    outcome = publish.publish_supersede(
-                        graph,
-                        store,
-                        package,
-                        analysis,
-                        form,
-                        current,
-                        job.set_step,
-                        job.set_progress,
-                        settings.keep_versions,
-                        removals=removals,
-                        updates=updates,
-                        config_dir=settings.config_dir,
-                        reviewed=job.data.get("older", []),
-                    )
-                else:
-                    outcome = publish.publish_inplace(
-                        graph,
-                        package,
-                        analysis,
-                        form,
-                        current,
-                        job.set_step,
-                        job.set_progress,
-                        config_dir=settings.config_dir,
-                    )
+                flow.publish(job, form, plan, graph, saved_by=session.login)
             finally:
                 graph.close()
-            job.result = {**job.result, "outcome": {**outcome, "mode": mode}}
 
         job.steps.clear()
         jobs.run(job, work, final_state="done", busy_state="publishing")
