@@ -18,6 +18,9 @@ dependencies = [
     "olefile>=0.47",
     "pefile>=2024.8.26",
     "python-multipart>=0.0.20",
+    # Time zones of the automations: Windows has no system database, and a slim image
+    # may not carry one.
+    "tzdata>=2025.2",
     "uvicorn>=0.34",
 ]
 

@@ -11,7 +11,7 @@ LOCALES = {
 PREFIXES = (
     "error|warning|step|action|apps|app|stage|intent|target|rollout|wizard|review|form|arch"
     "|run_as|detection|mode|done|setup|login|footer|nav|inventory|removal|replace|notify|advanced|groups|locked"
-    "|scripts|template|updates|winbuild|winver"
+    "|scripts|template|updates|winbuild|winver|auto"
 )
 NOT_KEYS = {"rollout.json", "updates.json", "app.exe", "app.js"}
 

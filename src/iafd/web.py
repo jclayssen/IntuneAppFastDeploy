@@ -22,6 +22,7 @@ from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from . import (
     __version__,
     appmodel,
+    automationsweb,
     intunewin,
     inventory,
     protected,
@@ -38,6 +39,8 @@ from . import (
 from .accesslog import log_config
 from .appmodel import FormError
 from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
+from .automations import Kind, Registry
+from .automationstore import AutomationStore
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
@@ -54,6 +57,7 @@ from .msi import MsiError
 from .publishflow import PublishFlow
 from .removal import RemovalError
 from .removalsweep import Inventory, RemovalSweeper
+from .scheduler import Scheduler
 from .store import (
     PreferencesStore,
     RemovalStore,
@@ -120,6 +124,7 @@ def create_app(
     updates = UpdateStore(settings.config_dir)
     preferences = PreferencesStore(settings.config_dir)
     windows_build = WindowsBuildStore(settings.config_dir)
+    automation_store = AutomationStore(settings.config_dir)
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     flow = PublishFlow(settings, store, removals, updates)
     upload_limit = settings.max_download_mb * 1024 * 1024
@@ -131,8 +136,10 @@ def create_app(
     async def lifespan(_app):
         jobs.start()
         try:
+            scheduler.start()
             yield
         finally:
+            scheduler.close()
             jobs.close()
 
     app = FastAPI(
@@ -348,19 +355,9 @@ def create_app(
             )
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
-        try:
-            # The first sign-in of the day ends the removals that are done; never waited for.
-            removal_sweeper.on_sign_in(session)
-        except Exception:
-            removal_log.exception("The check of the removal rules could not start")
-        try:
-            update_sweeper.on_sign_in(session)
-        except Exception:
-            update_log.exception("The check of the update rules could not start")
-        try:
-            windows_build_check.on_sign_in(session)
-        except Exception:
-            windows_build_log.exception("The check of the Windows build could not start")
+        # The first sign-in of the day starts the automations that are due (removals that
+        # are done, update rules, Windows build); never waited for.
+        automations.on_sign_in(session)
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
             COOKIE,
@@ -670,6 +667,44 @@ def create_app(
     windows_build_check = WindowsBuildCheck(windows_build, make_graph)
     app.state.windows_build_check = windows_build_check
 
+    def windows_build_note() -> str:
+        manual = windows_build.settings()["mode"] != "automatic"
+        return "auto.windows_build_manual" if manual else ""
+
+    automations = Registry(automation_store)
+    for kind in (
+        Kind(
+            "removal_sweep",
+            "auto.removal_sweep",
+            "auto.removal_sweep_hint",
+            "device_inventory",
+            removal_sweeper,
+            "#/removals",
+        ),
+        Kind(
+            "update_sweep",
+            "auto.update_sweep",
+            "auto.update_sweep_hint",
+            "updates",
+            update_sweeper,
+            "#/updates",
+        ),
+        Kind(
+            "windows_build",
+            "auto.windows_build",
+            "auto.windows_build_hint",
+            "windows_build",
+            windows_build_check,
+            "#/updates/windows",
+            windows_build_note,
+            proof="windows_build",
+        ),
+    ):
+        automations.register(kind)
+    scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
+    app.state.automations = automations
+    app.state.scheduler = scheduler
+
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
         session = inventory_session(request)
@@ -745,6 +780,9 @@ def create_app(
     windowsbuildweb.register(app, current, allowed, identifier, make_graph, windows_build)
     windowsversionsweb.register(
         app, current, allowed, identifier, make_graph, windows_build, settings.default_language
+    )
+    automationsweb.register(
+        app, current, allowed, make_graph, automations, automation_store, scheduler
     )
 
     # ------------------------------------------------------------------ removals
