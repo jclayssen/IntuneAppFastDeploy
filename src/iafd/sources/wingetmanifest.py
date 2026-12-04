@@ -20,7 +20,7 @@ from urllib.parse import quote
 import yaml
 
 from .. import winget
-from . import Release, SourceError, packaged_type
+from . import Release, SourceError, language_rank, packaged_type
 from .fetch import Fetcher, check_url
 
 RAW = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests"
@@ -34,6 +34,7 @@ _UNREADABLE = "error.source_unreadable"
 # Installer fields that may be set once at the root of the manifest.
 _INHERITED = (
     "InstallerType",
+    "InstallerLocale",
     "Scope",
     "InstallerSwitches",
     "ProductCode",
@@ -161,10 +162,26 @@ def _usable(item: dict) -> bool:
     return True
 
 
-def pick(items: list[dict], architecture: str = "x64", scope: str = "machine") -> dict:
+def _preference(locale: str, languages: tuple[str, ...]) -> int:
+    """0 for every installer when no language is preferred; else the rank of its language,
+    then an installer for every language, then one in a language not asked for."""
+    if not languages:
+        return 0
+    found = language_rank(locale, languages)
+    if found is not None:
+        return found
+    return 3 * len(languages) + (1 if locale else 0)
+
+
+def pick(
+    items: list[dict],
+    architecture: str = "x64",
+    scope: str = "machine",
+    languages: tuple[str, ...] = (),
+) -> dict:
     """The installer to package: the architecture asked (or one that runs there), machine
-    scope first, an MSI before an EXE. Refused when only types the tool cannot package
-    are offered."""
+    scope first, then the preferred languages (``clean_languages``), an MSI before an EXE.
+    Refused when only types the tool cannot package are offered."""
     architecture, scope = architecture.casefold(), scope.casefold()
     order = _ARCH_ORDER.get(architecture, (architecture, "neutral"))
 
@@ -175,6 +192,7 @@ def pick(items: list[dict], architecture: str = "x64", scope: str = "machine") -
         return (
             order.index(arch) if arch in order else len(order),
             0 if item_scope == scope else (1 if not item_scope else 2),
+            _preference(locale, languages),
             0 if packaged_type(item.get("InstallerType")) == "msi" else 1,
             # An installer for every language, or in English, before one in another language.
             0 if locale in ("", "en-us") else (1 if locale.startswith("en") else 2),
@@ -239,10 +257,12 @@ def release(
     fetcher: Fetcher,
     architecture: str = "x64",
     scope: str = "machine",
+    languages: tuple[str, ...] = (),
 ) -> Release:
     """The installer of ``package_id`` at ``version`` that the tool would package."""
     installer, texts = manifests(package_id, version, fetcher)
-    item = pick(installers(installer), architecture, scope)
+    item = pick(installers(installer), architecture, scope, languages)
+    language = str(item.get("InstallerLocale", ""))
     url = str(item.get("InstallerUrl", ""))
     check_url(url, hosts=None)
     if not url.startswith("https://"):  # a vendor link on plain http is not taken
@@ -256,6 +276,8 @@ def release(
         "winget_type": str(item.get("InstallerType", "")).casefold(),
         "architecture": str(item.get("Architecture", "")).casefold(),
         "scope": str(item.get("Scope", "")).casefold(),
+        # "" when the installer is for every language (or does not say).
+        "language": language if _LOCALE.fullmatch(language) else "",
         "product_code": _text(item.get("ProductCode")),
         "switches": _switches(item),
         "arp": _arp(item),

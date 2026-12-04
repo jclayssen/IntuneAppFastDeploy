@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -53,6 +54,10 @@ CACHE_SECONDS = 24 * 3600
 QUERY_MIN, QUERY_MAX = 2, 100
 MAX_WORDS = 6
 RESULTS = 25
+MAX_EDITIONS = 1000  # packages of one software: Firefox has about 300 (3 channels × 100)
+# The last part of a language package's id, and the language its name ends with.
+_LANGUAGE_PART = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}", re.ASCII)
+_NAMED_LANGUAGE = re.compile(r"\(([a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2})\)\s*$", re.ASCII)
 _CANDIDATES = 300  # rows read, best first, before the final ranking
 _MAX_STEPS = 50_000_000  # SQLite virtual-machine steps for one query
 _UNREADABLE = "error.source_index_unreadable"
@@ -297,6 +302,123 @@ class WingetIndex:
         finally:
             db.close()
         return _row(row) if row else None
+
+    def editions(self, package_id: str) -> dict | None:
+        """The other packages of the same software that winget lists apart: its channels
+        (``Mozilla.Firefox.ESR``, ``Mozilla.Firefox.DeveloperEdition``) and the languages
+        of the channel of ``package_id`` (``Mozilla.Firefox.fr``). None for an unknown id.
+
+        ``{"channel", "language", "truncated", "channels": [{id, name, version}],
+        "languages": [{code, id, version}]}``; ``languages`` is empty when the software has
+        no language packages, and then ``language`` is "".
+
+        The software is the shortest id of the catalog that ``package_id`` starts with (two
+        parts at least): ``Foo.Bar.Baz`` lists ``Foo.Bar`` and its other packages as
+        channels, even when they are other software. A family of more than
+        ``MAX_EDITIONS`` packages is cut, longest ids first (``truncated``); the asked
+        package and its channel are always kept.
+        """
+        wanted = str(package_id or "").strip()
+        parts = wanted.split(".")
+        if not 0 < len(wanted) <= 128 or len(parts) < 2:
+            return None
+        prefixes = [".".join(parts[:count]).casefold() for count in range(2, len(parts) + 1)]
+        db = self._open()
+        try:
+            known = db.execute(
+                "SELECT id FROM packages WHERE lower(id) IN ("  # noqa: S608
+                + ",".join("?" * len(prefixes))
+                + ") ORDER BY length(id) LIMIT 1",
+                prefixes,
+            ).fetchone()
+            if known is None:
+                return None
+            root = str(known[0]).casefold()
+            rows = db.execute(
+                "SELECT id, name, latest_version FROM packages"
+                " WHERE lower(id) = ? OR lower(id) LIKE ? ESCAPE '\\'"
+                " ORDER BY length(id), lower(id) LIMIT ?",
+                (root, _escape_like(root) + ".%", MAX_EDITIONS + 1),
+            ).fetchall()
+            truncated = len(rows) > MAX_EDITIONS
+            if truncated:
+                rows = (
+                    rows[:MAX_EDITIONS]
+                    + db.execute(
+                        "SELECT id, name, latest_version FROM packages WHERE lower(id) IN (?, ?)",
+                        (prefixes[-1], ".".join(parts[:-1]).casefold()),
+                    ).fetchall()
+                )
+        except sqlite3.Error as exc:
+            raise SourceError(_UNREADABLE) from exc
+        finally:
+            db.close()
+        return _editions(rows, wanted, truncated)
+
+
+def _language_part(package_id: str, name: str) -> str:
+    """The language a package id ends with (``Mozilla.Firefox.fr`` → ``fr``) when its name
+    says the same in brackets (``Mozilla Firefox (fr)``); "" otherwise, so that
+    ``Vendor.Tool.cli`` stays a channel."""
+    last = package_id.rsplit(".", 1)[-1]
+    if package_id.count(".") < 2 or not _LANGUAGE_PART.fullmatch(last):
+        return ""
+    named = _NAMED_LANGUAGE.search(name)
+    return last if named and named.group(1).casefold() == last.casefold() else ""
+
+
+def _split(packages: dict[str, dict]) -> tuple[list[dict], dict[str, list[dict]]]:
+    """The channels, shortest id first, and the language packages of each channel, by the
+    folded id of the channel. A language package needs its channel in ``packages``."""
+    channels: list[dict] = []
+    languages: dict[str, list[dict]] = {}
+    for key, item in packages.items():
+        code = _language_part(item["id"], item["name"])
+        parent = key.rsplit(".", 1)[0]
+        if code and parent in packages:
+            languages.setdefault(parent, []).append({"code": code, **item})
+        else:
+            channels.append(item)
+    channels.sort(key=lambda item: (len(item["id"]), item["id"].casefold()))
+    return channels, languages
+
+
+def _languages_of(channel: dict, packages: list[dict]) -> list[dict]:
+    """The language packages of a channel by code, the channel first when its name gives
+    its language (``Mozilla Firefox (en-US)``); none when it has no language packages."""
+    found = sorted(packages, key=lambda item: item["code"].casefold())
+    named = _NAMED_LANGUAGE.search(channel["name"])
+    if found and named:
+        found.insert(0, {"code": named.group(1), **channel})
+    return found
+
+
+def _editions(rows: list[tuple], wanted: str, truncated: bool) -> dict | None:
+    packages = {str(row[0]).casefold(): _edition(row) for row in rows}
+    asked = packages.get(wanted.casefold())
+    if asked is None:
+        return None
+    channels, languages = _split(packages)
+    code = _language_part(asked["id"], asked["name"])
+    parent = packages.get(asked["id"].casefold().rsplit(".", 1)[0]) if code else None
+    channel = parent or asked
+    found = _languages_of(channel, languages.get(channel["id"].casefold(), []))
+    own = found[0]["code"] if found and found[0]["id"] == channel["id"] else ""
+    return {
+        "channel": channel["id"],
+        "language": (code if parent else "") or own,
+        "truncated": truncated,
+        "channels": [{key: item[key] for key in ("id", "name", "version")} for item in channels],
+        "languages": [{key: item[key] for key in ("code", "id", "version")} for item in found],
+    }
+
+
+def _edition(row: tuple) -> dict:
+    return {
+        "id": winget.clean_text(str(row[0]), 128),
+        "name": winget.clean_text(str(row[1]), 200),
+        "version": winget.clean_text(str(row[2]), 64),
+    }
 
 
 def _row(row: tuple) -> dict:

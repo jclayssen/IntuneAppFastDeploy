@@ -142,7 +142,7 @@ It exposes `token()`, `login` (the account, or `app:<registration>`), `owner` (f
 ```json
 {"version": 1,
  "settings": {"daily_at": "06:40", "tz": "Europe/Paris", "app_only_suspended": false,
-              "defaults": {"rollout": {}, "guards": {}}},
+              "defaults": {"rollout": {}, "guards": {}, "languages": []}},
  "automations": {"<id>": {
    "kind": "win32_app | winget_app | winget_auto | removal_sweep | update_sweep | windows_build",
    "enabled": true, "name": "", "execution": "delegated | app",
@@ -150,7 +150,7 @@ It exposes `token()`, `login` (the account, or `app:<registration>`), `owner` (f
               "architecture": "x64", "installer_type": "", "scope": "machine"},
    "app_id": "", "known": {"version": "", "sha256": "", "url_host": ""},
    "signer": {"subject": "", "spki_sha256": "", "pinned_by": "", "pinned_at": ""},
-   "overrides": {},
+   "overrides": {}, "languages": null,
    "rollout": {"pilot": {}, "prod": {}, "notifications": "showAll",
                "promote_after_days": 3, "min_installed": 1, "max_failed": 0},
    "guards": {"min_release_age_hours": 48, "auto_publish": true, "max_publish_per_day": 1},
@@ -177,6 +177,16 @@ Each returns `Release(version, url, sha256, installer_type, released_at, hints)`
 - `signature.py`: Authenticode signer of an MSI or EXE (`signify` if it works with OpenSSL 3 in the image, else the signer certificate read with `cryptography`, pinning only).
 
 Type mapping: wix → msi; inno, nullsoft, burn → exe; zip, msix, appx, portable, pwa → not supported.
+
+### Editions and languages
+
+winget publishes some software as one package per channel and per language (checked on the published catalog, 2026-12-04): `Mozilla.Firefox`, `Mozilla.Firefox.ESR` and `Mozilla.Firefox.DeveloperEdition`, each in about a hundred languages (`Mozilla.Firefox.fr`, `Mozilla.Firefox.ESR.fr`), and Thunderbird the same way. Chrome, Edge, VS Code and VLC have channels only (`Google.Chrome.Beta`, `Microsoft.Edge.Dev`). Other packages carry the language on each installer (`InstallerLocale`).
+
+- `WingetIndex.editions(id)` lists the channels of the software and the language packages of the channel of `id`. A last part of an id counts as a language only when the package name ends with the same tag in brackets (`Mozilla Firefox (fr)`), so `Vendor.Tool.cli` stays a channel.
+- **Preferred languages** (`clean_languages`: up to five tags, best first, such as `fr-FR, en-US`): a default in `settings.defaults.languages`, which an automation overrides with `languages` (`null`: the default). None: the behaviour without this setting (an installer for every language, or in English).
+- They choose the language package (`choose_language`: the exact tag, then the language without a region, then for another region; another script is another language; never a language package behind the channel's version; else the package itself) and, inside one package, the installer (`wingetmanifest.pick`: after architecture and scope, before MSI over EXE). The release gives the installer's language in `hints.language`.
+- The channel is the package the automation follows (`source.package_id`): moving from Firefox to Firefox ESR is choosing another package, confirmed by a person like any new source. Before a language package is used (P5b), the publisher of its manifest must be the channel's, and the signer pinned for the automation still applies. A channel offered only as MSIX (`Mozilla.Firefox.Beta.MSIX`) is refused as an unsupported type.
+- winget applications (P6): the language package when there is one; otherwise `winget install --locale <tag>`, passed only when the manifest has an installer in that language (to be checked on a device: whether winget then refuses the other installers).
 
 ### Automated Win32 application — `automation_win32.py`, `promotion.py`
 
@@ -250,9 +260,9 @@ Guided by the ui-ux-pro-max skill, within the existing design system. Its design
 
 Screens:
 
-- **Automations** (`#/automations`, sixth tab): daily time and next pass; app-only state (*off*, *on*, *suspended*); groups *Applications*, *winget*, *Maintenance* (the three existing checks); per row: name, kind, status, last and next run, on/off; primary action **New automated application**.
+- **Automations** (`#/automations`, sixth tab): daily time and next pass; preferred languages; app-only state (*off*, *on*, *suspended*); groups *Applications*, *winget*, *Maintenance* (the three existing checks); per row: name, kind, status, last and next run, on/off; primary action **New automated application**.
 - **Automation** (`#/automations/<id>`): source and pinned signer and host; current and pending versions with what is missing; rollout (`stageEditor`, promotion delay and thresholds); guards; execution mode; events notified; history; **Run now**, **Pause**, **Forget**.
-- **New automated application** (`#/work`): search (winget / GitHub / link) → release card (version, publisher, installer type, release date, SHA-256) → missing fields only, the prefilled ones folded under *n fields filled in* → confirm.
+- **New automated application** (`#/work`): search (winget / GitHub / link) → release card (version, publisher, installer type, release date, SHA-256; the channel, and the language chosen from the preferred languages, each changeable when winget has others) → missing fields only, the prefilled ones folded under *n fields filled in* → confirm.
 - **Notifications** (`#/automations/notifications`): each channel *configured / not configured* from the environment, events, recipients, **Send a test**.
 - **winget catalogue** and **winget apps** (sub-tabs of Updates, `#/updates/catalog`, `#/updates/apps`); badge in the inventory.
 

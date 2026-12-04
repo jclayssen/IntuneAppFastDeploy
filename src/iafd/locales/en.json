@@ -1034,5 +1034,6 @@
   "error.source_bad_pattern": "This asset pattern is not valid (letters, digits, . _ - + and the wildcards * ?)",
   "error.source_prerelease": "The latest release is a draft or a prerelease: it is not taken",
   "error.source_no_asset": "No file of the release matches the asset pattern",
-  "error.signature_unreadable": "The signature of the installer could not be read: it is not taken as unsigned, and nothing is published"
+  "error.signature_unreadable": "The signature of the installer could not be read: it is not taken as unsigned, and nothing is published",
+  "error.source_bad_language": "Preferred languages are language tags such as fr-FR or en, separated by commas, five at most"
 }

@@ -7,13 +7,17 @@ import zipfile
 
 import httpx
 import pytest
+import yaml
 
 from iafd.sources import (
     Release,
     SourceError,
     check_hash,
+    choose_language,
+    clean_languages,
     fixedurl,
     github,
+    language_rank,
     packaged_type,
     wingetmanifest,
 )
@@ -653,3 +657,247 @@ def test_a_manifest_that_names_another_package_is_not_read():
     with pytest.raises(SourceError) as caught:
         wingetmanifest.release("7zip.7zip", "24.09", found)
     assert code_of(caught) == "error.source_unreadable"
+
+
+# --------------------------------------------------------------------------- editions and languages
+
+FIREFOX = [
+    # The shape of the published catalog: one package per channel and per language, the
+    # main one in American English, each language named in brackets.
+    ("Mozilla.Firefox", "Mozilla Firefox (en-US)", "firefox", "161.0.1", [], ["mozilla"], []),
+    ("Mozilla.Firefox.fr", "Mozilla Firefox (fr)", "firefox", "161.0.1", [], [], []),
+    ("Mozilla.Firefox.de", "Mozilla Firefox (de)", "firefox", "161.0.1", [], [], []),
+    ("Mozilla.Firefox.en-GB", "Mozilla Firefox (en-GB)", "firefox", "161.0.1", [], [], []),
+    ("Mozilla.Firefox.ESR", "Mozilla Firefox ESR (en-US)", None, "153.8.0", [], [], []),
+    ("Mozilla.Firefox.ESR.fr", "Mozilla Firefox ESR (fr)", None, "153.8.0", [], [], []),
+    (
+        "Mozilla.Firefox.DeveloperEdition",
+        "Firefox Developer Edition (en-US)",
+        None,
+        "162.0b3",
+        [],
+        [],
+        [],
+    ),
+    ("Mozilla.Firefox.MSIX", "Mozilla Firefox (MSIX)", None, "161.0.1", [], [], []),
+    ("Vendor.Tool", "Tool", None, "1.0", [], [], []),
+    ("Vendor.Tool.cli", "Tool command line", None, "1.0", [], [], []),
+]
+
+
+@pytest.fixture
+def firefox(tmp_path):
+    web = Web({INDEX_URL: (200, index_bytes(FIREFOX), {})})
+    return WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+
+
+def ids(items: list[dict]) -> list[str]:
+    return [item["id"] for item in items]
+
+
+def test_the_channels_and_languages_of_a_package_are_listed(firefox):
+    found = firefox.editions("mozilla.firefox")
+    assert found["channel"] == "Mozilla.Firefox"
+    assert found["language"] == "en-US"
+    assert ids(found["channels"]) == [
+        "Mozilla.Firefox",
+        "Mozilla.Firefox.ESR",
+        "Mozilla.Firefox.MSIX",
+        "Mozilla.Firefox.DeveloperEdition",
+    ]
+    assert found["channels"][1]["version"] == "153.8.0"
+    assert {item["code"]: item["id"] for item in found["languages"]} == {
+        "en-US": "Mozilla.Firefox",
+        "de": "Mozilla.Firefox.de",
+        "en-GB": "Mozilla.Firefox.en-GB",
+        "fr": "Mozilla.Firefox.fr",
+    }
+
+
+def test_a_language_package_belongs_to_its_channel(firefox):
+    found = firefox.editions("Mozilla.Firefox.ESR.fr")
+    assert found["channel"] == "Mozilla.Firefox.ESR"
+    assert found["language"] == "fr"
+    assert "Mozilla.Firefox" in ids(found["channels"])
+    assert {item["code"] for item in found["languages"]} == {"en-US", "fr"}
+
+
+def test_a_lower_case_part_that_names_no_language_is_a_channel(firefox):
+    found = firefox.editions("Vendor.Tool")
+    assert ids(found["channels"]) == ["Vendor.Tool", "Vendor.Tool.cli"]
+    assert found["languages"] == []
+    assert found["language"] == ""
+
+
+def test_an_unknown_package_has_no_editions(firefox):
+    assert firefox.editions("Nope.Nope") is None
+
+
+@pytest.mark.parametrize(
+    ("preferred", "chosen"),
+    [
+        (("fr-FR", "en-US"), "Mozilla.Firefox.fr"),  # the same language, any region
+        (("en-GB",), "Mozilla.Firefox.en-GB"),  # the exact one before another English
+        (("en-AU",), "Mozilla.Firefox"),  # no Australian English: an English one
+        (("it",), "Mozilla.Firefox"),  # none at all: the package itself
+        ((), "Mozilla.Firefox"),
+    ],
+)
+def test_the_language_package_follows_the_preferred_languages(firefox, preferred, chosen):
+    assert choose_language(firefox.editions("Mozilla.Firefox"), preferred) == chosen
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("fr-FR, en-US", ("fr-FR", "en-US")),
+        (["fr", "FR", "de-CH"], ("fr", "de-CH")),
+        ("", ()),
+        (None, ()),
+    ],
+)
+def test_preferred_languages_are_cleaned(given, kept):
+    assert clean_languages(given) == kept
+
+
+@pytest.mark.parametrize("given", ["fr; rm -rf", "../en", "x", "en-US-" + "a" * 20, [1, 2]])
+def test_a_language_that_is_not_a_language_tag_is_refused(given):
+    with pytest.raises(SourceError) as caught:
+        clean_languages(given)
+    assert code_of(caught) == "error.source_bad_language"
+
+
+def test_at_most_five_preferred_languages():
+    with pytest.raises(SourceError):
+        clean_languages("fr, de, it, es, nl, pt")
+
+
+MULTILINGUAL = """\
+PackageIdentifier: Vendor.Suite
+PackageVersion: "2.0"
+Installers:
+- Architecture: x64
+  InstallerType: wix
+  InstallerLocale: en-US
+  InstallerUrl: https://example.test/suite-en.msi
+  InstallerSha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+- Architecture: x64
+  InstallerType: nullsoft
+  InstallerLocale: fr-FR
+  InstallerUrl: https://example.test/suite-fr.exe
+  InstallerSha256: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+- Architecture: x64
+  InstallerType: inno
+  InstallerUrl: https://example.test/suite-all.exe
+  InstallerSha256: CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+ManifestType: installer
+ManifestVersion: 1.9.0
+"""
+
+
+@pytest.mark.parametrize(
+    ("preferred", "url"),
+    [
+        ((), "https://example.test/suite-en.msi"),  # as before: an MSI, in English
+        (("fr-FR",), "https://example.test/suite-fr.exe"),  # the language asked wins
+        (("fr-CA", "en-US"), "https://example.test/suite-fr.exe"),  # same language
+        (("de-DE",), "https://example.test/suite-all.exe"),  # one for every language
+    ],
+)
+def test_the_installer_follows_the_preferred_languages(preferred, url):
+    found = wingetmanifest.pick(
+        wingetmanifest.installers(yaml.safe_load(MULTILINGUAL)), languages=preferred
+    )
+    assert found["InstallerUrl"] == url
+
+
+def test_the_installer_language_is_read_from_the_root_of_the_manifest():
+    found, _ = manifests()
+    release = wingetmanifest.release("7zip.7zip", "24.09", found)
+    assert release.hints["language"] == "en-US"
+
+
+# --------------------------------------------------------------------- editions, from the reviews
+
+
+def test_a_language_package_without_its_channel_is_its_own_channel(tmp_path):
+    packages = [("Vendor.Solo.fr", "Solo (fr)", None, "1.0", [], [], [])]
+    web = Web({INDEX_URL: (200, index_bytes(packages), {})})
+    found = WingetIndex(tmp_path, Fetcher(transport=web.transport())).editions("Vendor.Solo.fr")
+    assert found["channel"] == "Vendor.Solo.fr"
+    assert found["language"] == ""
+    assert found["languages"] == []
+
+
+def test_the_asked_package_is_kept_when_its_family_is_cut(firefox, monkeypatch):
+    monkeypatch.setattr("iafd.sources.wingetindex.MAX_EDITIONS", 3)
+    found = firefox.editions("Mozilla.Firefox.ESR.fr")
+    assert found["truncated"] is True
+    assert found["channel"] == "Mozilla.Firefox.ESR"
+    assert found["language"] == "fr"
+
+
+def test_editions_are_found_whatever_the_case_and_not_for_a_one_part_id(firefox):
+    assert firefox.editions("MOZILLA.FIREFOX.ESR.FR")["channel"] == "Mozilla.Firefox.ESR"
+    assert firefox.editions("Mozilla.Firefox")["truncated"] is False
+    assert firefox.editions("Mozilla") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "preferred", "rank"),
+    [
+        ("fr-FR", ("fr-FR",), 0),
+        ("fr", ("fr-FR",), 1),  # the language without a region
+        ("fr-CA", ("fr-FR",), 2),  # the language for another region
+        ("de", ("fr-FR", "de-DE"), 4),
+        ("zh-Hans-CN", ("zh-Hant-TW",), None),  # another script is another language
+        ("zh-CN", ("zh-Hant",), None),  # mainland Chinese is written in simplified script
+        ("zh-TW", ("zh-Hant",), 2),
+        ("it", ("fr-FR",), None),
+        ("", ("fr-FR",), None),
+    ],
+)
+def test_how_close_a_language_is_to_the_preferred_ones(code, preferred, rank):
+    assert language_rank(code, preferred) == rank
+
+
+def test_the_language_without_a_region_comes_before_another_region():
+    editions = {
+        "channel": "Vendor.App",
+        "channels": [{"id": "Vendor.App", "name": "App (en-US)", "version": "2.0"}],
+        "languages": [
+            {"code": "en-US", "id": "Vendor.App", "version": "2.0"},
+            {"code": "fr-CA", "id": "Vendor.App.fr-CA", "version": "2.0"},
+            {"code": "fr", "id": "Vendor.App.fr", "version": "2.0"},
+        ],
+    }
+    assert choose_language(editions, ("fr-FR",)) == "Vendor.App.fr"
+
+
+def test_a_language_package_behind_its_channel_is_not_chosen():
+    editions = {
+        "channel": "Vendor.App",
+        "channels": [{"id": "Vendor.App", "name": "App (en-US)", "version": "2.0"}],
+        "languages": [
+            {"code": "en-US", "id": "Vendor.App", "version": "2.0"},
+            {"code": "fr", "id": "Vendor.App.fr", "version": "1.9"},
+        ],
+    }
+    assert choose_language(editions, ("fr-FR",)) == "Vendor.App"
+
+
+def test_a_long_list_of_languages_is_refused_before_it_is_read():
+    with pytest.raises(SourceError):
+        clean_languages("fr," * 1000)
+    with pytest.raises(SourceError):
+        clean_languages(["fr"] * 1000)
+
+
+def test_the_installer_language_set_at_the_root_is_inherited():
+    manifest = yaml.safe_load(
+        MULTILINGUAL.replace("Installers:\n", "InstallerLocale: de-DE\nInstallers:\n", 1)
+    )
+    found = wingetmanifest.installers(manifest)
+    assert [item["InstallerLocale"] for item in found] == ["en-US", "fr-FR", "de-DE"]
+    # winget's own rule: an installer without a language takes the manifest's.
+    assert wingetmanifest.pick(found, languages=("de-DE",))["InstallerUrl"].endswith("all.exe")
