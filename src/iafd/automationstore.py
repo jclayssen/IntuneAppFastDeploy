@@ -24,6 +24,8 @@ import threading
 import zoneinfo
 from pathlib import Path
 
+from . import win32record
+from .sources import SourceError
 from .store import StoreError, _back_up, _load_json, _read_json, _write_json
 
 log = logging.getLogger("iafd.automations")
@@ -145,6 +147,64 @@ class AutomationStore:
             data = self._read()
             data["automations"].setdefault(automation_id, {})["last_done"] = float(at)
             self._write(data)
+
+    # ------------------------------------------------------------------ Win32 applications
+
+    def win32_records(self) -> dict[str, dict]:
+        """The automated Win32 applications, by automation id; one that is not valid is
+        left out (and the file backed up), never acted upon."""
+        with self._lock:
+            original = _load_json(self.path)
+            data = self._read()
+        found, lost = {}, False
+        for automation_id, record in data["automations"].items():
+            if not isinstance(record, dict) or "win32" not in record:
+                continue
+            try:
+                if not win32record.is_id(automation_id):
+                    raise SourceError(win32record.BAD)
+                found[automation_id] = win32record.clean(record["win32"])
+            except SourceError:
+                lost = True
+                log.warning("%s: the automation %s is not valid", self.path.name, automation_id)
+        if lost and isinstance(original, dict):
+            _back_up(self.path, original)
+        return found
+
+    def win32_record(self, automation_id: str) -> dict | None:
+        return self.win32_records().get(automation_id)
+
+    def save_win32(self, automation_id: str, record: dict, by: str, at: str) -> dict:
+        """Check every field, then keep the record; returns it as kept."""
+        if not win32record.is_id(automation_id):
+            raise StoreError(win32record.BAD)
+        try:
+            cleaned = win32record.clean(record)
+        except SourceError as exc:
+            raise StoreError(win32record.BAD) from exc
+        with self._lock:
+            data = self._read()
+            entry = data["automations"].setdefault(automation_id, {})
+            entry["win32"] = cleaned
+            entry.update({"updated_by": str(by)[:TEXT_LIMIT], "updated_at": str(at)[:40]})
+            self._write(data)
+        return cleaned
+
+    def update_win32(self, automation_id: str, change) -> dict | None:
+        """Apply ``change(record) -> record`` under the lock: the timer and a sign-in may
+        both work on one record. None when there is no such (valid) record."""
+        with self._lock:
+            data = self._read()
+            entry = data["automations"].get(automation_id)
+            if not isinstance(entry, dict) or "win32" not in entry:
+                return None
+            try:
+                current = win32record.clean(entry["win32"])
+                entry["win32"] = win32record.clean(change(current))
+            except SourceError as exc:
+                raise StoreError(win32record.BAD) from exc
+            self._write(data)
+            return entry["win32"]
 
     # ------------------------------------------------------------------ history
 
