@@ -42,7 +42,16 @@ from .store import StoreError, _back_up, _load_json, _read_json, _write_json
 
 log = logging.getLogger("iafd.alerts")
 
-EVENTS = ("failed", "cert_expiring")
+# The events of the automated applications come after those of every automation.
+EVENTS = (
+    "failed",
+    "cert_expiring",
+    "new_version",
+    "needs_info",
+    "blocked",
+    "published",
+    "promoted",
+)
 CHANNELS = ("smtp", "graph_mail", "teams", "webhook")
 MAIL_CHANNELS = ("smtp", "graph_mail")
 MAX_RECIPIENTS = 20
@@ -99,6 +108,9 @@ def compose(
     values = {name: one_line(value, VALUE_LIMIT) for name, value in alert.values.items()}
     if alert.label_key:
         values["automation"] = one_line(translate(language, alert.label_key), VALUE_LIMIT)
+    if values.get("reason"):
+        # A reason code of an automated application, said in words.
+        values["reason"] = translate(language, f"alerts.reason_{values['reason']}", values)
     route = alert.route if _ROUTE.fullmatch(alert.route) else DEFAULT_ROUTE
     return Message(
         id=str(uuid.uuid4()),

@@ -92,15 +92,19 @@ def build(
     hints: Mapping,
     overrides: Mapping,
     rollout: str = "pilot",
+    version: str = "",
 ) -> dict:
-    """The form to publish this installer with, as an update of ``existing`` when given."""
+    """The form to publish this installer with, as an update of ``existing`` when given.
+    ``version`` is the source's: it stands in when the installer does not say its own."""
     form = appmodel.propose_form(analysis, existing)
     if existing is None:
         _hinted(form, analysis, hints)
-    version = form.get("version", "")
+    version = form.get("version") or version
+    form["version"] = version
     for key, value in overrides.items():
         form[key] = copy.deepcopy(value)
-    if "detection" in overrides and isinstance(form.get("detection"), dict):
+    moved = "detection" in overrides or not analysis.get("version")
+    if moved and isinstance(form.get("detection"), dict):
         form["detection"] = _moved(form["detection"], analysis, version)
     form.update(
         mode="supersede" if existing is not None else "new",

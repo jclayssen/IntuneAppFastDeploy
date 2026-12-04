@@ -9,7 +9,7 @@ from .demo import build
 
 BASE = "DeviceManagementApps.ReadWrite.All"
 INVENTORY = "DeviceManagementManagedDevices.Read.All"
-IDS = ["removal_sweep", "update_sweep", "windows_build"]
+IDS = ["removal_sweep", "update_sweep", "windows_build", "win32_apps"]
 
 
 def make_client(**kwargs) -> TestClient:
@@ -43,7 +43,7 @@ def error_of(answer) -> str:
     return answer.json()["error"]["code"]
 
 
-def test_the_page_lists_the_three_daily_checks_and_the_timer(client):
+def test_the_page_lists_the_daily_checks_and_the_timer(client):
     answer = client.get("/api/automations").json()
     assert [row["id"] for row in answer["automations"]] == IDS
     assert all(row["status"] == "waiting" for row in answer["automations"])

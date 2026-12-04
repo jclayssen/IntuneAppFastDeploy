@@ -36,7 +36,7 @@ import secrets
 import unicodedata
 from datetime import UTC, datetime
 
-from . import winget
+from . import inventory, winget
 from .sources import SourceError, clean_languages, github
 
 KIND = "win32"
@@ -81,7 +81,6 @@ MAX_PUBLISHED = 20
 TEXT = 200
 BAD = "error.win32_bad_record"
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}", re.ASCII)
-_GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _HOST = re.compile(r"[a-z0-9.-]{1,253}", re.ASCII)
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?", re.ASCII)
@@ -160,6 +159,16 @@ def clean_source(value: object) -> dict:
     except (ValueError, SourceError) as exc:
         raise _fail() from exc
     raise _fail()
+
+
+def _app_id(value: object, empty: bool = True) -> str:
+    """An Intune application id: it ends up in a Graph URL (``safe_id`` of the inventory module)."""
+    if value in (None, "") and empty:
+        return ""
+    try:
+        return inventory.safe_id(value if isinstance(value, str) else "")
+    except ValueError as exc:
+        raise _fail() from exc
 
 
 def _clean_signer(value: object) -> dict | None:
@@ -263,12 +272,12 @@ def clean(value: object) -> dict:
     if known_version and not winget.is_version(known_version):
         raise _fail()
     languages = value.get("languages")
-    app_id = _match(value.get("app_id"), _GUID)
+    app_id = _app_id(value.get("app_id"))
     return {
         "name": _text(value.get("name")) or "",
         "source": clean_source(value.get("source")),
         "app_id": app_id,
-        "lineage": [_match(item, _GUID, empty=False) for item in lineage],
+        "lineage": [_app_id(item, empty=False) for item in lineage],
         "known": {
             "version": known_version,
             "sha256": _match(known.get("sha256"), _SHA256),

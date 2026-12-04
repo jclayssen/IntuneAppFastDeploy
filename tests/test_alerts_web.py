@@ -40,7 +40,15 @@ def test_the_page_lists_the_four_channels_and_the_events(client):
     assert answer.status_code == 200, answer.text
     page = answer.json()
     assert [row["id"] for row in page["channels"]] == CHANNELS
-    assert page["events"] == ["failed", "cert_expiring"]
+    assert page["events"] == [
+        "failed",
+        "cert_expiring",
+        "new_version",
+        "needs_info",
+        "blocked",
+        "published",
+        "promoted",
+    ]
     assert page["language"] == "fr"  # the demo's language
 
 

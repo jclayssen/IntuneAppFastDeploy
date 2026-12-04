@@ -246,7 +246,9 @@ class Win32Check:
         if reason in BLOCKING:
             return self._blocked(automation_id, record, version, reason)
         existing = record["snapshot"]
-        form = win32form.build(analysis, existing, release.hints, record["overrides"])
+        form = win32form.build(
+            analysis, existing, release.hints, record["overrides"], version=version
+        )
         missing = win32form.missing(form, analysis, existing)
         pending = _pending(
             version,
