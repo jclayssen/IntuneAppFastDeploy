@@ -974,6 +974,19 @@ td.wv-device a { font-weight: 500; }
 .auto-timer { align-items: flex-start; }
 .auto-name .hint { margin: 4px 0 0; max-width: 60ch; }
 .auto-timer .field { flex: 0 1 260px; }
+/* Notifications page: one panel per channel. */
+.alert-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 4px; }
+.alert-head h2 { margin: 0; }
+.alert-channel dl.facts { margin: 12px 0 16px; }
+.alert-channel .notice { margin: 12px 0 16px; }
+.alert-channel code { overflow-wrap: anywhere; }
+.alert-enabled { font-weight: 500; }
+.alert-events { border: 1px solid var(--line); border-radius: var(--radius); margin: 0 0 16px; padding: 12px 16px 0; }
+.alert-events legend { padding: 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.field-error { margin: -4px 0 12px; color: var(--danger); font-size: 13px; }
+.field-error:empty { display: none; }
+textarea[aria-invalid="true"] { border-color: var(--danger); }
+.alert-failed { color: var(--danger); }
 /* A switch: a button with role="switch"; its state is in words next to the track. */
 button.switch {
   --btn-bg: transparent;

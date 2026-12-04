@@ -3,6 +3,7 @@
 // Accounts and dates come from the server: they are only ever set as text.
 
 import { api, busy, button, currentScreen, drawNav, errorBox, field, h, input, select, setRoute, show, t, table, when } from "./app.js";
+import { alertsSummary } from "./alerts.js";
 import { flashBox } from "./scripts.js";
 
 const STATUS = {
@@ -218,9 +219,16 @@ export async function showAutomations(flash = null) {
   const body = h("div", {}, h("p", { class: "muted" }, t("apps.loading")));
   show(h("div", { class: "head" }, h("h1", {}, t("auto.title"))), h("p", { class: "hint" }, t("auto.intro")), body);
   try {
-    const [page, history] = await Promise.all([api("GET", "/api/automations"), api("GET", "/api/automations/runs?limit=50")]);
+    // The notifications are a side panel: the page still opens if they cannot be read.
+    const [page, history, alerts] = await Promise.all([
+      api("GET", "/api/automations"),
+      api("GET", "/api/automations/runs?limit=50"),
+      api("GET", "/api/alerts").catch(() => null),
+    ]);
     if (screen !== currentScreen()) return;
-    body.replaceChildren(...[flashBox(flash), timerPanel(page), listPanel(page.automations), historyPanel(history.runs, page.automations)].filter(Boolean));
+    body.replaceChildren(
+      ...[flashBox(flash), timerPanel(page), listPanel(page.automations), alertsSummary(alerts), historyPanel(history.runs, page.automations)].filter(Boolean),
+    );
   } catch (error) {
     if (screen === currentScreen()) body.replaceChildren(errorBox(error));
   }
