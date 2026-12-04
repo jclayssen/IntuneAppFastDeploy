@@ -4,7 +4,8 @@ Each kind is a daily check (``dailycheck.DailyCheck``) with what the page needs 
 it: its texts, the section whose permissions it needs, a link to its own settings and a
 note on its state. The registry attaches each check to the automation store, starts the
 checks at a sign-in, and describes them for a person (locked when their token lacks the
-section).
+section). With a notifier, a run that stops on an error raises a ``failed`` alert, and the
+timer's daily pass looks at the certificates that are about to end.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
+from .alerts import Alert
 from .auth import Session
 from .automationstore import RUNS_LIMIT, AutomationStore
 from .config import missing_permissions
@@ -41,14 +44,40 @@ def _iso(at: float | None) -> str | None:
     return datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+class Notifications(Protocol):
+    def emit(self, alert: Alert) -> dict: ...
+    def check_expiry(self, now: float) -> None: ...
+
+
 class Registry:
-    def __init__(self, store: AutomationStore) -> None:
+    def __init__(self, store: AutomationStore, notifier: Notifications | None = None) -> None:
         self.store = store
+        self.notifier = notifier
         self._kinds: dict[str, Kind] = {}
 
     def register(self, kind: Kind) -> None:
-        kind.check.attach(kind.id, self.store)
+        kind.check.attach(kind.id, self.store, lambda entry: self._ran(kind, entry))
         self._kinds[kind.id] = kind
+
+    def _ran(self, kind: Kind, entry: dict) -> None:
+        """A run is over: an error is worth an alert (one a day per automation)."""
+        if self.notifier is None or entry.get("result") != "error":
+            return
+        ended = str(entry.get("ended") or "")
+        actor = str(entry.get("actor") or "")
+        self.notifier.emit(
+            Alert(
+                "failed",
+                ended[:10],
+                automation=kind.id,
+                label_key=kind.label_key,
+                values={
+                    "time": ended[:16].replace("T", " ") + " UTC",
+                    "who": actor.split(":", 1)[-1],
+                },
+                route=kind.settings_route or "#/automations",
+            )
+        )
 
     def get(self, automation_id: str) -> Kind | None:
         return self._kinds.get(automation_id)
@@ -66,8 +95,11 @@ class Registry:
                 log.exception("The automation %s could not start", kind.id)
 
     def daily_pass(self, now: float) -> None:
-        """The timer's once-a-day work. The checks registered so far all need a signed-in
-        administrator, so it has nothing to do yet: they wait for the next sign-in."""
+        """The timer's once-a-day work, which needs no token. The checks registered so far
+        all need a signed-in administrator: they wait for the next sign-in. What it does is
+        announce a certificate of the tool that ends soon."""
+        if self.notifier is not None:
+            self.notifier.check_expiry(now)
 
     def describe(self, permissions: Iterable[str], now: float) -> list[dict]:
         held = frozenset(permissions)
