@@ -139,4 +139,4 @@ Every field is validated on write, the way `AutomationStore.update_settings` is,
 
 - Whether `signify` works in the image (OpenSSL 3), or `osslsigncode`.
 - How `deviceStatuses` reads on a real tenant (delay, failure states).
-- The real `source2.msix` schema (the maintainer is asked before it is downloaded).
+- ~~The real `source2.msix` schema.~~ Checked on 2026-12-04 (schema 2.1, 16 661 packages, 4 MB); the search of P4 was adjusted to it: winget's normalisation, every word of the query, shortest id first.
