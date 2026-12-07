@@ -105,3 +105,13 @@ def test_the_daily_check_moves_every_winget_application(client):
     run = client.get("/api/automations/runs").json()["runs"][0]
     assert (run["automation"], run["result"], run["count"]) == ("winget_apps", "done", 1)
     assert client.app.state.intune.apps[app_id]["displayVersion"] == "2.49.0"
+
+
+def test_bad_groups_are_refused_before_anything_starts(client):
+    bad = {
+        "package_id": "Git.Git",
+        "scope": "machine",
+        "pilot": {"targets": [{"type": "group", "id": "nope"}]},
+    }
+    answer = client.post("/api/winget/apps", json=bad)
+    assert answer.status_code == 400

@@ -68,7 +68,11 @@ def found(graph: Graph) -> list[tuple[dict, dict]]:
         config = wingetapp.config_of(app)
         if config is None:
             # The list may leave the rules out: the application read on its own has them.
-            app = graph.get_app(app["id"])
+            try:
+                app = graph.get_app(app["id"])
+            except GraphError as exc:  # deleted meanwhile, or hidden: the others still count
+                log.warning("winget application %s not read: %s", app["id"], reason(exc))
+                continue
             config = wingetapp.config_of(app)
         if config is not None:
             apps.append((app, config))
@@ -88,7 +92,10 @@ def raise_target(graph: Graph, app: dict, config: dict, version: str) -> dict:
     """Make ``version`` the version the application must reach."""
     changed = wingetapp.clean_config({**config, "target": version})
     name = str(app.get("displayName") or "")
-    graph.patch_app(app["id"], wingetapp.content_patch(changed, name))
+    rules = app.get("rules")
+    if rules is None:
+        rules = graph.get_app(app["id"]).get("rules") or []
+    graph.patch_app(app["id"], wingetapp.content_patch(changed, name, rules))
     return changed
 
 

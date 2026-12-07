@@ -84,3 +84,17 @@ def test_an_application_without_valid_settings_is_not_read_back():
     rule = {"ruleType": "detection", "scriptContent": "bm90IGEgc2NyaXB0"}
     assert wingetapp.config_of({"rules": [rule]}) is None
     assert not wingetapp.is_winget_app({"description": "Something else"})
+
+
+def test_the_marker_alone_does_not_make_a_winget_application():
+    body = wingetapp.app_body(CONFIG, "Git")
+    assert not wingetapp.is_winget_app({**body, "setupFilePath": "setup.exe"})
+    assert not wingetapp.is_winget_app({**body, "@odata.type": "#microsoft.graph.winGetApp"})
+
+
+def test_raising_the_target_keeps_the_requirements_of_the_application():
+    requirement = {"ruleType": "requirement", "displayName": "Only on laptops"}
+    rules = [requirement, {"ruleType": "detection"}]
+    patch = wingetapp.content_patch({**CONFIG, "target": "2.48.0"}, "Git", rules)
+    assert patch["rules"][0] == requirement
+    assert [rule["ruleType"] for rule in patch["rules"]] == ["requirement", "detection"]

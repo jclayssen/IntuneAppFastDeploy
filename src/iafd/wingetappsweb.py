@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
 
-from . import inventory, wingetapp, wingetapps
+from . import inventory, publish, wingetapp, wingetapps
 from .auth import Session
 from .graph import Graph
 from .jobs import Job, JobManager
@@ -56,6 +56,12 @@ def register(
         form["rollout"] = (
             form["rollout"] if form["rollout"] in ("pilot", "prod", "none") else "none"
         )
+        # Refused here, not in the job: a person sees the error at once.
+        try:
+            config = wingetapp.clean_config(config)
+        except WingetAppError as exc:
+            raise HTTPException(400, {"code": str(exc), "detail": ""}) from exc
+        publish.check_rollout(form, new_app=True)
         name = str(body.get("name") or package["name"])
         job = jobs.create(session.user_id)
 

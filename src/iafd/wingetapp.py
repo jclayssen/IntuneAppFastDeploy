@@ -110,14 +110,17 @@ def detection_rule(config: dict) -> dict:
     }
 
 
-def content_patch(config: dict, name: str) -> dict:
-    """Sent alone to raise the version a winget application must reach."""
+def content_patch(config: dict, name: str, rules: list[dict] | None = None) -> dict:
+    """Sent alone to raise the version a winget application must reach. ``rules``: the
+    application's rules now; all but its detection are kept (requirements an
+    administrator added)."""
     config = clean_config(config)
+    kept = [rule for rule in rules or [] if rule.get("ruleType") != "detection"]
     return {
         "@odata.type": removal.WIN32,
         "description": description(config, name),
         "displayVersion": config["target"],
-        "rules": [detection_rule(config)],
+        "rules": [*kept, detection_rule(config)],
     }
 
 
@@ -153,8 +156,16 @@ def app_body(config: dict, name: str) -> dict:
 
 
 def is_winget_app(app: dict) -> bool:
-    """A Win32 application of Graph that is a winget application of the tool."""
-    return str(app.get("description") or "").startswith(MARKER)
+    """A Win32 application of Graph that is a winget application of the tool: the marker,
+    a Win32 app, and the tool's script as its installer (the marker alone can be typed
+    into any application's description)."""
+    setup = str(app.get("setupFilePath") or "")
+    return (
+        str(app.get("description") or "").startswith(MARKER)
+        and app.get("@odata.type", removal.WIN32) == removal.WIN32
+        and setup.startswith("Winget-")
+        and setup.endswith(".ps1")
+    )
 
 
 def config_of(app: dict) -> dict | None:
