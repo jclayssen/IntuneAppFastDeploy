@@ -14,8 +14,8 @@
                  [--locale <locale>]. winget upgrades the package when an older version is
                  there. Exits 0 (done), 3010 (restart needed), 1641 (restart started),
                  1618 (retry later: in use, another install, time-out), else 1. When winget
-                 says the package is there already, winget list must show the target or
-                 later, else 1.
+                 says it is done or that the package is there already, winget list must
+                 show the target or later (any version without a target), else 1.
     Detect       Intune detection rule: writes "Installed: <version>" when the installed
                  version is the target or later (any version when there is no target),
                  nothing otherwise. Always exits 0.
@@ -148,7 +148,11 @@ function Invoke-Install {
     if ($locale -ne '') { $arguments += @('--locale', $locale) }
     $run = Invoke-Logged -WingetPath $path -Arguments $arguments -Settings $Settings
     $code = ConvertTo-IntuneExitCode -WingetCode ([int]$run.ExitCode) -TimedOut $run.TimedOut
-    if (-not $run.TimedOut -and (Test-AlreadyThereCode -WingetCode ([int]$run.ExitCode))) {
+    $target = [string]$Settings.target
+    $done = ([int]$run.ExitCode -eq 0 -and $target -ne '')
+    if (-not $run.TimedOut -and ($done -or (Test-AlreadyThereCode -WingetCode ([int]$run.ExitCode)))) {
+        # winget may install an older version than the target (the source has no newer
+        # one yet): Intune would then see a success that Detect denies.
         $code = Confirm-Installed -WingetPath $path -Settings $Settings
     }
     Write-Log ('exit code for Intune: ' + $code)

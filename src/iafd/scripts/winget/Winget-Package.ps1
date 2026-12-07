@@ -1,6 +1,6 @@
 # Functions shared by the scripts that act on one winget package on the device
 # (Update-WingetPackage.ps1, Install-WingetPackage.ps1). Pasted by the tool in place of
-# their include line (WINGET-PACKAGE), after the functions of Winget-Common.ps1. They read
+# their include line (WINGET-PACKAGE), placed below the one of Winget-Common.ps1. They read
 # these variables of the script: $Config (its settings: slug), $Mode, $LogPrefix (the
 # start of the log file name), $MaxLogBytes and $QueryTimeoutSeconds.
 

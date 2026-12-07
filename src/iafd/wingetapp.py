@@ -51,7 +51,7 @@ def clean_config(raw: dict) -> dict:
         "scope": scope,
         "target": target,
         "slug": removal.slug(package),
-        "timeout_seconds": updaterule._timeout(raw.get("timeout_seconds")),
+        "timeout_seconds": updaterule.timeout(raw.get("timeout_seconds")),
         "locale": locale,
     }
 

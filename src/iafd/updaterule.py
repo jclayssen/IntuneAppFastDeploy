@@ -86,11 +86,12 @@ def clean_config(raw: dict) -> dict:
         "scope": scope,
         "target": target,
         "slug": removal.slug(package),
-        "timeout_seconds": _timeout(raw.get("timeout_seconds")),
+        "timeout_seconds": timeout(raw.get("timeout_seconds")),
     }
 
 
-def _timeout(value: object) -> int:
+def timeout(value: object) -> int:
+    """The time-out a device script runs winget with, clamped to 60-3600 seconds."""
     if isinstance(value, bool):
         return DEFAULT_TIMEOUT
     try:

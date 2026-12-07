@@ -118,7 +118,7 @@ Describe 'Installing' {
 
     It 'runs winget install with each argument apart, and exits 0 on success' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -ExitCode 0
-        $result = Invoke-Main -Action Install -Settings (New-Settings)
+        $result = Invoke-Main -Action Install -Settings (New-Settings -Target '')
         $result.ExitCode | Should -Be 0
         $expected = @('install', '--id', 'Git.Git', '--exact', '--scope', 'machine', '--source', 'winget', '--silent',
             '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
@@ -127,7 +127,7 @@ Describe 'Installing' {
 
     It 'asks winget for the language of the settings' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
-        (Invoke-Main -Action Install -Settings (New-Settings -Locale 'fr-FR')).ExitCode | Should -Be 0
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '' -Locale 'fr-FR')).ExitCode | Should -Be 0
         (Get-FakeArgument)[-2..-1] -join ' ' | Should -Be '--locale fr-FR'
     }
 
@@ -179,6 +179,18 @@ Describe 'Installing' {
         ConvertTo-IntuneExitCode -WingetCode $Code -TimedOut $false | Should -Be $Expected
     }
 
+    It 'checks the target after a success: winget may install an older version' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-found.txt')
+        Set-InstallAnswer -Code 0
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '2.47.1')).ExitCode | Should -Be 1
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '2.45.2')).ExitCode | Should -Be 0
+    }
+
+    It 'exits 1 when winget finds no such package' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -ExitCode $script:NoApplicationsFound
+        (Invoke-Main -Action Install -Settings (New-Settings -Target '')).ExitCode | Should -Be 1
+    }
+
     It 'asks Intune to retry (1618) when winget does not finish in time, with the time-out of the settings' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
         Set-InstallAnswer -Code 0 -TimedOut
@@ -190,7 +202,7 @@ Describe 'Installing' {
     It 'uses the default time-out when the settings have none' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
         Set-InstallAnswer -Code 0
-        $settings = New-Settings
+        $settings = New-Settings -Target ''
         $settings.PSObject.Properties.Remove('timeout_seconds')
         (Invoke-Main -Action Install -Settings $settings).ExitCode | Should -Be 0
         Should -Invoke Invoke-Winget -ParameterFilter { $Arguments[0] -eq 'install' -and $TimeoutSeconds -eq 1800 } -Times 1 -Exactly
@@ -198,7 +210,7 @@ Describe 'Installing' {
 
     It 'runs without the language when the settings have none' {
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
-        $settings = New-Settings
+        $settings = New-Settings -Target ''
         $settings.PSObject.Properties.Remove('locale')
         (Invoke-Main -Action Install -Settings $settings).ExitCode | Should -Be 0
         (Get-FakeArgument) -contains '--locale' | Should -BeFalse
@@ -243,6 +255,13 @@ Describe 'Detecting' {
         Test-Wanted -Version '?' -Target '' | Should -BeTrue
         Test-Wanted -Version '?' -Target '1.0' | Should -BeFalse
         Test-Wanted -Version '' -Target '' | Should -BeFalse
+    }
+
+    It 'prints nothing on an error nobody expected' {
+        Mock Get-InstalledVersion { throw 'gone' }
+        (Invoke-Main -Action Detect -Settings (New-Settings)).Output | Should -BeNullOrEmpty
+        Mock Find-Winget { throw 'broken' }
+        (Invoke-Main -Action Detect -Settings (New-Settings)).Output | Should -BeNullOrEmpty
     }
 
     It 'prints nothing below the target, when not listed, or when winget fails' {
@@ -300,6 +319,8 @@ Describe 'Uninstalling' {
         (Invoke-Main -Action Uninstall -Settings (New-Settings)).ExitCode | Should -Be 3010
         Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -ExitCode -1978334973
         (Invoke-Main -Action Uninstall -Settings (New-Settings)).ExitCode | Should -Be 1618
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -ExitCode -1978334965
+        (Invoke-Main -Action Uninstall -Settings (New-Settings)).ExitCode | Should -Be 1641
         Mock Test-RunningAsSystem { $true }
         (Invoke-Main -Action Uninstall -Settings (New-Settings -Scope user)).ExitCode | Should -Be 1
     }
@@ -307,6 +328,13 @@ Describe 'Uninstalling' {
     It 'exits 1 when winget is missing' {
         Mock Find-Winget { $null }
         (Invoke-Main -Action Uninstall -Settings (New-Settings)).ExitCode | Should -Be 1
+    }
+
+    It 'asks Intune to retry (1618) when winget uninstall does not finish in time' {
+        Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
+        Mock Invoke-Winget { [pscustomobject]@{ ExitCode = $null; Lines = [string[]]@(); TimedOut = $true } } -ParameterFilter { $Arguments[0] -eq 'uninstall' }
+        Mock Invoke-Winget { Invoke-RealWinget -Path $Path -Arguments $Arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds } -ParameterFilter { $Arguments[0] -ne 'uninstall' }
+        (Invoke-Main -Action Uninstall -Settings (New-Settings)).ExitCode | Should -Be 1618
     }
 }
 
@@ -316,10 +344,12 @@ Describe 'Running like Intune' {
     It 'installs and exits 0, in 64-bit PowerShell also when started from a 32-bit process' {
         foreach ($from32 in @($false, $true)) {
             Clear-Log
-            Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380'
+            # The install succeeds, then winget list shows the target.
+            Set-WingetFake -Folder $script:FakeFolder -Version 'v1.29.380' -Output (Join-Path $script:Fixtures 'list-found.txt')
             $result = Invoke-Rendered -Path $script:UserInstallPath -Environment @{ LOCALAPPDATA = $script:Local } -From32Bit:$from32
             $result.ExitCode | Should -Be 0 -Because "32-bit: $from32"
-            (Get-FakeArgument)[0] | Should -Be 'install' -Because "32-bit: $from32"
+            (Get-FakeArgument)[0] | Should -Be 'list' -Because "32-bit: $from32"
+            Read-Log | Should -Match 'winget install Git\.Git' -Because "32-bit: $from32"
             Read-Log | Should -Match '\[Install, 64-bit\]' -Because "32-bit: $from32"
         }
     }
