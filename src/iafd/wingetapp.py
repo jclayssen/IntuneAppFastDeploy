@@ -3,8 +3,12 @@
 The script ``scripts/Install-WingetPackage.ps1`` installs, detects and removes one winget
 package on the device, as a Win32 app of Intune. It is a fixed template: the settings go
 in as base64-encoded JSON and the shared winget functions are pasted in, so nothing a
-person types is ever assembled into code. The Intune payloads of a winget application
-(its body, its marker, its groups) come with the page that creates one.
+person types is ever assembled into code.
+
+A winget application reads back from Intune alone: its description starts with
+``MARKER``, and its settings are those embedded in its detection script. Raising the
+version it must reach (``target``) is a PATCH of that script and of ``displayVersion``,
+without a new package: the script installs the latest version the source has anyway.
 """
 
 from __future__ import annotations
@@ -19,6 +23,10 @@ from .sources import SourceError, clean_languages
 
 TEMPLATE = Path(__file__).parent / "scripts" / "Install-WingetPackage.ps1"
 MODES = ("Install", "Detect", "Uninstall")
+MARKER = "[iafd:winget-app]"
+NAME = "winget - {name} ({id})"
+NAME_LIMIT = 200
+DESCRIPTION_LIMIT = 1000
 
 
 class WingetAppError(ValueError):
@@ -72,6 +80,96 @@ def render_script(config: dict, mode: str) -> str:
 
 def script_file_name(config: dict) -> str:
     return f"Winget-{clean_config(config)['slug']}.ps1"
+
+
+def name_of(config: dict, name: str) -> str:
+    cleaned = winget.clean_text(str(name or ""), 120) or config["package_id"]
+    return NAME.format(name=cleaned, id=config["package_id"])[:NAME_LIMIT]
+
+
+def description(config: dict, name: str) -> str:
+    config = clean_config(config)
+    text = (
+        f"{MARKER} Installs {config['package_id']} from the winget catalog "
+        f"({config['scope']} scope) and keeps it at "
+        f"{config['target'] or 'any version'} or later."
+    )
+    return text[:DESCRIPTION_LIMIT]
+
+
+def detection_rule(config: dict) -> dict:
+    return {
+        "@odata.type": removal.SCRIPT_RULE,
+        "ruleType": "detection",
+        "enforceSignatureCheck": False,
+        "runAs32Bit": False,
+        "scriptContent": removal.encode_script(render_script(config, "Detect")),
+        "operationType": "notConfigured",
+        "operator": "notConfigured",
+        "comparisonValue": None,
+    }
+
+
+def content_patch(config: dict, name: str) -> dict:
+    """Sent alone to raise the version a winget application must reach."""
+    config = clean_config(config)
+    return {
+        "@odata.type": removal.WIN32,
+        "description": description(config, name),
+        "displayVersion": config["target"],
+        "rules": [detection_rule(config)],
+    }
+
+
+def app_body(config: dict, name: str) -> dict:
+    config = clean_config(config)
+    file_name = script_file_name(config)
+    command = (
+        'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{}" -Mode {}'
+    )
+    body = {
+        "displayName": name_of(config, name),
+        "publisher": removal.PUBLISHER,
+        "isFeatured": False,
+        "applicableArchitectures": "x86,x64",
+        "minimumSupportedWindowsRelease": "1607",
+        "returnCodes": [
+            {"returnCode": 0, "type": "success"},
+            {"returnCode": 3010, "type": "softReboot"},
+            {"returnCode": 1641, "type": "hardReboot"},
+            {"returnCode": 1618, "type": "retry"},
+        ],
+        "fileName": file_name.rsplit(".", 1)[0] + ".intunewin",
+        "setupFilePath": file_name,
+        "installCommandLine": command.format(file_name, "Install"),
+        "uninstallCommandLine": command.format(file_name, "Uninstall"),
+        "installExperience": {
+            "runAsAccount": updaterule.RUN_AS[config["scope"]],
+            "deviceRestartBehavior": "suppress",
+        },
+    }
+    body.update(content_patch(config, name))
+    return body
+
+
+def is_winget_app(app: dict) -> bool:
+    """A Win32 application of Graph that is a winget application of the tool."""
+    return str(app.get("description") or "").startswith(MARKER)
+
+
+def config_of(app: dict) -> dict | None:
+    """The settings of a winget application, read back from its detection script; None
+    when it holds none that are valid."""
+    for rule in app.get("rules") or []:
+        if rule.get("ruleType") != "detection" or not rule.get("scriptContent"):
+            continue
+        try:
+            script = base64.b64decode(rule["scriptContent"]).decode("utf-8-sig")
+            found = winget.embedded_config(script)
+            return clean_config(found) if found else None
+        except (ValueError, WingetAppError):
+            return None
+    return None
 
 
 def main(argv: list[str]) -> int:

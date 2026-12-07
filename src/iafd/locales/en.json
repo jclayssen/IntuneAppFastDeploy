@@ -1299,5 +1299,8 @@
   "auto.update_latest": "Prepare its latest version",
   "auto.find_source_hint": "Or let the tool follow its source:",
   "auto.find_source": "find it in winget, on GitHub or by a link",
-  "error.automation_exists": "An automation already follows this application: open it from the Automations page"
+  "error.automation_exists": "An automation already follows this application: open it from the Automations page",
+  "auto.winget_apps": "Winget applications up to date",
+  "auto.winget_apps_hint": "Moves each winget application to the latest version of the winget catalog: devices then install it with winget.",
+  "error.winget_app_not_found": "This application is not a winget application of the tool"
 }

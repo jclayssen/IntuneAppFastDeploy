@@ -64,3 +64,23 @@ def test_a_mode_that_is_not_one_of_the_script_is_refused():
 
 def test_the_file_is_named_after_the_package():
     assert wingetapp.script_file_name(CONFIG) == "Winget-git-git.ps1"
+
+
+def test_the_application_reads_back_from_intune_alone():
+    config = {**CONFIG, "locale": "fr-FR"}
+    body = wingetapp.app_body(config, "Git")
+    assert body["displayName"] == "winget - Git (Git.Git)"
+    assert body["description"].startswith(wingetapp.MARKER)
+    assert body["displayVersion"] == "2.47.1"
+    assert body["installCommandLine"].endswith('-File "Winget-git-git.ps1" -Mode Install')
+    assert body["uninstallCommandLine"].endswith('-File "Winget-git-git.ps1" -Mode Uninstall')
+    assert body["installExperience"]["runAsAccount"] == "system"
+    assert wingetapp.is_winget_app(body)
+    assert wingetapp.config_of(body) == wingetapp.clean_config(config)
+
+
+def test_an_application_without_valid_settings_is_not_read_back():
+    assert wingetapp.config_of({"rules": []}) is None
+    rule = {"ruleType": "detection", "scriptContent": "bm90IGEgc2NyaXB0"}
+    assert wingetapp.config_of({"rules": [rule]}) is None
+    assert not wingetapp.is_winget_app({"description": "Something else"})

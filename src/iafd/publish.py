@@ -76,6 +76,22 @@ def publish_new(
     body = appmodel.new_app_body(form, analysis)
     check_rollout(form, new_app=True)
     check_replace(form, config_dir)
+    return publish_body(graph, store, package, body, form, step, progress, saved_by)
+
+
+def publish_body(
+    graph: Graph,
+    store: RolloutStore,
+    package: Package,
+    body: dict,
+    form: dict,
+    step: Step,
+    progress: Progress,
+    saved_by: str | None = None,
+) -> dict:
+    """Create the application ``body`` describes, send its package, then save its groups
+    (``form``: pilot, prod, notifications) and assign them as ``form["rollout"]`` says.
+    The groups must have been checked (``check_rollout``)."""
     step("step.create")
     app = graph.create_app(body)
     app_id = app["id"]
