@@ -211,3 +211,15 @@ def test_the_daily_pass_checks_the_certificates(tmp_path):
     alerts = Alerts()
     notified_registry(tmp_path, Probe(), alerts).daily_pass(NOW)
     assert alerts.expiry_checks == [NOW]
+
+
+def test_the_daily_pass_runs_the_work_that_needs_no_token_one_failure_stopping_none(tmp_path):
+    registry = Registry(AutomationStore(tmp_path / "config"))
+    seen = []
+
+    def broken(now):
+        raise RuntimeError("source down")
+
+    registry.timer_work += [broken, seen.append]
+    registry.daily_pass(42.0)
+    assert seen == [42.0]

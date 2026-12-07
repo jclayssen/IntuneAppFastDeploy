@@ -35,6 +35,7 @@ from . import (
     sessioncache,
     updaterulesweb,
     updatesweb,
+    win32tools,
     windowsbuildweb,
     windowsversionsweb,
 )
@@ -71,6 +72,8 @@ from .store import (
 )
 from .updaterule import UpdateError
 from .updatesweep import UpdateSweeper
+from .win32check import CheckTools, Win32Check
+from .win32publish import Win32Publisher
 from .windowsbuildcheck import WindowsBuildCheck
 
 HERE = Path(__file__).parent
@@ -714,6 +717,36 @@ def create_app(
         ),
     ):
         automations.register(kind)
+    # Automated Win32 applications: checked by the timer without a token, published and
+    # promoted at a sign-in or from Run now.
+    win32_fetch = win32tools.fetcher(settings)
+    win32_check = Win32Check(
+        automation_store,
+        CheckTools(
+            resolve=win32tools.Sources(settings).resolve,
+            fetch=win32_fetch,
+            analyze=win32tools.analyze,
+            signer=win32tools.signer,
+            work_dir=settings.work_dir,
+            notify=notifier.emit,
+        ),
+    )
+    win32_publisher = Win32Publisher(
+        automation_store, flow, store, make_graph, win32_fetch, settings.work_dir, notifier.emit
+    )
+    automations.register(
+        Kind(
+            "win32_apps",
+            "auto.win32_apps",
+            "auto.win32_apps_hint",
+            "automated_apps",
+            win32_publisher,
+            "#/automations",
+        )
+    )
+    automations.timer_work.append(lambda _now: win32_check.run_all())
+    app.state.win32_check = win32_check
+    app.state.win32_publisher = win32_publisher
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations
     app.state.notifier = notifier

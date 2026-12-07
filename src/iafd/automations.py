@@ -54,6 +54,8 @@ class Registry:
         self.store = store
         self.notifier = notifier
         self._kinds: dict[str, Kind] = {}
+        # Work of the daily pass that needs no token (the checks of automated applications).
+        self.timer_work: list[Callable[[float], None]] = []
 
     def register(self, kind: Kind) -> None:
         kind.check.attach(kind.id, self.store, lambda entry: self._ran(kind, entry))
@@ -97,9 +99,15 @@ class Registry:
     def daily_pass(self, now: float) -> None:
         """The timer's once-a-day work, which needs no token. The checks registered so far
         all need a signed-in administrator: they wait for the next sign-in. What it does is
-        announce a certificate of the tool that ends soon."""
+        announce a certificate of the tool that ends soon, then run ``timer_work``: the checks
+        of the automated applications, which read public sources only."""
         if self.notifier is not None:
             self.notifier.check_expiry(now)
+        for work in self.timer_work:
+            try:
+                work(now)
+            except Exception:
+                log.exception("A part of the daily pass stopped")
 
     def describe(self, permissions: Iterable[str], now: float) -> list[dict]:
         held = frozenset(permissions)
