@@ -9,6 +9,7 @@ import { showUpdateRule } from "./updaterules.js";
 import { showUpdates } from "./updates.js";
 import { showWindowsBuild } from "./windowsbuild.js";
 import { showWindowsVersions } from "./windowsversions.js";
+import { showWingetApps, showWingetCatalog } from "./wingetapps.js";
 import { automationNotice, fieldNames, showAutomated, showNewAutomated, sourceText } from "./win32.js";
 
 const main = document.getElementById("main");
@@ -121,6 +122,8 @@ function openRoute() {
     if (area === "updates") {
       if (first === "windows") return showWindowsBuild();
       if (first === "versions") return showWindowsVersions();
+      if (first === "catalog") return showWingetCatalog();
+      if (first === "apps") return showWingetApps();
       return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
     }
     if (area === "automations") {

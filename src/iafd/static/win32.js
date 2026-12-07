@@ -103,7 +103,7 @@ export function automatedPanel(page, settings) {
 
 // ---------------------------------------------------------------- new automated application
 
-function wingetPicker(onPick) {
+export function wingetPicker(onPick) {
   const query = input("", { type: "search", placeholder: t("auto.search_placeholder"), "aria-label": t("auto.search"), autocomplete: "off", "data-autofocus": "" });
   const results = h("div", { class: "auto-results", "aria-live": "polite" });
   const editions = h("div", {});

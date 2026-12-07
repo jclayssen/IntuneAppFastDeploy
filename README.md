@@ -836,6 +836,19 @@ Reading the scripts needs the Scripts permission (see below); without it, or whi
 - For the script columns: `DeviceManagementScripts.Read.All` (see [Detection and remediation scripts](#detection-and-remediation-scripts)); without it the rest of the page works.
 - Devices that report their OS version to Intune. The primary user's name and email address and the Windows edition are read from the managed devices (`userDisplayName`, `emailAddress`, `skuFamily`).
 
+## winget applications
+
+Two sub-tabs of **Updates** deploy packages of the winget community catalog as Intune applications, without an installer to download: winget installs them on each device.
+
+- **winget catalog**: search a name, a publisher or an Id (every word must match), pick the edition and the language (chosen from the [preferred languages](#automated-applications)), say for whom it installs (the whole device, as SYSTEM, or the signed-in user), and choose the pilot and production groups as for any new application. **Deploy** creates a Win32 application named *winget - \<name\> (\<Id\>)*, publisher *IntuneAppFastDeploy*, whose script runs `winget install --id <Id> --exact --source winget --silent` (with `--locale` when a language is set) and checks with `winget list` that the version it must reach is there. Its uninstall runs `winget uninstall`.
+- **Deployed winget apps**: the winget applications of the tool in Intune, found by the marker `[iafd:winget-app]` that opens their description (their settings are in their detection script, so another instance finds them too), with the version they require and the latest the catalog has. **Move to the latest version** makes that version the one devices must reach.
+- **The automation *Winget applications up to date*** (on the [Automations](#automations) page) does the same for every one of them at the first sign-in of the day, or with **Run now**. No package is sent again: the detection script and the version change, and devices that have an older one run the install again, which upgrades it.
+- It uses the device script of the winget update rules (the same hardening: winget from its install folder only, user scope refused as SYSTEM, a log in the Intune log folder), `Install-WingetPackage.ps1`.
+
+<img src="docs/screenshots/en/35-winget-catalog.png" alt="winget catalog: VLC found, its scope and groups chosen before Deploy" width="780">
+
+<img src="docs/screenshots/en/36-winget-apps.png" alt="Deployed winget apps: VLC with the version it requires and the latest in the catalog" width="780">
+
 ## Automations
 
 The **Automations** tab lists what the tool does on its own. Today that is the three daily checks: ending the [removals](#following-and-ending-a-removal) that are done, ending the [winget update rules](#following-and-ending-an-update-rule), and raising the [minimum Windows build](#automatic-mode).

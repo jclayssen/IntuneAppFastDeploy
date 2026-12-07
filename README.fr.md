@@ -838,6 +838,19 @@ Lire les scripts demande l'autorisation Scripts (voir plus bas) ; sans elle, ou 
 - Pour les colonnes issues du script : `DeviceManagementScripts.Read.All` (voir [Scripts de détection et de remédiation](#scripts-de-détection-et-de-remédiation)) ; sans elle, le reste de la page fonctionne.
 - Des appareils qui remontent leur version d'OS à Intune. Le nom et l'adresse e-mail de l'utilisateur principal et l'édition de Windows sont lus dans les appareils gérés (`userDisplayName`, `emailAddress`, `skuFamily`).
 
+## Applications winget
+
+Deux sous-onglets de **Mises à jour** déploient des paquets du catalogue communautaire winget comme applications Intune, sans installeur à télécharger : winget les installe sur chaque poste.
+
+- **Catalogue winget** : cherchez un nom, un éditeur ou un Id (chaque mot doit correspondre), choisissez l'édition et la langue (prise d'après les [langues préférées](#applications-automatisées)), dites pour qui il s'installe (tout le poste, en SYSTEM, ou l'utilisateur connecté), et choisissez les groupes pilotes et de production comme pour toute nouvelle application. **Déployer** crée une application Win32 nommée *winget - \<nom\> (\<Id\>)*, éditeur *IntuneAppFastDeploy*, dont le script lance `winget install --id <Id> --exact --source winget --silent` (avec `--locale` quand une langue est choisie) et vérifie avec `winget list` que la version exigée est bien là. Sa désinstallation lance `winget uninstall`.
+- **Apps winget déployées** : les applications winget de l'outil dans Intune, retrouvées par le marqueur `[iafd:winget-app]` qui ouvre leur description (leurs réglages sont dans leur script de détection : une autre instance les retrouve aussi), avec la version qu'elles exigent et la dernière du catalogue. **Passer à la dernière version** fait de cette version celle que les postes doivent atteindre.
+- **L'automatisation *Applications winget à jour*** (page [Automatisations](#automatisations)) fait de même pour chacune à la première connexion de la journée, ou avec **Exécuter maintenant**. Aucun paquet n'est renvoyé : le script de détection et la version changent, et les postes qui ont une version plus ancienne relancent l'installation, qui la met à jour.
+- Le script des postes reprend celui des règles de mise à jour winget (même durcissement : winget pris dans son dossier d'installation seulement, portée utilisateur refusée en SYSTEM, journal dans le dossier des journaux d'Intune) : `Install-WingetPackage.ps1`.
+
+<img src="docs/screenshots/fr/35-winget-catalog.png" alt="Catalogue winget : VLC trouvé, sa portée et ses groupes choisis avant Déployer" width="780">
+
+<img src="docs/screenshots/fr/36-winget-apps.png" alt="Apps winget déployées : VLC avec la version qu'elle exige et la dernière du catalogue" width="780">
+
 ## Automatisations
 
 L'onglet **Automatisations** liste ce que l'outil fait tout seul. Aujourd'hui, ce sont les trois vérifications quotidiennes : terminer les [désinstallations](#suivre-et-terminer-une-désinstallation) finies, terminer les [règles de mise à jour winget](#suivre-et-terminer-une-règle-de-mise-à-jour) et relever le [build minimal de Windows](#mode-automatique).
