@@ -54,181 +54,12 @@ $DefaultTimeoutSeconds = 1800
 $QueryTimeoutSeconds = 120
 # Past this size the log starts afresh, so a rule running for 30 days cannot fill a disk.
 $MaxLogBytes = 1MB
+# The log file is <this><slug>.log (Get-PackageLogFile).
+$LogPrefix = 'IAFD-Update-'
 
 # @@WINGET-COMMON@@
 
-function Test-OnlyTrustedCanAdd {
-    # Whether only SYSTEM, the Administrators, TrustedInstaller and the account running
-    # this script own this folder and can add files to it, delete them or change its
-    # rights (rights that only apply to what will be created inside do not count).
-    param([string]$Folder)
-    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
-        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
-    $acl = Get-Acl -LiteralPath $Folder
-    if ($trusted -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }
-    $rights = [System.Security.AccessControl.FileSystemRights]
-    $mask = [long]($rights::WriteData -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership)
-    $mask = $mask -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
-    $inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly
-    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-        if ($rule.AccessControlType -ne 'Allow') { continue }
-        if (($rule.PropagationFlags -band $inheritOnly) -eq $inheritOnly) { continue }
-        if ($trusted -contains $rule.IdentityReference.Value) { continue }
-        if (([long]$rule.FileSystemRights -band $mask) -ne 0) { return $false }
-    }
-    return $true
-}
-
-function Get-UpdateLogFile {
-    # The log file: as SYSTEM only in the Intune log folder, and only when no standard
-    # account can add a file there and the log is not a link; as the user only in the
-    # user's own TEMP. '' when there is no such folder (no log). Never C:\Windows\Temp,
-    # where a standard account could plant a link SYSTEM would follow.
-    param([string]$Slug)
-    $folder = $env:TEMP
-    $system = Test-RunningAsSystem
-    if ($system) {
-        if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { return '' }
-        $folder = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
-    }
-    if ([string]::IsNullOrWhiteSpace($folder) -or -not [System.IO.Path]::IsPathRooted($folder)) { return '' }
-    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return '' }
-    $file = Join-Path $folder ('IAFD-Update-' + $Slug + '.log')
-    if ($system) {
-        try {
-            if (-not (Test-OnlyTrustedCanAdd -Folder $folder)) { return '' }
-            $reparse = [System.IO.FileAttributes]::ReparsePoint
-            foreach ($path in @($folder, $file)) {
-                $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-                if ($null -ne $item -and ($item.Attributes -band $reparse) -eq $reparse) { return '' }
-            }
-        }
-        catch { return '' }   # rights that cannot be read: no log
-    }
-    return $file
-}
-
-function Write-Log {
-    # One line in the log; logging never makes the script fail.
-    param([string]$Message)
-    try {
-        $file = Get-UpdateLogFile -Slug ([string]$Config.slug)
-        if ($file -eq '') { return }
-        $bits = [System.IntPtr]::Size * 8
-        $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' [' + $Mode + ', ' + $bits + '-bit] ' + $Message
-        $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
-        if ($null -ne $item -and $item.Length -gt $MaxLogBytes) {
-            Set-Content -LiteralPath $file -Value $line -ErrorAction Stop
-            return
-        }
-        Add-Content -LiteralPath $file -Value $line -ErrorAction Stop
-    }
-    catch {
-        $null = $_
-    }
-}
-
-function Test-ScopeAllowed {
-    # False for the user scope while running as SYSTEM: winget would update SYSTEM's own
-    # profile, never the user's.
-    param([string]$Scope)
-    return -not ($Scope -eq 'user' -and (Test-RunningAsSystem))
-}
-
-function New-UpdateResult {
-    # What a mode ends with: the line to print ($null for none) and the exit code.
-    param([object]$Output = $null, [int]$ExitCode = 0)
-    return [pscustomobject]@{ Output = $Output; ExitCode = $ExitCode }
-}
-
-function Find-UsableWinget {
-    # The path of a winget recent enough (Test-WingetSupported), or $null, logging why.
-    param([string]$Scope)
-    $path = Find-Winget -Scope $Scope
-    if ($null -eq $path) { Write-Log ('winget not found for the ' + $Scope + ' scope'); return $null }
-    try { $run = Invoke-Winget -Path $path -Arguments @('--version') -Scope $Scope -TimeoutSeconds $QueryTimeoutSeconds }
-    catch { Write-Log ('winget could not start: ' + $_.Exception.Message); return $null }
-    if ($run.TimedOut) { Write-Log 'winget --version did not answer'; return $null }
-    $version = Read-WingetVersion -Lines $run.Lines
-    if ($null -eq $version) {
-        Write-Log ('winget version unreadable, exit code ' + (Format-ExitCode -Code ([int]$run.ExitCode)))
-        return $null
-    }
-    if (-not (Test-WingetSupported -Version $version)) { Write-Log ('winget ' + $version + ' is too old'); return $null }
-    Write-Log ('winget ' + $version + ': ' + $path)
-    return $path
-}
-
-function Test-ListedId {
-    # Whether a word of a row is the Id, ignoring case: the Id itself, or the Id cut by
-    # winget with an ellipsis (U+2026), when the Id starts with the text before it.
-    param([string]$Word, [string]$Id)
-    if ($Word -ieq $Id) { return $true }
-    $ellipsis = [string][char]0x2026
-    if (-not $Word.EndsWith($ellipsis, [System.StringComparison]::Ordinal) -or $Word.Length -lt 2) { return $false }
-    return $Id.StartsWith($Word.Substring(0, $Word.Length - 1), [System.StringComparison]::OrdinalIgnoreCase)
-}
-
-function Read-ListedVersion {
-    # The installed version of a row of "winget list": the word after the Id (the last
-    # word matching it: a name may hold the Id too, the Id column comes after it); '?'
-    # when winget approximates it ("< 1.2") or cut it with an ellipsis; $null when no
-    # word of the row is the Id.
-    param([string]$Line, [string]$Id)
-    $tokens = Get-WingetToken -Line $Line
-    for ($t = $tokens.Count - 2; $t -ge 0; $t--) {
-        if (-not (Test-ListedId -Word $tokens[$t].Value -Id $Id)) { continue }
-        $version = $tokens[$t + 1].Value
-        $ordinal = [System.StringComparison]::Ordinal
-        if ($version.StartsWith('<', $ordinal) -or $version.StartsWith('>', $ordinal)) { return '?' }
-        if ($version.EndsWith([string][char]0x2026, $ordinal)) { return '?' }
-        return $version
-    }
-    return $null
-}
-
-function Select-HighestVersion {
-    # The highest of the versions read (Compare-WingetVersion), side-by-side installs
-    # giving several rows; '?' when every one is approximate or cut; $null for none.
-    param([AllowEmptyCollection()][string[]]$Versions)
-    $highest = $null
-    foreach ($version in $Versions) {
-        if ($version -eq '?') { continue }
-        if ($null -eq $highest -or (Compare-WingetVersion -A $version -B $highest) -gt 0) { $highest = $version }
-    }
-    if ($null -eq $highest -and @($Versions).Count -gt 0) { return '?' }
-    return $highest
-}
-
-function Get-InstalledVersion {
-    # The installed version winget lists for the Id (Read-ListedVersion, the highest when
-    # several rows hold it), '?' when it only approximates or cuts it, $null when no row
-    # holds the Id. Rows are kept whatever the exit code; without one, an exit code other
-    # than 0 or NO_APPLICATIONS_FOUND, or a time-out, throws.
-    param(
-        [Parameter(Mandatory = $true)][string]$WingetPath,
-        [Parameter(Mandatory = $true)][string]$Id,
-        [Parameter(Mandatory = $true)][ValidateSet('machine', 'user')][string]$Scope,
-        [int]$TimeoutSeconds = $QueryTimeoutSeconds
-    )
-    $arguments = @('list', '--id', $Id, '--exact', '--scope', $Scope, '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
-    $run = Invoke-Winget -Path $WingetPath -Arguments $arguments -Scope $Scope -TimeoutSeconds $TimeoutSeconds
-    if ($run.TimedOut) { throw 'winget list did not finish in time' }
-    $lines = @(ConvertTo-CleanLine -Lines $run.Lines)
-    $layout = Get-WingetLayout -Lines $lines
-    $versions = @()
-    if ($null -ne $layout) {
-        for ($i = $layout.First; $i -lt $lines.Count; $i++) {
-            if ([string]::IsNullOrWhiteSpace($lines[$i])) { break }
-            $version = Read-ListedVersion -Line $lines[$i] -Id $Id
-            if ($null -ne $version) { $versions += $version }
-        }
-    }
-    if ($versions.Count -gt 0) { return Select-HighestVersion -Versions $versions }
-    # 0x8A150014 NO_APPLICATIONS_FOUND (winget-cli returnCodes.md): nothing installed.
-    if ($run.ExitCode -eq 0 -or $run.ExitCode -eq 0x8A150014) { return $null }
-    throw ('winget list failed: ' + (Format-ExitCode -Code ([int]$run.ExitCode)))
-}
+# @@WINGET-PACKAGE@@
 
 function ConvertTo-IntuneExitCode {
     # The exit code Intune reads (the app's return codes: 0 success, 3010 soft reboot,
@@ -265,14 +96,6 @@ function Test-NothingToDoCode {
     return ($WingetCode -eq 0x8A15002B -or $WingetCode -eq 0x8A150014)
 }
 
-function Test-AtTarget {
-    # Whether an installed version (Get-InstalledVersion) is the target or later; a version
-    # winget only approximates or cuts ('?') is not, nor no version at all.
-    param([AllowEmptyString()][string]$Version, [string]$Target)
-    if ([string]::IsNullOrEmpty($Version) -or $Version -eq '?') { return $false }
-    return ((Compare-WingetVersion -A $Version -B $Target) -ge 0)
-}
-
 function Confirm-NothingToDo {
     # The exit code for Intune once winget upgrade said it had nothing to do: 0 when winget
     # lists the package at the target or later, else 1. winget says the same when a newer
@@ -300,7 +123,7 @@ function Confirm-NothingToDo {
 function Invoke-Install {
     param([object]$Settings)
     $path = Find-UsableWinget -Scope $Settings.scope
-    if ($null -eq $path) { return New-UpdateResult -ExitCode 1 }
+    if ($null -eq $path) { return New-PackageResult -ExitCode 1 }
     $seconds = $DefaultTimeoutSeconds
     if ($null -ne $Settings.PSObject.Properties['timeout_seconds'] -and [int]$Settings.timeout_seconds -gt 0) {
         $seconds = [int]$Settings.timeout_seconds
@@ -319,27 +142,27 @@ function Invoke-Install {
         $code = Confirm-NothingToDo -WingetPath $path -Settings $Settings
     }
     Write-Log ('exit code for Intune: ' + $code)
-    return New-UpdateResult -ExitCode $code
+    return New-PackageResult -ExitCode $code
 }
 
 function Invoke-Detect {
     param([object]$Settings)
     $path = Find-UsableWinget -Scope $Settings.scope
-    if ($null -eq $path) { return New-UpdateResult }
+    if ($null -eq $path) { return New-PackageResult }
     try { $version = Get-InstalledVersion -WingetPath $path -Id $Settings.package_id -Scope $Settings.scope }
-    catch { Write-Log ('Detect: ' + $_.Exception.Message); return New-UpdateResult }
-    if (-not (Test-AtTarget -Version $version -Target ([string]$Settings.target))) { return New-UpdateResult }
-    return New-UpdateResult -Output ('Up to date: ' + $version)
+    catch { Write-Log ('Detect: ' + $_.Exception.Message); return New-PackageResult }
+    if (-not (Test-AtTarget -Version $version -Target ([string]$Settings.target))) { return New-PackageResult }
+    return New-PackageResult -Output ('Up to date: ' + $version)
 }
 
 function Invoke-Requirement {
     param([object]$Settings)
     $path = Find-UsableWinget -Scope $Settings.scope
-    if ($null -eq $path) { return New-UpdateResult -Output 'present' }
+    if ($null -eq $path) { return New-PackageResult -Output 'present' }
     try { $version = Get-InstalledVersion -WingetPath $path -Id $Settings.package_id -Scope $Settings.scope }
-    catch { Write-Log ('Requirement: ' + $_.Exception.Message); return New-UpdateResult -Output 'present' }
-    if ($null -eq $version) { return New-UpdateResult -Output 'absent' }
-    return New-UpdateResult -Output 'present'
+    catch { Write-Log ('Requirement: ' + $_.Exception.Message); return New-PackageResult -Output 'present' }
+    if ($null -eq $version) { return New-PackageResult -Output 'absent' }
+    return New-PackageResult -Output 'present'
 }
 
 function Invoke-Main {
@@ -352,9 +175,9 @@ function Invoke-Main {
     try {
         if (-not (Test-ScopeAllowed -Scope $Settings.scope)) {
             Write-Log 'the user scope is refused while running as SYSTEM'
-            if ($Action -eq 'Install') { return New-UpdateResult -ExitCode 1 }
-            if ($Action -eq 'Requirement') { return New-UpdateResult -Output 'absent' }
-            return New-UpdateResult
+            if ($Action -eq 'Install') { return New-PackageResult -ExitCode 1 }
+            if ($Action -eq 'Requirement') { return New-PackageResult -Output 'absent' }
+            return New-PackageResult
         }
         switch ($Action) {
             'Install' { return Invoke-Install -Settings $Settings }
@@ -364,9 +187,9 @@ function Invoke-Main {
     }
     catch {
         Write-Log ('Error: ' + $_.Exception.Message)
-        if ($Action -eq 'Install') { return New-UpdateResult -ExitCode 1 }
-        if ($Action -eq 'Requirement') { return New-UpdateResult -Output 'present' }
-        return New-UpdateResult
+        if ($Action -eq 'Install') { return New-PackageResult -ExitCode 1 }
+        if ($Action -eq 'Requirement') { return New-PackageResult -Output 'present' }
+        return New-PackageResult
     }
 }
 

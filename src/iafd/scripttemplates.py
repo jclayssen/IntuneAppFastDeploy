@@ -22,6 +22,8 @@ from .appmodel import FormError
 
 FOLDER = Path(__file__).parent / "scripts" / "detections"
 COMMON = Path(__file__).parent / "scripts" / "winget" / "Winget-Common.ps1"
+# Functions of the scripts that act on one package (Update-, Install-WingetPackage.ps1).
+PACKAGE = Path(__file__).parent / "scripts" / "winget" / "Winget-Package.ps1"
 MAX_ITEMS = 20
 MAX_ITEM = 260
 OUTPUT_LIMIT = 2000
@@ -36,7 +38,6 @@ TEMPLATES: dict[str, dict] = {
 }
 
 _INCLUDE = "@@WINGET-COMMON@@"
-_INCLUDE_LINE = re.compile(r"^[ \t]*# @@WINGET-COMMON@@[ \t]*$", re.MULTILINE)
 
 
 def _list(value, key: str, required: bool) -> list[str]:
@@ -76,16 +77,28 @@ def settings(template_id: str, raw: dict | None) -> dict:
     raise FormError("error.template_unknown")
 
 
-def include_winget_common(script: str) -> str:
-    """Replace the line ``# @@WINGET-COMMON@@`` with the shared winget functions.
+def _include(script: str, marker: str, path: Path) -> str:
+    """Replace the line ``# <marker>`` with the content of ``path``.
 
     The marker must be there exactly once, alone on its line (indentation allowed).
     """
-    if script.count(_INCLUDE) != 1 or len(_INCLUDE_LINE.findall(script)) != 1:
-        raise RuntimeError("the line # @@WINGET-COMMON@@ must appear exactly once")
-    common = COMMON.read_text(encoding="utf-8").rstrip("\r\n")
+    line = re.compile(rf"^[ \t]*# {re.escape(marker)}[ \t]*$", re.MULTILINE)
+    if script.count(marker) != 1 or len(line.findall(script)) != 1:
+        raise RuntimeError(f"the line # {marker} must appear exactly once")
+    content = path.read_text(encoding="utf-8").rstrip("\r\n")
     # A function, not a string: the text of the functions is pasted as it is.
-    return _INCLUDE_LINE.sub(lambda _match: common, script)
+    return line.sub(lambda _match: content, script)
+
+
+def include_winget_common(script: str) -> str:
+    """Replace the line ``# @@WINGET-COMMON@@`` with the shared winget functions."""
+    return _include(script, _INCLUDE, COMMON)
+
+
+def include_winget_package(script: str) -> str:
+    """Replace ``# @@WINGET-PACKAGE@@`` with the functions of the scripts that act on one
+    package (``Winget-Package.ps1``), then ``# @@WINGET-COMMON@@``."""
+    return include_winget_common(_include(script, "@@WINGET-PACKAGE@@", PACKAGE))
 
 
 def render(template_id: str, raw: dict | None = None) -> str:
