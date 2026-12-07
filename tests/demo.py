@@ -696,6 +696,7 @@ def build(
     update_rules: bool = False,
     windows_versions: bool = False,
     demo_alerts: bool = False,
+    demo_automations: bool = False,
 ):
     """The demo application. ``permissions`` stands for what Entra grants the person.
 
@@ -736,6 +737,10 @@ def build(
     )
     if demo_alerts:
         seed_alerts(app.state.notifier)
+    if demo_automations:
+        from .demo_automations import install
+
+        install(app)
     if update_rules:
         seed_update_rules(intune, settings.config_dir, settings.work_dir)
     # Tests and the screenshot script reach the simulated tenant through these.
@@ -801,6 +806,7 @@ if __name__ == "__main__":
             update_rules=True,
             windows_versions=True,
             demo_alerts=True,
+            demo_automations=True,
         ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),
