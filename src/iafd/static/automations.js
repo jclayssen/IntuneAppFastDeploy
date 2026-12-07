@@ -225,7 +225,7 @@ export async function showAutomations(flash = null) {
       api("GET", "/api/automations"),
       api("GET", "/api/automations/runs?limit=50"),
       api("GET", "/api/alerts").catch(() => null),
-      api("GET", "/api/automations/win32"),
+      api("GET", "/api/automations/win32").catch(() => ({ items: [] })),
     ]);
     if (screen !== currentScreen()) return;
     body.replaceChildren(

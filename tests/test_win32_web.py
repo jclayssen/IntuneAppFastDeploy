@@ -176,7 +176,9 @@ def test_another_site_is_confirmed_by_a_person(client):
         "reason": "host_changed",
     }
     automation_id = saved(client, status="needs_info", pending=pending)
-    answer = client.post(f"/api/automations/win32/{automation_id}/confirm")
+    answer = client.post(
+        f"/api/automations/win32/{automation_id}/confirm", json={"version": "8.7.0", "sha256": SHA}
+    )
     assert answer.status_code == 200, answer.text
     record = answer.json()
     assert record["state"]["status"] == "ready"
@@ -240,3 +242,46 @@ def test_the_default_languages_reach_the_source(client):
 def test_a_session_is_needed(client):
     del client.headers["X-IAFD"]
     assert client.post("/api/automations/win32/start", json={"source": SOURCE}).status_code == 403
+
+
+def test_a_command_set_by_a_person_follows_the_next_installer(client):
+    job = prepared(client, app_id=NOTEPAD)
+    form = job["result"]["form"]
+    install = form["install_command"] + " /NORESTART"
+    done = publish(
+        client,
+        job,
+        automate=True,
+        install_command=install,
+        description="Notepad++ 8.7.0 for the whole company",
+        detection={**form["detection"], "value": "8.7.0"},
+    )
+    store = client.app.state.win32.store
+    record = store.win32_record(done["result"]["automation_id"])
+    assert record["overrides"]["install_command"] == '"{installer}" /S /NORESTART'
+    assert "description" not in record["overrides"], "it names this version"
+
+
+def test_one_application_is_followed_by_one_automation(client):
+    automation_id = saved(client)
+    answer = client.post("/api/automations/win32/start", json={"source": SOURCE, "app_id": NOTEPAD})
+    assert error_of(answer) == "error.automation_exists"
+    assert client.get(f"/api/automations/win32/{automation_id}").status_code == 200
+
+
+def test_a_confirmation_is_for_the_version_the_person_saw(client):
+    pending = {
+        "version": "8.7.0",
+        "sha256": SHA,
+        "host": "mirror.example",
+        "reason": "host_changed",
+    }
+    automation_id = saved(client, status="needs_info", pending=pending)
+    stale = client.post(
+        f"/api/automations/win32/{automation_id}/confirm", json={"version": "8.6.9", "sha256": SHA}
+    )
+    assert error_of(stale) == "error.automation_nothing_to_confirm"
+    assert (
+        client.get(f"/api/automations/win32/{automation_id}").json()["pinned"]["host"]
+        == "github.com"
+    )

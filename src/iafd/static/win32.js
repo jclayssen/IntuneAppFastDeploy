@@ -109,10 +109,14 @@ function wingetPicker(onPick) {
   const editions = h("div", {});
   let timer = null;
   let asked = 0;
+  let chosen = 0;
   const choose = async (item) => {
+    const mine = ++chosen;
     editions.replaceChildren(h("p", { class: "muted" }, t("apps.loading")));
     try {
       const found = await api("GET", `/api/sources/winget/editions?id=${encodeURIComponent(item.id)}`);
+      // A later click wins over an answer that comes back late.
+      if (mine !== chosen) return;
       const channel = select(found.channels.map((entry) => [entry.id, `${entry.name} — ${entry.version}`]), found.channel);
       const language = found.languages.length ? select(found.languages.map((entry) => [entry.id, `${entry.code} — ${entry.version}`]), found.chosen) : null;
       const pick = () => onPick({ type: "winget", package_id: language ? language.value : channel.value });
@@ -130,7 +134,7 @@ function wingetPicker(onPick) {
       );
       pick();
     } catch (error) {
-      editions.replaceChildren(errorBox(error));
+      if (mine === chosen) editions.replaceChildren(errorBox(error));
     }
   };
   const search = async () => {
@@ -159,6 +163,10 @@ function wingetPicker(onPick) {
     }
   };
   query.addEventListener("input", () => {
+    // A package picked for another search is no longer the one shown.
+    chosen += 1;
+    editions.replaceChildren();
+    onPick(null);
     clearTimeout(timer);
     timer = setTimeout(search, SEARCH_PAUSE);
   });
@@ -251,7 +259,8 @@ function pendingPanel(record, refresh) {
     const screen = currentScreen();
     return busy(confirm, async () => {
       try {
-        await api("POST", `/api/automations/win32/${encodeURIComponent(record.id)}/confirm`);
+        // The version this page shows: the server refuses another one the timer prepared since.
+        await api("POST", `/api/automations/win32/${encodeURIComponent(record.id)}/confirm`, { version: pending.version, sha256: pending.sha256 });
         if (screen === currentScreen()) refresh(t("auto.confirmed"));
       } catch (error) {
         message.replaceChildren(errorBox(error));

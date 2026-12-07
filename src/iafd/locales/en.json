@@ -1094,7 +1094,7 @@
   "auto.windows_build_hint": "Raises the minimum Windows 11 build of the compliance policy after each monthly security update.",
   "auto.windows_build_manual": "Its mode is manual: it does nothing until the automatic mode is chosen in its settings.",
   "error.automation_bad_setting": "This setting of the automations is not valid (time HH:MM, a known time zone, on or off).",
-  "error.automation_not_found": "This automation does not exist.",
+  "error.automation_not_found": "This automation does not exist (any more)",
   "error.automation_running": "This automation is already running: wait for it to end.",
   "error.automation_disabled": "This automation is off: turn it on first.",
   "auto.run_still": "{name} is still running: reload the page later to see its result.",
@@ -1298,5 +1298,6 @@
   "auto.update_follows": "This application follows {source}.",
   "auto.update_latest": "Prepare its latest version",
   "auto.find_source_hint": "Or let the tool follow its source:",
-  "auto.find_source": "find it in winget, on GitHub or by a link"
+  "auto.find_source": "find it in winget, on GitHub or by a link",
+  "error.automation_exists": "An automation already follows this application: open it from the Automations page"
 }

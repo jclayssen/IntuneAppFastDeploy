@@ -22,6 +22,8 @@ from collections.abc import Mapping
 from . import appmodel
 
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+# In a command a person set, the installer's file name, replaced by each version's.
+INSTALLER = "{installer}"
 _GUID = re.compile(r"\{[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}", re.ASCII)
 # A key name in the Uninstall key: no path, no wildcard, printable.
 _KEY_NAME = re.compile(r"[^\\/*?\x00-\x1f]{1,200}")
@@ -113,6 +115,8 @@ def build(
     form["version"] = version
     for key, value in overrides.items():
         form[key] = copy.deepcopy(value)
+        if isinstance(form[key], str) and INSTALLER in form[key]:
+            form[key] = form[key].replace(INSTALLER, str(analysis.get("file_name") or ""))
     moved = "detection" in overrides or not analysis.get("version")
     if moved and isinstance(form.get("detection"), dict):
         form["detection"] = _moved(form["detection"], analysis, version)

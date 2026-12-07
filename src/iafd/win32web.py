@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from fastapi import Body, FastAPI, HTTPException, Request
 
 from . import win32form, win32record
+from .appmodel import FormError
 from .auth import Session
 from .automationstore import AutomationStore
 from .graph import Graph, GraphError
@@ -32,6 +33,25 @@ log = logging.getLogger("iafd.automations")
 
 CONFIRMABLE = ("host_changed", "signer_renewed", "hash_unknown")
 PUBLIC = ("name", "source", "app_id", "known", "pinned", "languages", "rollout", "guards", "state")
+
+
+def _overrides(form: dict, proposed: dict, analysis: dict, version: str) -> dict:
+    """What the person set that differs from the proposal, for every later version. The
+    installer's file name in a command becomes a placeholder; a value that names this
+    version otherwise is not kept (it would be wrong for the next one)."""
+    file_name = str(analysis.get("file_name") or "")
+    kept = {}
+    for key in win32record.OVERRIDES:
+        if key == "notifications" or key not in form or form[key] == proposed.get(key):
+            continue
+        value = form[key]
+        if isinstance(value, str):
+            if file_name and file_name in value:
+                value = value.replace(file_name, win32form.INSTALLER)
+            if version and version in value:
+                continue
+        kept[key] = value
+    return kept
 
 
 def _now_iso() -> str:
@@ -56,6 +76,13 @@ class Win32Web:
         if found is None:
             raise HTTPException(404, {"code": "error.automation_not_found", "detail": ""})
         return found
+
+    def follower(self, app_id: str) -> str:
+        """The automation that follows this application, or ""."""
+        for automation_id, record in self.store.win32_records().items():
+            if app_id and app_id in (record["app_id"], *record["lineage"]):
+                return automation_id
+        return ""
 
     def public(self, automation_id: str, record: dict) -> dict:
         return {
@@ -95,7 +122,10 @@ class Win32Web:
         analysis, existing = job.data["analysis"], job.data.get("existing")
         overrides = {}
         if auto["id"]:
-            overrides = self.store.win32_record(auto["id"])["overrides"]
+            record = self.store.win32_record(auto["id"])
+            if record is None:
+                raise FormError("error.automation_not_found")
+            overrides = record["overrides"]
         form = win32form.build(
             analysis, existing, auto["hints"], overrides, version=auto["version"]
         )
@@ -134,17 +164,17 @@ class Win32Web:
         analysis, existing = job.data["analysis"], job.data.get("existing")
         new_id = outcome["app_id"]
         proposed = win32form.build(analysis, existing, auto["hints"], {}, version=auto["version"])
-        overrides = {
-            key: form[key]
-            for key in win32record.OVERRIDES
-            if key in form and key != "notifications" and form[key] != proposed.get(key)
-        }
+        overrides = _overrides(form, proposed, analysis, auto["version"])
         try:
             snapshot = graph.get_app(new_id)
         except GraphError:
             snapshot = None
+        previous = self.store.win32_record(auto["id"]) if auto["id"] else None
+        if auto["id"] and previous is None:
+            return None  # forgotten during the review: not made again
+        if previous is None and existing is not None and self.follower(existing["id"]):
+            return None  # another automation follows this application already
         automation_id = auto["id"] or win32record.new_id(form.get("display_name") or "app")
-        previous = self.store.win32_record(automation_id) if auto["id"] else None
         now = _now_iso()
         lineage = [*(previous["lineage"] if previous else ([existing["id"]] if existing else []))]
         pilot = form.get("rollout") == "pilot"
@@ -156,7 +186,8 @@ class Win32Web:
             "lineage": [*lineage, new_id][-win32record.MAX_LINEAGE :],
             "known": {"version": auto["version"], "sha256": auto["sha256"], "host": auto["host"]},
             "pinned": {"signer": auto["signer"], "host": auto["host"]},
-            "overrides": {**(previous["overrides"] if previous else {}), **overrides},
+            # The review showed the overrides kept so far: what it ends with replaces them.
+            "overrides": overrides,
             "languages": auto["languages"],
             "snapshot": snapshot if snapshot and snapshot.get("id") == new_id else None,
             "state": {
@@ -226,6 +257,8 @@ def register(
             raw = body.get("languages")
             languages = None if raw is None else list(clean_languages(raw))
             app_id = str(body.get("app_id") or "")
+            if app_id and web.follower(app_id):
+                raise HTTPException(409, {"code": "error.automation_exists", "detail": ""})
         if app_id:
             updatable_app(session, app_id)
 
@@ -236,44 +269,56 @@ def register(
 
     @app.put("/api/automations/win32/{automation_id}")
     def win32_update(request: Request, automation_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
-        session = apps_role(current(request))
-        record = web.record(automation_id)
+        apps_role(current(request))
+        web.record(automation_id)
         allowed = {"name", "languages", "rollout", "guards"}
         if not isinstance(body, dict) or set(body) - allowed:
             raise HTTPException(400, {"code": win32record.BAD, "detail": ""})
-        changed = {**record, **body}
-        if "languages" in body and body["languages"] is not None:
-            changed["languages"] = list(clean_languages(body["languages"]))
-        kept = web.store.save_win32(automation_id, changed, session.login, _now_iso())
+        changes = dict(body)
+        try:
+            if changes.get("languages") is not None:
+                changes["languages"] = list(clean_languages(changes["languages"]))
+            kept = web.store.update_win32(automation_id, lambda current: {**current, **changes})
+        except (SourceError, StoreError) as exc:
+            raise HTTPException(400, {"code": win32record.BAD, "detail": ""}) from exc
+        if kept is None:
+            raise HTTPException(404, {"code": "error.automation_not_found", "detail": ""})
         return web.public(automation_id, kept)
 
     @app.post("/api/automations/win32/{automation_id}/confirm")
-    def win32_confirm(request: Request, automation_id: str) -> dict:
+    def win32_confirm(request: Request, automation_id: str, body: dict = Body(default={})) -> dict:  # noqa: B008
         """A person accepts what the check could not: another site, a renewed certificate,
         a file the source gives no SHA-256 for. The next sign-in publishes it."""
-        session = apps_role(current(request))
-        record = web.record(automation_id)
-        state = record["state"]
-        pending = state["pending"]
-        if (
-            state["status"] != "needs_info"
-            or pending is None
-            or pending["reason"] not in CONFIRMABLE
-        ):
-            raise HTTPException(409, {"code": "error.automation_nothing_to_confirm", "detail": ""})
-        if pending["missing"]:
-            raise HTTPException(409, {"code": "error.automation_nothing_to_confirm", "detail": ""})
-        pinned = dict(record["pinned"])
-        if pending["reason"] == "host_changed":
-            pinned["host"] = pending["host"]
-        if pending["reason"] == "signer_renewed":
-            pinned["signer"] = pending["signer"]
-        changed = {
-            **record,
-            "pinned": pinned,
-            "state": {**state, "status": "ready", "pending": {**pending, "reason": ""}},
-        }
-        kept = web.store.save_win32(automation_id, changed, session.login, _now_iso())
+        apps_role(current(request))
+        web.record(automation_id)
+        seen = body if isinstance(body, dict) else {}
+
+        def confirmed(current: dict) -> dict:
+            state, pending = current["state"], current["state"]["pending"]
+            if (
+                state["status"] != "needs_info"
+                or pending is None
+                or pending["reason"] not in CONFIRMABLE
+                or pending["missing"]
+                # The version the person saw: the timer may have prepared another since.
+                or pending["version"] != seen.get("version")
+                or pending["sha256"] != seen.get("sha256")
+                or (pending["reason"] == "host_changed" and not pending["host"])
+            ):
+                raise HTTPException(
+                    409, {"code": "error.automation_nothing_to_confirm", "detail": ""}
+                )
+            pinned = dict(current["pinned"])
+            if pending["reason"] == "host_changed":
+                pinned["host"] = pending["host"]
+            if pending["reason"] == "signer_renewed":
+                pinned["signer"] = pending["signer"]
+            ready = {**state, "status": "ready", "pending": {**pending, "reason": ""}}
+            return {**current, "pinned": pinned, "state": ready}
+
+        kept = web.store.update_win32(automation_id, confirmed)
+        if kept is None:
+            raise HTTPException(404, {"code": "error.automation_not_found", "detail": ""})
         return web.public(automation_id, kept)
 
     @app.delete("/api/automations/win32/{automation_id}")

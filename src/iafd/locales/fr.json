@@ -1094,7 +1094,7 @@
   "auto.windows_build_hint": "Relève le build minimal de Windows 11 de la stratégie de conformité après chaque mise à jour de sécurité mensuelle.",
   "auto.windows_build_manual": "Son mode est manuel : elle ne fait rien tant que le mode automatique n'est pas choisi dans ses réglages.",
   "error.automation_bad_setting": "Ce réglage des automatisations n'est pas valide (heure HH:MM, fuseau horaire connu, activée ou désactivée).",
-  "error.automation_not_found": "Cette automatisation n'existe pas.",
+  "error.automation_not_found": "Cette automatisation n'existe pas (ou plus)",
   "error.automation_running": "Cette automatisation est déjà en cours : attendez qu'elle se termine.",
   "error.automation_disabled": "Cette automatisation est désactivée : activez-la d'abord.",
   "auto.run_still": "{name} est toujours en cours : rechargez la page plus tard pour voir son résultat.",
@@ -1298,5 +1298,6 @@
   "auto.update_follows": "Cette application suit {source}.",
   "auto.update_latest": "Préparer sa dernière version",
   "auto.find_source_hint": "Ou laissez l'outil suivre sa source :",
-  "auto.find_source": "la trouver dans winget, sur GitHub ou par un lien"
+  "auto.find_source": "la trouver dans winget, sur GitHub ou par un lien",
+  "error.automation_exists": "Une automatisation suit déjà cette application : ouvrez-la depuis la page Automatisations"
 }
