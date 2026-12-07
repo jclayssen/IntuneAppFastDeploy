@@ -1026,3 +1026,7 @@ button.switch[aria-checked="true"] .switch-track::after { background: var(--pane
 @media (pointer: coarse) {
   button.switch { min-height: 44px; }
 }
+
+/* Automated applications */
+.auto-note { margin-top: 16px; }
+.auto-list { margin: 8px 0 16px; }

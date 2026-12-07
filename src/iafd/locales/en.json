@@ -3,7 +3,7 @@
   "theme.to_dark": "Dark mode",
   "theme.to_light": "Light mode",
   "error.bad_theme": "Unknown theme: choose light or dark",
-  "footer.privacy": "IntuneAppFastDeploy {version} — no telemetry: this tool only talks to Microsoft, to the links you give it and to the notification channels you set.",
+  "footer.privacy": "IntuneAppFastDeploy {version} — no telemetry: this tool only talks to Microsoft, to the links you give it, to the notification channels you set, and for automated applications to their sources (the winget catalog, GitHub).",
   "action.sign_in": "Sign in with Microsoft",
   "action.sign_out": "Sign out",
   "action.new_app": "New application",

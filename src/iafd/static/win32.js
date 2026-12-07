@@ -20,6 +20,7 @@ const CONFIRMABLE = ["host_changed", "signer_renewed", "hash_unknown"];
 // The labels the review screen gives the fields a check found missing.
 const FIELDS = {
   display_name: "apps.name",
+  description: "form.description",
   publisher: "apps.publisher",
   install_command: "form.install",
   uninstall_command: "form.uninstall",
@@ -316,9 +317,9 @@ export async function showAutomated(automationId, flash = null) {
           h("dt", {}, t("auto.version")), h("dd", {}, record.known.version || "—"),
           h("dt", {}, t("auto.pinned_signer")), h("dd", {}, signer),
           h("dt", {}, t("auto.pinned_host")), h("dd", { class: "mono" }, record.pinned.host || "—"),
-          h("dt", {}, t("auto.set_by_person")), h("dd", {}, record.overrides.length ? record.overrides.join(", ") : "—"),
+          h("dt", {}, t("auto.set_by_person")), h("dd", {}, record.overrides.length ? fieldNames(record.overrides) : "—"),
         ),
-        h("p", { class: "hint" }, t("auto.signer_note")),
+        h("p", { class: "hint auto-note" }, t("auto.signer_note")),
         record.enabled ? null : h("p", { class: "notice" }, t("auto.paused_note")),
       ),
       pendingPanel(record, refresh),

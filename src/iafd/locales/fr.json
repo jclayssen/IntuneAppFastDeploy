@@ -3,7 +3,7 @@
   "theme.to_dark": "Mode sombre",
   "theme.to_light": "Mode clair",
   "error.bad_theme": "Thème inconnu : choisissez clair ou sombre",
-  "footer.privacy": "IntuneAppFastDeploy {version} — aucune télémétrie : cet outil ne contacte que Microsoft, les liens que vous lui donnez et les canaux de notification que vous définissez.",
+  "footer.privacy": "IntuneAppFastDeploy {version} — aucune télémétrie : cet outil ne contacte que Microsoft, les liens que vous lui donnez, les canaux de notification que vous définissez et, pour les applications automatisées, leurs sources (le catalogue winget, GitHub).",
   "action.sign_in": "Se connecter avec Microsoft",
   "action.sign_out": "Se déconnecter",
   "action.new_app": "Nouvelle application",
