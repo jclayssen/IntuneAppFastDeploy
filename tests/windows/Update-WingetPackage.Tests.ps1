@@ -569,7 +569,7 @@ Describe 'Logging' {
         New-Item -ItemType Directory -Path $script:ImeLogs -Force | Out-Null
         $env:ProgramData = $script:ProgramData
         $expected = Join-Path $script:ImeLogs 'IAFD-Update-git-git.log'
-        Get-UpdateLogFile -Slug 'git-git' | Should -Be $expected
+        Get-PackageLogFile -Slug 'git-git' | Should -Be $expected
         Clear-Log
         Write-Log 'as system'
         Read-Log -Path $expected | Should -Match '\] as system'
@@ -583,7 +583,7 @@ Describe 'Logging' {
         New-Item -ItemType Directory -Path $logs -Force | Out-Null
         & icacls.exe $logs /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
         $env:ProgramData = $open
-        Get-UpdateLogFile -Slug 'git-git' | Should -Be ''
+        Get-PackageLogFile -Slug 'git-git' | Should -Be ''
     }
 
     It 'writes nothing as SYSTEM to a log file that is a link' {
@@ -596,13 +596,13 @@ Describe 'Logging' {
         try { New-Item -ItemType SymbolicLink -Path (Join-Path $logs 'IAFD-Update-git-git.log') -Target $target -ErrorAction Stop | Out-Null }
         catch { Set-ItResult -Skipped -Because 'a symbolic link needs administrator rights or developer mode'; return }
         $env:ProgramData = $linked
-        Get-UpdateLogFile -Slug 'git-git' | Should -Be ''
+        Get-PackageLogFile -Slug 'git-git' | Should -Be ''
     }
 
     It 'writes nothing as SYSTEM without the Intune log folder' {
         Mock Test-RunningAsSystem { $true }
         $env:ProgramData = Join-Path $script:Work 'NoProgramData'
-        Get-UpdateLogFile -Slug 'git-git' | Should -Be ''
+        Get-PackageLogFile -Slug 'git-git' | Should -Be ''
         Clear-Log
         { Write-Log 'nowhere' } | Should -Not -Throw
         Read-Log | Should -BeNullOrEmpty
@@ -611,7 +611,7 @@ Describe 'Logging' {
     It 'writes to TEMP as the user' {
         Mock Test-RunningAsSystem { $false }
         $env:ProgramData = $script:ProgramData
-        Get-UpdateLogFile -Slug 'git-git' | Should -Be $script:UserLog
+        Get-PackageLogFile -Slug 'git-git' | Should -Be $script:UserLog
         Clear-Log
         Write-Log 'as user'
         Read-Log | Should -Match '\] as user'

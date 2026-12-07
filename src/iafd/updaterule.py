@@ -111,7 +111,7 @@ def render_script(config: dict, mode: str) -> str:
         raise RuntimeError("the update script template is damaged")
     # The settings go in first, so nothing in the shared functions is ever replaced.
     script = template.replace("'@@CONFIG@@'", f"'{encoded}'").replace("'@@MODE@@'", f"'{mode}'")
-    return scripttemplates.include_winget_common(script)
+    return scripttemplates.include_winget_package(script)
 
 
 def script_file_name(config: dict) -> str:
