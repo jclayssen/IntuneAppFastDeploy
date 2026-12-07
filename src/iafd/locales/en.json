@@ -1208,5 +1208,6 @@
   "alerts.reason_missing_fields": "some settings of the application are missing",
   "alerts.reason_not_promoted": "its pilot has not shown enough successful installs ({installed} installed, {failed} failed)",
   "auto.win32_apps": "Automated applications",
-  "auto.win32_apps_hint": "Publishes to the pilot groups the new versions the daily time prepared, and moves to production the pilots that ran without failures."
+  "auto.win32_apps_hint": "Publishes to the pilot groups the new versions the daily time prepared, and moves to production the pilots that ran without failures.",
+  "error.automation_nothing_to_confirm": "This automation has nothing to confirm: open its pending version to complete it"
 }

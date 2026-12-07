@@ -1208,5 +1208,6 @@
   "alerts.reason_missing_fields": "des réglages de l'application manquent",
   "alerts.reason_not_promoted": "son pilote n'a pas assez d'installations réussies ({installed} installées, {failed} en échec)",
   "auto.win32_apps": "Applications automatisées",
-  "auto.win32_apps_hint": "Publie sur les groupes pilotes les nouvelles versions préparées à l'heure quotidienne, et passe en production les pilotes qui ont tourné sans échec."
+  "auto.win32_apps_hint": "Publie sur les groupes pilotes les nouvelles versions préparées à l'heure quotidienne, et passe en production les pilotes qui ont tourné sans échec.",
+  "error.automation_nothing_to_confirm": "Cette automatisation n'a rien à confirmer : ouvrez sa version en attente pour la compléter"
 }

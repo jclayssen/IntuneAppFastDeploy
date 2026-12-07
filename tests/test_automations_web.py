@@ -47,7 +47,7 @@ def test_the_page_lists_the_daily_checks_and_the_timer(client):
     answer = client.get("/api/automations").json()
     assert [row["id"] for row in answer["automations"]] == IDS
     assert all(row["status"] == "waiting" for row in answer["automations"])
-    assert answer["settings"] == {"daily_at": "06:40", "tz": "Europe/Paris"}
+    assert answer["settings"] == {"daily_at": "06:40", "tz": "Europe/Paris", "languages": []}
     assert answer["scheduler"]["active"] is True
     assert answer["scheduler"]["next_pass"]
 
@@ -122,7 +122,7 @@ def test_an_unknown_automation_is_not_found(client):
 def test_the_daily_time_and_time_zone_are_saved(client):
     answer = client.put("/api/automations/settings", json={"daily_at": "07:15", "tz": "UTC"})
     assert answer.status_code == 200, answer.text
-    assert answer.json()["settings"] == {"daily_at": "07:15", "tz": "UTC"}
+    assert answer.json()["settings"] == {"daily_at": "07:15", "tz": "UTC", "languages": []}
     assert client.get("/api/automations").json()["settings"]["tz"] == "UTC"
 
 

@@ -25,13 +25,14 @@ import zoneinfo
 from pathlib import Path
 
 from . import win32record
-from .sources import SourceError
+from .sources import SourceError, clean_languages
 from .store import StoreError, _back_up, _load_json, _read_json, _write_json
 
 log = logging.getLogger("iafd.automations")
 
 RUNS_LIMIT = 200
-DEFAULT_SETTINGS = {"daily_at": "06:40", "tz": "Europe/Paris"}
+# languages: the installer languages automated applications prefer, best first.
+DEFAULT_SETTINGS = {"daily_at": "06:40", "tz": "Europe/Paris", "languages": []}
 BAD_SETTING = "error.automation_bad_setting"
 _TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
@@ -56,7 +57,14 @@ def _clean_tz(value: object) -> str:
     return value
 
 
-_CLEANERS = {"daily_at": _clean_time, "tz": _clean_tz}
+def _clean_languages(value: object) -> list[str]:
+    try:
+        return list(clean_languages(value))
+    except SourceError as exc:
+        raise StoreError(BAD_SETTING) from exc
+
+
+_CLEANERS = {"daily_at": _clean_time, "tz": _clean_tz, "languages": _clean_languages}
 
 
 def _stored_settings(stored: object) -> tuple[dict, bool]:
@@ -189,6 +197,15 @@ class AutomationStore:
             entry.update({"updated_by": str(by)[:TEXT_LIMIT], "updated_at": str(at)[:40]})
             self._write(data)
         return cleaned
+
+    def forget(self, automation_id: str) -> bool:
+        """Drop an automation and its record; the history keeps its runs."""
+        with self._lock:
+            data = self._read()
+            if data["automations"].pop(automation_id, None) is None:
+                return False
+            self._write(data)
+            return True
 
     def update_win32(self, automation_id: str, change) -> dict | None:
         """Apply ``change(record) -> record`` under the lock: the timer and a sign-in may
