@@ -28,7 +28,8 @@ CHUNK = 1024 * 1024
 RESERVE_STEP = 256 * 1024 * 1024
 MSI_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
 EXE_MAGIC = b"MZ"
-# A server that sends a byte now and then would hold a job and its disk forever.
+# A server that sends a byte now and then would hold a job and its disk forever. The
+# deadline covers the whole exchange, from connecting to the last byte of the body.
 DEADLINE_SECONDS = 4 * 3600
 
 
@@ -118,21 +119,75 @@ def _inner_ipv4(
     return address
 
 
-class _GuardedBackend(httpcore.SyncBackend):
-    """Connects only to an address the guard accepted; TLS still checks the host name."""
+def _within(deadline: float | None, timeout: float | None, error: type[Exception]):
+    """``timeout`` shortened to what is left before ``deadline``; ``error`` once it passed."""
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise error("past the deadline of the download")
+    return left if timeout is None else min(timeout, left)
 
-    def __init__(self, guard: AddressGuard) -> None:
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """A connection whose every read and write ends by the deadline of the whole exchange.
+
+    httpx only bounds each read: interim (1xx) answers, redirects or headers sent a few
+    bytes at a time would each start a new read timeout, before the body loop that checks
+    the deadline is ever reached.
+    """
+
+    def __init__(self, inner: httpcore.NetworkStream, deadline: float) -> None:
+        self._inner = inner
+        self._deadline = deadline
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        timeout = _within(self._deadline, timeout, httpcore.ReadTimeout)
+        return self._inner.read(max_bytes, timeout)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, _within(self._deadline, timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        timeout = _within(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = self._inner.start_tls(ssl_context, server_hostname, timeout)
+        return _DeadlineStream(stream, self._deadline)
+
+    def get_extra_info(self, info: str):
+        return self._inner.get_extra_info(info)
+
+
+class _GuardedBackend(httpcore.SyncBackend):
+    """Connects only to an address the guard accepted; TLS still checks the host name.
+
+    With a ``deadline`` (a ``time.monotonic()`` value), connecting, sending and receiving
+    all end by it, whatever the server sends meanwhile.
+    """
+
+    def __init__(self, guard: AddressGuard, deadline: float | None = None) -> None:
         self._guard = guard
+        self._deadline = deadline
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         address = self._guard.pick(host, port)
-        return super().connect_tcp(address, port, timeout, local_address, socket_options)
+        timeout = _within(self._deadline, timeout, httpcore.ConnectTimeout)
+        stream = super().connect_tcp(address, port, timeout, local_address, socket_options)
+        return stream if self._deadline is None else _DeadlineStream(stream, self._deadline)
 
 
 def guarded_transport(
-    allowed: Iterable[Network | str] = (), resolve: Resolver | None = None
+    allowed: Iterable[Network | str] = (),
+    resolve: Resolver | None = None,
+    deadline: float | None = None,
 ) -> httpx.HTTPTransport:
-    """An HTTP transport whose every connection goes through :class:`AddressGuard`."""
+    """An HTTP transport whose every connection goes through :class:`AddressGuard`.
+
+    ``deadline`` (a ``time.monotonic()`` value) bounds the whole exchange: connections,
+    headers, interim answers, redirects and body.
+    """
     transport = httpx.HTTPTransport()
     # httpx has no public hook for this; tests/test_download.py proves it is in effect.
     # A new httpx without this attribute must stop the downloads, not let them through
@@ -140,7 +195,7 @@ def guarded_transport(
     pool = getattr(transport, "_pool", None)
     if pool is None or not hasattr(pool, "_network_backend"):
         raise RuntimeError("the download guard cannot be set on this version of httpx")
-    pool._network_backend = _GuardedBackend(AddressGuard(allowed, resolve))
+    pool._network_backend = _GuardedBackend(AddressGuard(allowed, resolve), deadline)
     return transport
 
 
@@ -223,7 +278,7 @@ def download(
                 # Not compressed: a few KB read could otherwise unpack into a piece of
                 # many MB before the size checks below see it. Installers gain nothing.
                 headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
-                transport=transport or guarded_transport(allowed_networks),
+                transport=transport or guarded_transport(allowed_networks, deadline=deadline),
                 # A proxy from the environment would make the request, unchecked.
                 trust_env=False,
             ) as client,
@@ -265,6 +320,11 @@ def download(
                         progress(size, total)
                     if time.monotonic() > deadline:
                         raise DownloadError("error.download_slow")
+    except httpx.TimeoutException as exc:
+        tmp.unlink(missing_ok=True)
+        if time.monotonic() > deadline:
+            raise DownloadError("error.download_slow") from exc
+        raise DownloadError("error.download_failed", type(exc).__name__) from exc
     except httpx.HTTPError as exc:
         tmp.unlink(missing_ok=True)
         raise DownloadError("error.download_failed", type(exc).__name__) from exc

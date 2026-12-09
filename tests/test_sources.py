@@ -121,7 +121,7 @@ def test_the_real_transport_is_the_download_guard(monkeypatch):
     seen = []
     monkeypatch.setattr(
         "iafd.sources.fetch.guarded_transport",
-        lambda allowed=(): (
+        lambda allowed=(), deadline=None: (
             seen.append(tuple(allowed)) or httpx.MockTransport(lambda r: httpx.Response(200))
         ),
     )

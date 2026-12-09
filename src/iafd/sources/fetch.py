@@ -47,7 +47,9 @@ class Fetcher:
         self._transport = transport
         self._allowed = tuple(allowed_networks)
 
-    def _client(self, hosts: Iterable[str] | None, headers: dict | None) -> httpx.Client:
+    def _client(
+        self, hosts: Iterable[str] | None, headers: dict | None, stop: float | None = None
+    ) -> httpx.Client:
         def check(request: httpx.Request) -> None:
             check_url(str(request.url), hosts)  # redirects too
 
@@ -55,7 +57,7 @@ class Fetcher:
             follow_redirects=True,
             timeout=TIMEOUT,
             headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity", **(headers or {})},
-            transport=self._transport or guarded_transport(self._allowed),
+            transport=self._transport or guarded_transport(self._allowed, deadline=stop),
             trust_env=False,
             event_hooks={"request": [check]},
         )
@@ -66,7 +68,10 @@ class Fetcher:
         check_url(url, hosts)
         stop = time.monotonic() + deadline
         try:
-            with self._client(hosts, headers) as client, client.stream("GET", url) as response:
+            with (
+                self._client(hosts, headers, stop) as client,
+                client.stream("GET", url) as response,
+            ):
                 if response.status_code == 404:
                     raise SourceError("error.source_not_found")
                 if response.status_code >= 400:
@@ -82,6 +87,10 @@ class Fetcher:
                     if time.monotonic() > stop:
                         raise SourceError("error.download_slow")
                     sink(chunk)
+        except httpx.TimeoutException as exc:
+            if time.monotonic() > stop:
+                raise SourceError("error.download_slow") from exc
+            raise SourceError("error.source_failed", type(exc).__name__) from exc
         except httpx.HTTPError as exc:
             raise SourceError("error.source_failed", type(exc).__name__) from exc
 
@@ -107,7 +116,7 @@ class Fetcher:
         """The headers of ``url`` (any public host, over https)."""
         check_url(url)
         try:
-            with self._client(None, None) as client:
+            with self._client(None, None, time.monotonic() + DEADLINE) as client:
                 response = client.head(url)
         except httpx.HTTPError as exc:
             raise SourceError("error.source_failed", type(exc).__name__) from exc

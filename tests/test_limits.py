@@ -1,9 +1,12 @@
 """Bounds on what an installer, a server, a device or Graph can make the tool spend."""
 
+import contextlib
 import os
+import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 import httpx
@@ -225,6 +228,76 @@ def test_a_download_in_small_pieces_still_reads_its_first_bytes_whole(tmp_path):
     )
 
     assert result.file_name.endswith(".msi") and result.size == 12
+
+
+@contextlib.contextmanager
+def interim_server(lifetime: float):
+    """A local server that answers ``102 Processing`` again and again, never the headers."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(lifetime)
+    stop = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        with conn:
+            try:
+                conn.recv(65536)
+                end = time.monotonic() + lifetime
+                while not stop.is_set() and time.monotonic() < end:
+                    conn.sendall(b"HTTP/1.1 102 Processing\r\n\r\n")
+                    stop.wait(0.05)
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(5)
+        listener.close()
+
+
+def test_the_deadline_covers_the_wait_for_the_headers(tmp_path, monkeypatch):
+    """Interim answers each start a new read timeout: only the deadline ends the wait."""
+    monkeypatch.setattr(download, "DEADLINE_SECONDS", 0.5)
+
+    with interim_server(lifetime=15) as port:
+        started = time.monotonic()
+        with pytest.raises(DownloadError) as refused:
+            download.download(
+                f"http://127.0.0.1:{port}/a.exe",
+                tmp_path,
+                10**6,
+                allowed_networks=["127.0.0.1/32"],
+            )
+        elapsed = time.monotonic() - started
+
+    assert refused.value.code == "error.download_slow"
+    assert elapsed < 5
+    assert not list(tmp_path.glob("*"))
+
+
+def test_the_guarded_transport_takes_the_deadline(monkeypatch):
+    seen = []
+
+    def guarded(allowed=(), resolve=None, deadline=None):
+        seen.append(deadline)
+        return httpx.MockTransport(lambda request: httpx.Response(200, content=b"x"))
+
+    monkeypatch.setattr(download, "guarded_transport", guarded)
+    from iafd.sources import fetch
+
+    monkeypatch.setattr(fetch, "guarded_transport", guarded)
+    before = time.monotonic()
+    fetch.Fetcher().get("https://a.example/", {"a.example"}, 10)
+
+    assert len(seen) == 1 and seen[0] is not None
+    assert before < seen[0] <= time.monotonic() + fetch.DEADLINE
 
 
 # ------------------------------------------- uploads
