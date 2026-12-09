@@ -321,6 +321,20 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.mouse.move(0, 0);
   await shot("32-notifications");
 
+  // 33. A new automated application: the winget catalog searched, Firefox picked, the language from the preferred ones.
+  await page.goto(`${base}/#/automations/new`);
+  await page.locator("main input[type=search]").fill("firefox");
+  await page.locator(`main button:has-text("Mozilla Firefox (en-US)")`).click();
+  await page.waitForSelector("main select >> nth=2");
+  await page.mouse.move(0, 0);
+  await shot("33-automated-new");
+
+  // 34. An automated application waiting for a confirmation: its file now comes from another site.
+  await page.goto(`${base}/#/automations/notepad-plus-plus-3f2a9c1d`);
+  await page.waitForSelector("main #auto-pending-title");
+  await page.mouse.move(0, 0);
+  await shot("34-automated-app");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);

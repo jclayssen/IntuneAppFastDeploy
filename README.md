@@ -849,7 +849,21 @@ The **Automations** tab lists what the tool does on its own. Today that is the t
 
 ### Automated applications
 
-An automated application follows a source (a winget package, the releases of a GitHub repository, or a fixed link of the vendor) and publishes each new version as a new version of its Intune application, to its pilot groups first. In this version the engine is in place but an automated application cannot yet be created from the page.
+An automated application follows a source (a winget package, the releases of a GitHub repository, or a fixed link of the vendor) and publishes each new version as a new version of its Intune application, to its pilot groups first.
+
+**Creating one.** On the Automations page, **New automated application**, or on the update screen of an application, *find its source*:
+
+1. Pick a source. In the winget catalog, type a name, a publisher or an Id: every word must match. winget lists some editions apart (Firefox, Firefox ESR, Developer Edition) and some languages apart (`Mozilla.Firefox.fr`): pick the edition, and the language is chosen from the **preferred languages** (set on the Automations page, such as `fr-FR, en-US`; an automation can have its own). Or give a GitHub repository and the pattern of its file (`*-x64.msi`), or a fixed link of the vendor.
+2. **Prepare**: the tool asks the source itself for its latest version (never a link sent by the page), downloads it, checks its SHA-256 and opens the usual review screen, filled from the installer and from what the source says. A panel shows the source, the version, the download site and the signer, and what is still missing.
+3. Publish it with **Follow this source** ticked. The site and the signer of this file are pinned, and what you changed from the proposal is kept for every later version.
+
+**The page of an automated application** shows its source, its application in Intune, the version published, what is pinned, and its latest version with its state: *Up to date*, *Waiting* (too recent), *Ready to publish*, *Needs you*, *Blocked*, *In pilot* or *Error*. **Confirm** accepts another download site, a renewed certificate, or a file the source gives no SHA-256 for. **Open the latest version** opens the review of that version, to complete what is missing. It also sets the preferred languages, the days in pilot, the installs needed, the failures allowed, the age of a version and the versions published a day. **Forget** stops following the source and leaves the application in Intune as it is. On the update screen of an automated application, **Prepare its latest version** needs no link.
+
+<img src="docs/screenshots/en/33-automated-new.png" alt="New automated application: the winget catalog searched for firefox, Firefox picked, its edition and its language chosen from the preferred languages" width="780">
+
+<img src="docs/screenshots/en/34-automated-app.png" alt="An automated application waiting for a confirmation: its new version comes from another download site" width="780">
+
+How it then runs:
 
 - **Each day, at the daily time**, without a token, the tool asks the source for its latest version. A newer one is downloaded, checked and read, and its form is filled: from the installer, from what the source says (silent switches, scope, MSI product code, uninstall entry), and from the settings a person gave once. The file is then deleted.
 - **The checks always apply** and no setting turns them off:
@@ -1166,7 +1180,7 @@ Outside `environment:`, three other lines of `docker-compose.yml` can be adapted
 
 ## Privacy and security
 
-- **No telemetry.** The tool contacts only Microsoft (sign-in, Microsoft Graph, the Azure storage Intune designates for the upload), the download links you give it, and the notification channels you set.
+- **No telemetry.** The tool contacts only Microsoft (sign-in, Microsoft Graph, the Azure storage Intune designates for the upload), the download links you give it, the notification channels you set, and for [automated applications](#automated-applications) their sources: the winget catalog (`cdn.winget.microsoft.com`), its manifests on `raw.githubusercontent.com`, the GitHub API (`api.github.com`) and the vendors' sites they point to.
 - **Nothing about your tenant leaves your machine or is stored in this repository.** Your identifiers live in your own copy of `docker-compose.yml`, and your groups in your `config` folder.
 - **No password or secret is stored.** Sign-in uses the authorization code flow with PKCE; tokens stay in memory. The credentials of the notifications, when you set them, are read from the environment or a Docker secret each time they are used: never written to `config`, to the log or to the page, which only says *configured* or *not configured*.
 - **The server's log holds no sign-in data.** Each request is logged with its method, path and response status, never with its query string: the authorization code and the account identifiers Microsoft sends back at sign-in are not written to `docker compose logs`.

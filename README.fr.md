@@ -851,7 +851,21 @@ L'onglet **Automatisations** liste ce que l'outil fait tout seul. Aujourd'hui, c
 
 ### Applications automatisées
 
-Une application automatisée suit une source (un paquet winget, les publications d'un dépôt GitHub, ou un lien fixe de l'éditeur) et publie chaque nouvelle version comme une nouvelle version de son application Intune, d'abord sur ses groupes pilotes. Dans cette version, le moteur est en place, mais une application automatisée ne peut pas encore être créée depuis la page.
+Une application automatisée suit une source (un paquet winget, les publications d'un dépôt GitHub, ou un lien fixe de l'éditeur) et publie chaque nouvelle version comme une nouvelle version de son application Intune, d'abord sur ses groupes pilotes.
+
+**En créer une.** Sur la page Automatisations, **Nouvelle application automatisée**, ou sur l'écran de mise à jour d'une application, *la trouver dans winget, sur GitHub ou par un lien* :
+
+1. Choisissez une source. Dans le catalogue winget, tapez un nom, un éditeur ou un Id : chaque mot doit correspondre. winget liste à part certaines éditions (Firefox, Firefox ESR, Developer Edition) et certaines langues (`Mozilla.Firefox.fr`) : choisissez l'édition, la langue est choisie d'après les **langues préférées** (réglées sur la page Automatisations, par exemple `fr-FR, en-US` ; une automatisation peut avoir les siennes). Ou donnez un dépôt GitHub et le motif de son fichier (`*-x64.msi`), ou un lien fixe de l'éditeur.
+2. **Préparer** : l'outil demande lui-même à la source sa dernière version (jamais un lien envoyé par la page), la télécharge, contrôle son SHA-256 et ouvre l'écran de revue habituel, rempli d'après l'installeur et ce que dit la source. Un encadré montre la source, la version, le site de téléchargement et le signataire, et ce qui manque encore.
+3. Publiez-la avec **Suivre cette source** cochée. Le site et le signataire de ce fichier sont épinglés, et ce que vous avez changé par rapport à la proposition est gardé pour toutes les versions suivantes.
+
+**La page d'une application automatisée** montre sa source, son application dans Intune, la version publiée, ce qui est épinglé, et sa dernière version avec son état : *À jour*, *En attente* (trop récente), *Prête à publier*, *A besoin de vous*, *Bloquée*, *En pilote* ou *Erreur*. **Confirmer** accepte un autre site de téléchargement, un certificat renouvelé, ou un fichier pour lequel la source ne donne pas de SHA-256. **Ouvrir la dernière version** ouvre la revue de cette version, pour compléter ce qui manque. On y règle aussi les langues préférées, les jours en pilote, les installations nécessaires, les échecs tolérés, l'âge d'une version et le nombre de versions publiées par jour. **Oublier** arrête de suivre la source et laisse l'application dans Intune telle qu'elle est. Sur l'écran de mise à jour d'une application automatisée, **Préparer sa dernière version** ne demande pas de lien.
+
+<img src="docs/screenshots/fr/33-automated-new.png" alt="Nouvelle application automatisée : le catalogue winget cherché pour firefox, Firefox choisi, son édition et sa langue choisie d'après les langues préférées" width="780">
+
+<img src="docs/screenshots/fr/34-automated-app.png" alt="Une application automatisée qui attend une confirmation : sa nouvelle version vient d'un autre site de téléchargement" width="780">
+
+Comment elle tourne ensuite :
 
 - **Chaque jour, à l'heure quotidienne**, sans jeton, l'outil demande à la source sa dernière version. Une version plus récente est téléchargée, contrôlée et lue, et son formulaire est rempli : depuis l'installeur, depuis ce que dit la source (commutateurs silencieux, portée, code produit MSI, entrée de désinstallation), et depuis les réglages donnés une fois par une personne. Le fichier est ensuite supprimé.
 - **Les contrôles s'appliquent toujours**, aucun réglage ne les désactive :
@@ -1168,7 +1182,7 @@ En dehors de `environment:`, trois autres lignes de `docker-compose.yml` peuvent
 
 ## Confidentialité et sécurité
 
-- **Aucune télémétrie.** L'outil ne contacte que Microsoft (connexion, Microsoft Graph, le stockage Azure désigné par Intune pour l'envoi), les liens de téléchargement que vous lui donnez, et les canaux de notification que vous définissez.
+- **Aucune télémétrie.** L'outil ne contacte que Microsoft (connexion, Microsoft Graph, le stockage Azure désigné par Intune pour l'envoi), les liens de téléchargement que vous lui donnez, les canaux de notification que vous définissez et, pour les [applications automatisées](#applications-automatisées), leurs sources : le catalogue winget (`cdn.winget.microsoft.com`), ses manifestes sur `raw.githubusercontent.com`, l'API GitHub (`api.github.com`) et les sites des éditeurs vers lesquels elles pointent.
 - **Rien de votre tenant ne quitte votre machine ni n'est stocké dans ce dépôt.** Vos identifiants sont dans votre propre copie de `docker-compose.yml`, et vos groupes dans votre dossier `config`.
 - **Aucun mot de passe ni secret n'est stocké.** La connexion utilise le flux par code d'autorisation avec PKCE ; les jetons restent en mémoire. Les identifiants des notifications, quand vous les définissez, sont lus dans l'environnement ou un secret Docker à chaque utilisation : jamais écrits dans `config`, dans le journal ni sur la page, qui dit seulement *configuré* ou *non configuré*.
 - **Le journal du serveur ne contient aucune donnée de connexion.** Chaque requête y est notée avec sa méthode, son chemin et le code de réponse, jamais avec ses paramètres : le code d'autorisation et les identifiants de compte que Microsoft renvoie à la connexion ne sont pas écrits dans `docker compose logs`.

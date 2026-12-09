@@ -5,6 +5,7 @@
 import { api, busy, button, currentScreen, drawNav, errorBox, field, h, input, select, setRoute, show, t, table, when } from "./app.js";
 import { alertsSummary } from "./alerts.js";
 import { flashBox } from "./scripts.js";
+import { automatedPanel } from "./win32.js";
 
 const STATUS = {
   ok: ["ok", "auto.status_ok"],
@@ -220,14 +221,22 @@ export async function showAutomations(flash = null) {
   show(h("div", { class: "head" }, h("h1", {}, t("auto.title"))), h("p", { class: "hint" }, t("auto.intro")), body);
   try {
     // The notifications are a side panel: the page still opens if they cannot be read.
-    const [page, history, alerts] = await Promise.all([
+    const [page, history, alerts, apps] = await Promise.all([
       api("GET", "/api/automations"),
       api("GET", "/api/automations/runs?limit=50"),
       api("GET", "/api/alerts").catch(() => null),
+      api("GET", "/api/automations/win32").catch(() => ({ items: [] })),
     ]);
     if (screen !== currentScreen()) return;
     body.replaceChildren(
-      ...[flashBox(flash), timerPanel(page), listPanel(page.automations), alertsSummary(alerts), historyPanel(history.runs, page.automations)].filter(Boolean),
+      ...[
+        flashBox(flash),
+        timerPanel(page),
+        automatedPanel(apps, page.settings),
+        listPanel(page.automations),
+        alertsSummary(alerts),
+        historyPanel(history.runs, page.automations),
+      ].filter(Boolean),
     );
   } catch (error) {
     if (screen === currentScreen()) body.replaceChildren(errorBox(error));
