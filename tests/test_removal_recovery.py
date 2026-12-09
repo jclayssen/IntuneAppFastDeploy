@@ -362,7 +362,7 @@ def test_intune_is_read_again_only_after_a_few_minutes(client):
 
 def test_the_rules_of_the_folder_are_shown_when_intune_cannot_be_read(client, caplog):
     rule_id = create_rule(client)
-    client.app.state.intune.refuse_app_list = True
+    client.app.state.intune.refuse_win32_list = True
     body = removals(client)
     assert [rule["id"] for rule in body["rules"]] == [rule_id]
     assert body["recovery_error"] == "error.graph"
@@ -376,14 +376,14 @@ def test_the_rules_of_the_folder_are_shown_when_intune_cannot_be_read(client, ca
     entry = session_data(client)["removals_recovered"]
     assert 0 < entry["until"] - time.time() <= 60
     entry["until"] = 0
-    intune.refuse_app_list = False
+    intune.refuse_win32_list = False
     assert removals(client)["recovery_error"] == ""
 
 
 def test_a_check_that_cannot_read_intune_is_not_complete(client, caplog):
     intune = client.app.state.intune
     create_rule(client)
-    intune.refuse_app_list = True
+    intune.refuse_win32_list = True
     sign_in(client, days_later=2)
     sweeper = client.app.state.removal_sweeper
     assert sweeper.last_done is None  # the next sign-in tries again

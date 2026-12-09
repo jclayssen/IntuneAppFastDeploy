@@ -5,6 +5,10 @@ day, or of the one who clicks **Run now** on the Automations page; an automation
 to the tool's own identity is also run by the timer with it (``run_app``). Attached to
 the automation store (``attach``), a check can be switched off, remembers when it last
 completed across restarts, and records each run.
+
+A sign-in starts a check only once the person proved an Intune role (``prove``, given by
+the registry). Intune refusing a request during a run (401 or 403) never counts as a
+completed check: the day's gate stays open for the next administrator who signs in.
 """
 
 from __future__ import annotations
@@ -39,6 +43,11 @@ def _iso(at: float) -> str:
     return datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def refused(exc: BaseException) -> bool:
+    """Intune refused the request: the person lacks a role, not the request its form."""
+    return isinstance(exc, GraphError) and exc.status in (401, 403)
+
+
 def reason(exc: Exception) -> str:
     """What a log line may say about an error: Graph codes, never a token."""
     if isinstance(exc, GraphError):
@@ -63,6 +72,8 @@ class DailyCheck:
         self.automation_id = ""
         self.automations: AutomationStore | None = None
         self.on_run: Callable[[dict], None] | None = None
+        # Whether a person who just signed in holds the Intune role the check needs.
+        self.prove: Callable[[Session], bool] | None = None
         self._lock = threading.Lock()
 
     def attach(
@@ -70,12 +81,15 @@ class DailyCheck:
         automation_id: str,
         store: AutomationStore,
         on_run: Callable[[dict], None] | None = None,
+        prove: Callable[[Session], bool] | None = None,
     ) -> None:
         """Keep the switch, the last completed check and the runs in the automation store;
-        ``on_run`` is told of each run once it is over (the notifications)."""
+        ``on_run`` is told of each run once it is over (the notifications); ``prove`` says
+        whether a person who signs in holds the Intune role the check needs."""
         self.automation_id = automation_id
         self.automations = store
         self.on_run = on_run
+        self.prove = prove
 
     def enabled(self) -> bool:
         if self.automations is None:
@@ -109,6 +123,8 @@ class DailyCheck:
         """Start a check for this new session when one is due; True when it started."""
         if missing_permissions(self.feature, session.permissions) or not self.enabled():
             return False
+        # The role is proven in the check's own thread (``_proven_check``): a sign-in never
+        # waits for Intune.
         return self._start(session, "sign_in", daily=True) == "started"
 
     def run_now(self, session: Session) -> str:
@@ -167,12 +183,37 @@ class DailyCheck:
                 return "not_due"
             self.running = True
         try:
-            self.start(lambda: self._check(session, trigger))
+            if trigger == "sign_in":
+                self.start(lambda: self._proven_check(session, trigger))
+            else:
+                self.start(lambda: self._check(session, trigger))
         except Exception:
             with self._lock:
                 self.running = False
             raise
         return "started"
+
+    def _holds_role(self, session: Session) -> bool:
+        if self.prove is None:
+            return True
+        try:
+            return self.prove(session)
+        except Exception:
+            self.logger.exception("The Intune role of %s could not be proven", session.login)
+            return False
+
+    def _proven_check(self, session: Session, trigger: str) -> None:
+        """A check started by a sign-in: first the person's Intune role, in this thread."""
+        if self._holds_role(session):
+            self._check(session, trigger)
+            return
+        self.logger.warning(
+            "%s check not started: %s holds no Intune role for it; the next sign-in tries again",
+            self.subject,
+            session.login,
+        )
+        with self._lock:
+            self.running = False
 
     def _check(self, session: Session, trigger: str = "sign_in") -> None:
         started = self.clock()
@@ -180,7 +221,13 @@ class DailyCheck:
         result = "error"
         count = 0
         try:
-            outcome = self.run(session)
+            try:
+                outcome = self.run(session)
+            except GraphError as exc:
+                if not refused(exc):
+                    raise
+                # Nothing is kept of it: the next administrator who signs in tries again.
+                outcome = self.refused_run(exc, session.login, [])
             completed = outcome.completed
             count = len(outcome.ended)
             result = "done" if completed else "incomplete"
@@ -253,5 +300,27 @@ class DailyCheck:
             "the next sign-in tries again",
             self.subject,
             exc.code,
+        )
+        return SweepResult(False, ended)
+
+    def refused_item(self, exc: GraphError, login: str, item: object) -> None:
+        """Intune refused one item to the person the check runs for (its scope may leave
+        that item out): the item waits for the next sign-in, the run goes on."""
+        self.logger.warning(
+            "%s %s: Intune refused %s (%s); the next sign-in tries it again",
+            self.subject,
+            item,
+            login,
+            reason(exc),
+        )
+
+    def refused_run(self, exc: GraphError, login: str, ended: list[dict]) -> SweepResult:
+        """Intune refused the person the check runs for: stop, not completed, nothing
+        more written; the next sign-in tries again."""
+        self.logger.warning(
+            "%s check stopped: Intune refused %s (%s); the next sign-in tries again",
+            self.subject,
+            login,
+            reason(exc),
         )
         return SweepResult(False, ended)

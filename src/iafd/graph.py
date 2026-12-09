@@ -333,6 +333,11 @@ class Graph:
         """One policy id at most; Intune answers it only to a person whose role covers them."""
         return self.peek("/deviceManagement/deviceCompliancePolicies")
 
+    def effective_permissions(self) -> dict:
+        """The Intune resource actions the person's roles allow, over the whole tenant
+        (``scope=''``): ``{"value": [rolePermission]}``."""
+        return self.request("GET", "/deviceManagement/getEffectivePermissions(scope='')")
+
     def compliance_policy(self, policy_id: str) -> dict:
         path = f"/deviceManagement/deviceCompliancePolicies/{safe_id(policy_id)}"
         return self.request("GET", path)

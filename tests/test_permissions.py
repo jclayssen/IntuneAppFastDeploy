@@ -54,6 +54,8 @@ def test_each_section_names_the_permissions_it_needs():
         },
         # Automated applications publish with the base permissions alone.
         "automated_apps": {"available": True, "missing": []},
+        # Reading the person's Intune roles, for the write proof (``intunerole``).
+        "write_proof": {"available": False, "missing": ["DeviceManagementRBAC.Read.All"]},
     }
 
 

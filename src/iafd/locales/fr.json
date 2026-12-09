@@ -282,6 +282,8 @@
   "error.graph": "Intune a refusé la requête",
   "error.graph_forbidden": "Votre compte n'a pas les droits pour cette action dans Intune",
   "error.intune_role_required": "Votre compte n'a aucun rôle Intune qui couvre cette section : demandez-en un à un administrateur Intune",
+  "error.write_role_required": "Votre rôle Intune ne permet pas de publier et d'affecter dans cette section, ce que demande ce changement : demandez-en un qui le permet à un administrateur Intune",
+  "error.write_role_unproven": "L'outil ne peut pas savoir si votre rôle Intune permet de publier et d'affecter : un administrateur doit indiquer qui peut modifier les automatisations dans AUTOMATION_ADMINS, ou accorder l'autorisation déléguée DeviceManagementRBAC.Read.All",
   "error.not_win32": "Ce n'est pas une application Win32",
   "error.app_confirm": "Le nom tapé n'est pas celui de l'application",
   "error.app_is_removal": "Cette application appartient à une règle de désinstallation : terminez la règle depuis l'onglet Désinstallations",

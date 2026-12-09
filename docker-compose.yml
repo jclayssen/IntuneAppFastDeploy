@@ -36,6 +36,11 @@ services:
       # Les sections facultatives n'ont pas de réglage ici : chacune s'ouvre quand son
       # autorisation est accordée sur l'inscription d'application Entra (README).
       # ALLOWED_USERS: "first@example.com,second@example.com"
+      # Who may change the automations and the notifications (README, "Who can change the
+      # automations"): Entra object IDs, preferred to sign-in names, which can be renamed.
+      # Qui peut modifier les automatisations et les notifications : ID d'objet Entra, plutôt
+      # que des identifiants de connexion, qui peuvent être renommés.
+      # AUTOMATION_ADMINS: "00000000-0000-0000-0000-000000000000"
       # MAX_DOWNLOAD_MB: "8192"
       # Downloads and publications running at once, everyone together.
       # Téléchargements et publications en cours à la fois, pour tout le monde.

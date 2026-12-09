@@ -212,6 +212,7 @@ def register(
     web: Win32Web,
     current: Callable[[Request], Session],
     apps_role: Callable[[Session], Session],
+    write_role: Callable[[Session], Session],
     start_analysis: Callable[..., Job],
     updatable_app: Callable[[Session, str], None],
 ) -> None:
@@ -231,13 +232,13 @@ def register(
 
     @app.get("/api/automations/win32")
     def win32_list(request: Request) -> dict:
-        current(request)
+        apps_role(current(request))
         records = web.store.win32_records()
         return {"items": [web.public(key, value) for key, value in records.items()]}
 
     @app.get("/api/automations/win32/{automation_id}")
     def win32_get(request: Request, automation_id: str) -> dict:
-        current(request)
+        apps_role(current(request))
         return web.public(automation_id, web.record(automation_id))
 
     @app.post("/api/automations/win32/start")
@@ -269,7 +270,7 @@ def register(
 
     @app.put("/api/automations/win32/{automation_id}")
     def win32_update(request: Request, automation_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
-        apps_role(current(request))
+        write_role(current(request))
         web.record(automation_id)
         allowed = {"name", "languages", "rollout", "guards"}
         if not isinstance(body, dict) or set(body) - allowed:
@@ -289,7 +290,7 @@ def register(
     def win32_confirm(request: Request, automation_id: str, body: dict = Body(default={})) -> dict:  # noqa: B008
         """A person accepts what the check could not: another site, a renewed certificate,
         a file the source gives no SHA-256 for. The next sign-in publishes it."""
-        apps_role(current(request))
+        write_role(current(request))
         web.record(automation_id)
         seen = body if isinstance(body, dict) else {}
 
@@ -324,7 +325,7 @@ def register(
     @app.delete("/api/automations/win32/{automation_id}")
     def win32_forget(request: Request, automation_id: str) -> dict:
         """Forget the automation; the application stays in Intune as it is."""
-        apps_role(current(request))
+        write_role(current(request))
         web.record(automation_id)
         web.store.forget(automation_id)
         return {"ok": True}

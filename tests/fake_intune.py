@@ -14,6 +14,8 @@ import uuid
 
 import httpx
 
+from iafd.intunerole import WRITE_ACTIONS
+
 BASE = "https://graph.test/beta"
 STORAGE = "https://fakeaccount.blob.core.windows.net/container/blob?sig=abc"
 
@@ -52,10 +54,23 @@ class FakeIntune:
         self.refuse_group_delete = False  # DELETE of a group answers 403
         self.refuse_group_read = False  # GET of a group answers 403
         self.refuse_app_list = False  # the list of applications answers 503
+        # Only the list of Win32 apps ($filter) answers 503: the role proof still reads one id.
+        self.refuse_win32_list = False
         # The signed-in person holds no Intune role: every Intune request answers 403
         # (Entra, /groups and /devices, still answers).
         self.no_intune_role = False
+        # What getEffectivePermissions says the person's roles allow and take away: by
+        # default every action the write proof asks for (a read-only role lists fewer).
+        self.role_actions: list[str] = [
+            action for actions in WRITE_ACTIONS.values() for action in actions
+        ]
+        self.denied_actions: list[str] = []
+        self.refuse_effective_permissions = False  # getEffectivePermissions answers 403
+        self.refuse_app_create = False  # POST of an application answers 403
         self.refuse_app_delete = False  # DELETE of an application answers 403
+        # Every request about these applications answers 403: a role whose scope covers
+        # the others only.
+        self.refused_apps: set[str] = set()
         self.refuse_app_patch = False  # PATCH of an application answers 403
         self.fail_assign = False  # assign of an application answers 500
         # updateRelationships answers 403 once this many went through (None: never).
@@ -698,10 +713,23 @@ class FakeIntune:
             return httpx.Response(200, json={"value": self.compliance_assignments[policy_id]})
         return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})
 
+    def _effective_permissions(self, request: httpx.Request) -> httpx.Response:
+        """The rolePermissions of the signed-in person over the whole tenant."""
+        assert request.method == "GET"
+        if self.refuse_effective_permissions:
+            return self._no_role()
+        actions = {
+            "allowedResourceActions": list(self.role_actions),
+            "notAllowedResourceActions": list(self.denied_actions),
+        }
+        return httpx.Response(200, json={"value": [{"resourceActions": [actions]}]})
+
     def _inventory(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/beta/deviceManagement")
         if path.startswith("/deviceHealthScripts"):
             return self._health(request, path.removeprefix("/deviceHealthScripts"))
+        if path == "/getEffectivePermissions(scope='')":
+            return self._effective_permissions(request)
         if path == "/windowsUpdateCatalogItems":
             return self._catalog(request)
         if path.startswith("/deviceCompliancePolicies"):
@@ -826,7 +854,7 @@ class FakeIntune:
         method = request.method
 
         if path == "" and method == "GET":
-            if self.refuse_app_list:
+            if self.refuse_app_list or (self.refuse_win32_list and "$filter" in request.url.params):
                 return httpx.Response(503, json={"error": {"code": "Unavailable", "message": ""}})
             return httpx.Response(
                 200,
@@ -838,6 +866,8 @@ class FakeIntune:
                     ]
                 },
             )
+        if path == "" and method == "POST" and self.refuse_app_create:
+            return self._no_role()
         if path == "" and method == "POST":
             for forbidden in ("id", "committedContentVersion", "isAssigned", "detectionRules"):
                 assert forbidden not in body, forbidden
@@ -857,6 +887,8 @@ class FakeIntune:
             )
         if app_id not in self.apps:
             return self._app_not_found(f"App with id '{app_id}' not found.")
+        if app_id in self.refused_apps:
+            return self._no_role()
         app = self.apps[app_id]
 
         if rest == "" and method == "GET":

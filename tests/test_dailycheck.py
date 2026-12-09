@@ -208,3 +208,77 @@ def test_a_session_that_cannot_be_named_still_gives_an_entry(tmp_path, monkeypat
     )
     probe.on_sign_in(make_session())
     assert told[0]["actor"] == "delegated:"
+
+
+class Refused(Probe):
+    """A check that meets Intune's refusal, as a person without the role would."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+
+    def run(self, session) -> SweepResult:
+        from iafd.graph import GraphError
+
+        self.runs += 1
+        raise GraphError(self.status, "Forbidden", "")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refusal_by_intune_leaves_the_day_s_gate_unspent(tmp_path, status):
+    store = AutomationStore(tmp_path)
+    probe = Refused(status)
+    probe.attach("removal_sweep", store)
+
+    assert probe.on_sign_in(make_session()) is True
+    assert probe.last_done is None
+    assert store.last_done("removal_sweep") is None
+    (run,) = store.runs(10)
+    assert run["result"] == "incomplete"
+    assert probe.on_sign_in(make_session()) is True, "the next sign-in tries again"
+    assert probe.runs == 2
+
+
+def test_the_role_of_a_sign_in_is_proven_in_the_check_s_thread_not_in_the_sign_in(tmp_path):
+    store = AutomationStore(tmp_path)
+    probe = Probe()
+    asked = []
+    started = []
+    probe.start = started.append  # the thread is not run yet
+    probe.attach("removal_sweep", store, prove=lambda session: asked.append(session.login) or False)
+
+    assert probe.on_sign_in(make_session()) is True
+    assert asked == []  # the sign-in itself never waits for Intune
+    assert probe.running is True
+
+    started[0]()  # the thread runs
+
+    assert asked == ["admin@example.com"]
+    assert probe.runs == 0 and probe.running is False
+    assert probe.last_done is None
+    assert store.runs(10) == []  # nothing ran: nothing to record
+
+
+def test_a_proof_that_fails_on_an_error_starts_no_check_either(tmp_path):
+    probe = Probe()
+
+    def broken(_session):
+        raise RuntimeError("no network")
+
+    probe.attach("removal_sweep", AutomationStore(tmp_path), prove=broken)
+    probe.on_sign_in(make_session())
+    assert probe.runs == 0 and probe.running is False
+
+
+def test_a_sign_in_with_an_intune_role_starts_the_check(tmp_path):
+    probe = Probe()
+    probe.attach("removal_sweep", AutomationStore(tmp_path), prove=lambda session: True)
+    assert probe.on_sign_in(make_session()) is True
+    assert probe.runs == 1
+
+
+def test_run_now_is_not_held_by_the_sign_in_proof(tmp_path):
+    """Run now's route proves the role itself, and answers the person when it fails."""
+    probe = Probe()
+    probe.attach("removal_sweep", AutomationStore(tmp_path), prove=lambda session: False)
+    assert probe.run_now(make_session()) == "started"

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from . import publish, removal, removalsync
 from .auth import AuthError, Session
 from .config import missing_permissions
-from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason
+from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason, refused
 from .graph import Graph, GraphError
 from .store import RemovalStore
 
@@ -29,10 +29,6 @@ class Inventory:
     groups: list[dict]
     owners: dict | None
     complete: bool
-
-
-class _Refused(Exception):
-    """Intune refused to delete a rule's application: someone with more rights must act."""
 
 
 class RemovalSweeper(DailyCheck):
@@ -95,16 +91,21 @@ class RemovalSweeper(DailyCheck):
                     if not removalsync.still_as_stored(graph, self.removals, rule, can_groups):
                         continue
                     entry = self._end(graph, session, rule)
-                except _Refused:
-                    return SweepResult(False, ended)
                 except AuthError as exc:  # every remaining rule would fail the same way
                     return self.signed_out(exc, ended)
+                except GraphError as exc:
+                    if refused(exc):  # its scope may leave only this rule out: go on
+                        self.refused_item(exc, session.login, rule.get("id"))
+                        skipped = True  # the rule waits for someone allowed to end it
+                    else:
+                        log.warning("removal rule %s not checked: %s", rule.get("id"), reason(exc))
+                    continue
                 except Exception as exc:  # one rule's error must not keep the others waiting
                     log.warning(
                         "removal rule %s not checked: %s",
                         rule.get("id"),
                         reason(exc),
-                        exc_info=not isinstance(exc, GraphError),
+                        exc_info=True,
                     )
                     continue
                 if entry is not None:
@@ -168,17 +169,5 @@ class RemovalSweeper(DailyCheck):
             # What was judged is no longer what is stored: the next check judges it again.
             log.info("removal rule %s changed during the check: kept", rule["id"])
             return None
-        try:
-            return publish.finish_removal(
-                graph, self.removals, current, session.login, automatic=True
-            )
-        except GraphError as exc:
-            if exc.status != 403:
-                raise
-            log.warning(
-                "removal rule %s: Intune refused to delete its application (%s); "
-                "the check stops until someone allowed to signs in",
-                rule["id"],
-                reason(exc),
-            )
-            raise _Refused from exc
+        # A refusal of Intune (401, 403) is judged by ``run``: this rule waits, the others go on.
+        return publish.finish_removal(graph, self.removals, current, session.login, automatic=True)

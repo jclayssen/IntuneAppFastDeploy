@@ -24,6 +24,10 @@ FEATURE_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "windows_versions": ("DeviceManagementConfiguration.Read.All",),
     # Automated Win32 applications: the base permissions publish and promote them.
     "automated_apps": (),
+    # Reading the person's Intune roles, for the write proof of the settings the
+    # automations replay later (``intunerole.require_write_role``). Not a section of the
+    # page: without it, and without AUTOMATION_ADMINS, those settings cannot be changed.
+    "write_proof": ("DeviceManagementRBAC.Read.All",),
 }
 # Sections that only make sense with others: they need those sections' permissions too.
 FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
@@ -83,6 +87,9 @@ class Settings:
     max_busy_jobs: int = 8
     default_language: str = "en"
     allowed_users: list[str] = field(default_factory=list)
+    # Sign-in names allowed to change what the automations do (``intunerole``). Empty:
+    # the person's Intune roles decide, read with DeviceManagementRBAC.Read.All.
+    automation_admins: list[str] = field(default_factory=list)
     session_hours: int = 12
     keep_versions: int = 2
     # Private networks a download link may reach anyway (a software share), as CIDR.
@@ -105,6 +112,11 @@ class Settings:
             default_language=env("DEFAULT_LANGUAGE", "en").strip().lower() or "en",
             allowed_users=[
                 user.strip().lower() for user in env("ALLOWED_USERS", "").split(",") if user.strip()
+            ],
+            automation_admins=[
+                user.strip().lower()
+                for user in env("AUTOMATION_ADMINS", "").split(",")
+                if user.strip()
             ],
             session_hours=int(env("SESSION_HOURS", "12")),
             download_allowed_networks=tuple(

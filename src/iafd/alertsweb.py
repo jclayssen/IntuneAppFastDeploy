@@ -46,6 +46,7 @@ def register(
     current: Callable[[Request], Session],
     make_graph: Callable[[Session], Graph],
     notifier: Notifier,
+    write_role: Callable[[Session, str], Session],
 ) -> None:
     tests: dict[str, deque[float]] = {}
     tests_lock = threading.Lock()
@@ -75,7 +76,9 @@ def register(
 
     @app.put("/api/alerts")
     def alert_settings(request: Request, body: Any = Body(...)) -> dict:  # noqa: B008
-        session = require_intune_role(current(request), make_graph, "apps")
+        # The channels and events decide who hears of what the automations do with nobody
+        # signed in: a write role, not only a read one.
+        session = write_role(current(request), "apps")
         notifier.update_settings(body, session.login, _now_iso())
         # Who switched a channel off, or sent the alerts elsewhere, is worth a line.
         log.warning("Notification settings changed by %s", session.login)

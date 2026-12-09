@@ -388,24 +388,23 @@ def test_an_empty_inventory_does_not_complete_the_check(client, caplog):
     assert warning.getMessage().startswith("removal check not completed: the inventory is empty")
 
 
-def test_a_refused_deletion_stops_the_check_without_completing_it(client):
+def test_a_refused_deletion_does_not_stop_the_next_rule(client):
     intune = client.app.state.intune
+    sweeper = client.app.state.removal_sweeper
     first = create_rule(client)
     second = create_rule(client, "TeamViewer")
     sync(client)
-    assigned = {rule_id: list(intune.assignments[rule_id]) for rule_id in (first, second)}
-    assert assigned[first] and assigned[second]
-    intune.refuse_app_delete = True
+    refused, good = (rule["id"] for rule in sweeper.removals.all())
+    assigned = list(intune.assignments[refused])
+    assert assigned
+    intune.refused_apps = {refused}  # the first rule met is refused
     sign_in(client)
     listed = client.get("/api/removals").json()
-    assert sorted(rule["id"] for rule in listed["rules"]) == sorted([first, second])
-    assert listed["ended"] == []
-    assert client.app.state.removal_sweeper.last_done is None
-    # The check stopped at the first refusal: the second rule was not tried.
-    assert [call for call in intune.calls if call[0] == "DELETE"] == [("DELETE", f"/{first}")]
-    # The refused application targets its devices again, as its rule says.
-    assert {rule_id: intune.assignments[rule_id] for rule_id in assigned} == assigned
-    assert intune.apps[first]["isAssigned"] is True
+    assert [rule["id"] for rule in listed["rules"]] == [refused]
+    assert [entry["id"] for entry in listed["ended"]] == [good]
+    assert sweeper.last_done is None  # the refused rule waits for the next sign-in
+    assert {first, second} == {refused, good}
+    assert good not in intune.apps and intune.assignments[refused] == assigned
 
 
 def test_a_refused_group_deletion_does_not_stop_the_check(client):
@@ -438,10 +437,15 @@ def test_a_session_ended_during_a_check_stops_it_without_completing_it(
     def signed_out(_session):
         raise AuthError("error.session_expired")
 
+    read = sweeper.read_inventory
     if moment == "before the inventory":
-        monkeypatch.setattr(auth, "token", signed_out)
+        # After the role proof of the sign-in, which reads Intune with the same token.
+        def sign_out_then_read(session):
+            monkeypatch.setattr(auth, "token", signed_out)
+            return read(session)
+
+        sweeper.read_inventory = sign_out_then_read
     else:
-        read = sweeper.read_inventory
 
         def read_then_sign_out(session):
             inventory = read(session)

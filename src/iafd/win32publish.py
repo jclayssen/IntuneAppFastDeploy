@@ -31,7 +31,7 @@ from .alerts import Alert
 from .appmodel import FormError
 from .auth import AuthError, Session
 from .automationstore import AutomationStore
-from .dailycheck import DailyCheck, SweepResult, reason
+from .dailycheck import DailyCheck, SweepResult, reason, refused
 from .download import DownloadError, DownloadResult
 from .graph import Graph, GraphError
 from .jobs import Job
@@ -92,6 +92,13 @@ class Win32Publisher(DailyCheck):
                     )
                 except AuthError as exc:
                     return self.signed_out(exc, ended)
+                except GraphError as exc:
+                    if refused(exc):  # its scope may leave only this one out: go on
+                        self.refused_item(exc, session.login, automation_id)
+                    else:
+                        log.warning("automation %s not run: %s", automation_id, reason(exc))
+                    completed = False
+                    continue
                 except Exception as exc:
                     log.warning("automation %s not run: %s", automation_id, reason(exc))
                     completed = False
@@ -157,6 +164,10 @@ class Win32Publisher(DailyCheck):
         try:
             return self._publish(automation_id, record, graph, login, job, app)
         except (FormError, GraphError, DownloadError, StoreError) as exc:
+            if refused(exc):
+                # The person lacks the role, the version is fine: nothing is written, and
+                # the run stops (``run``) so the next sign-in publishes it.
+                raise
             code = str(getattr(exc, "code", "") or exc)
             if not code.startswith("error."):
                 code = "error.publish_failed"

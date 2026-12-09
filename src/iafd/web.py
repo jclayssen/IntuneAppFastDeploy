@@ -53,7 +53,7 @@ from .automationstore import AutomationStore
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
 from .graph import Graph, GraphError
-from .intunerole import require_intune_role
+from .intunerole import holds_intune_role, require_intune_role, require_write_role
 from .jobs import (
     MIN_FREE_BYTES,
     Job,
@@ -281,6 +281,11 @@ def create_app(
         """Refuse a person Intune does not let read its apps (see ``intunerole``)."""
         return require_intune_role(session, make_graph, "apps")
 
+    def write_role(session: Session, domain: str = "apps") -> Session:
+        """Refuse a person who may not change what the automations later do with nobody
+        signed in (see ``intunerole.require_write_role``)."""
+        return require_write_role(session, make_graph, domain, settings.automation_admins)
+
     uploads = {"running": 0}  # the event loop runs this middleware one request at a time
 
     @app.middleware("http")
@@ -397,7 +402,9 @@ def create_app(
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
         # The first sign-in of the day starts the automations that are due (removals that
-        # are done, update rules, Windows build); never waited for.
+        # are done, update rules, Windows build, automated and winget applications), each in
+        # a thread of its own that first proves the person's Intune role: nothing here waits
+        # for Intune.
         automations.on_sign_in(session)
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
@@ -545,12 +552,12 @@ def create_app(
     @app.put("/api/apps/{app_id}/rollout")
     def save_rollout(request: Request, app_id: str, body: dict = Body(...)) -> dict:  # noqa: B008
         app_id = identifier(app_id)
-        session = current(request)
+        # These groups are assigned later, maybe with another admin's token: the caller
+        # must hold a role that may assign apps, reach this Win32 app in Intune with their
+        # own rights, and the page says who saved them.
+        session = write_role(current(request))
         graph = make_graph(session)
         try:
-            # These groups are assigned later, maybe with another admin's token: the
-            # caller must first reach this Win32 app in Intune with their own rights,
-            # and the page says who saved them.
             changeable_app(graph, app_id)
         finally:
             graph.close()
@@ -712,7 +719,12 @@ def create_app(
         manual = windows_build.settings()["mode"] != "automatic"
         return "auto.windows_build_manual" if manual else ""
 
-    automations = Registry(automation_store, notifier, app=app_identity)
+    automations = Registry(
+        automation_store,
+        notifier,
+        app=app_identity,
+        prove=lambda session, domain: holds_intune_role(session, make_graph, domain),
+    )
     for kind in (
         Kind(
             "removal_sweep",
@@ -815,6 +827,7 @@ def create_app(
         app,
         current,
         apps_role,
+        write_role,
         make_graph,
         jobs,
         store,
@@ -916,15 +929,17 @@ def create_app(
 
     scriptsweb.register(app, current, allowed, identifier, make_graph)
     updatesweb.register(app, current, allowed, identifier, make_graph, updates)
-    updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates)
-    windowsbuildweb.register(app, current, allowed, identifier, make_graph, windows_build)
+    updaterulesweb.register(app, current, allowed, identifier, make_graph, jobs, updates, apps_role)
+    windowsbuildweb.register(
+        app, current, allowed, identifier, make_graph, windows_build, write_role
+    )
     windowsversionsweb.register(
         app, current, allowed, identifier, make_graph, windows_build, settings.default_language
     )
     automationsweb.register(
-        app, current, allowed, make_graph, automations, automation_store, scheduler
+        app, current, allowed, make_graph, automations, automation_store, scheduler, write_role
     )
-    alertsweb.register(app, current, make_graph, notifier)
+    alertsweb.register(app, current, make_graph, notifier, write_role)
 
     # ------------------------------------------------------------------ removals
 
@@ -1007,13 +1022,13 @@ def create_app(
     def removals_list(request: Request) -> dict:
         # Only reads: the rules another instance made are stored by the POST below, which
         # the Removals section sends when it opens (a GET goes without the X-IAFD check).
-        session = inventory_session(request)
+        session = apps_role(inventory_session(request))
         return removals_answer(session.data.get("removals_recovered"))
 
     @app.post("/api/removals/recover")
     def removals_recover(request: Request) -> dict:
         """Read back from Intune the rules another instance made, then list them all."""
-        return removals_answer(recover_removals(inventory_session(request)))
+        return removals_answer(recover_removals(apps_role(inventory_session(request))))
 
     @app.post("/api/removals")
     def removals_create(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -1217,7 +1232,7 @@ def create_app(
 
     @app.post("/api/removals/{rule_id}/finish")
     def removals_finish(request: Request, rule_id: str) -> dict:
-        session = inventory_session(request)
+        session = apps_role(inventory_session(request))
         rule = removal_rule(rule_id)
         if publish.ends_device_group(rule):
             # Its group is deleted with it: only by someone allowed to.
@@ -1266,6 +1281,7 @@ def create_app(
         win32,
         current,
         apps_role,
+        write_role,
         start_analysis,
         lambda session, app_id: updatable_app(session, identifier(app_id)),
     )

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from . import updatepush, updaterule
 from .auth import AuthError, Session
 from .config import missing_permissions
-from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason
+from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason, refused
 from .graph import Graph, GraphError
 from .store import UpdateStore
 
@@ -54,14 +54,10 @@ class UpdateSweeper(DailyCheck):
                 except AuthError as exc:  # every remaining rule would fail the same way
                     return self.signed_out(exc, ended)
                 except GraphError as exc:
-                    if exc.status == 403:
-                        log.warning(
-                            "update rule %s: Intune refused (%s); the check stops until "
-                            "someone allowed to signs in",
-                            rule.get("id"),
-                            reason(exc),
-                        )
-                        return SweepResult(False, ended)
+                    if refused(exc):  # its scope may leave only this rule out: go on
+                        self.refused_item(exc, session.login, rule.get("id"))
+                        skipped = True  # the rule waits for someone allowed to end it
+                        continue
                     log.warning("update rule %s not checked: %s", rule.get("id"), reason(exc))
                     continue
                 except Exception as exc:  # one rule's error must not keep the others waiting
@@ -92,7 +88,7 @@ class UpdateSweeper(DailyCheck):
         try:
             statuses: list[dict] | None = graph.device_statuses(rule["app_id"])
         except GraphError as exc:
-            if exc.status == 403:
+            if refused(exc):
                 raise
             statuses = None
             unreadable = exc

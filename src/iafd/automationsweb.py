@@ -9,8 +9,13 @@ role. **Run now** then starts the automation with the caller's own session, at m
 every few minutes per automation, so that nobody can flood the history.
 
 Two automations may also be run by the timer as the tool itself (``apponly``): switching
-one to it, and pausing or resuming the tool, prove a role the same way and are logged with
-who did it. The kinds that delete things are refused whatever the request says.
+one to it, and pausing or resuming the tool, are logged with who did it. The kinds that
+delete things are refused whatever the request says.
+
+What is changed here is replayed later with nobody signed in (by the next administrator's
+sign-in, or by the tool's own identity): every change also proves a write role
+(``write_role``, ``intunerole.require_write_role``), not only a read. **Run now** keeps the
+read proof: it runs with the caller's own token, so Intune judges each of its requests.
 """
 
 from __future__ import annotations
@@ -54,6 +59,7 @@ def register(
     registry: Registry,
     store: AutomationStore,
     scheduler: Scheduler,
+    write_role: Callable[[Session, str], Session],
 ) -> None:
     def kind_of(automation_id: str) -> Kind:
         kind = registry.get(automation_id)
@@ -121,7 +127,7 @@ def register(
     # Declared before ``/{automation_id}``: "settings" is not an automation.
     @app.put("/api/automations/settings")
     def automation_settings(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        session = require_intune_role(current(request), make_graph, "apps")
+        session = write_role(current(request), "apps")
         saved = store.update_settings(body, session.login, _now_iso())
         return {"settings": saved, "scheduler": scheduler_state()}
 
@@ -131,7 +137,7 @@ def register(
         paused = body.get("paused") if isinstance(body, dict) else None
         if not isinstance(paused, bool) or set(body) != {"paused"}:
             raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
-        require_intune_role(session, make_graph, "apps")
+        write_role(session, "apps")
         store.set_app_only_paused(paused, session.login, _now_iso())
         log.warning(
             "The tool's own identity %s by %s", "paused" if paused else "resumed", session.login
@@ -144,7 +150,7 @@ def register(
         if kind.id not in APP_KINDS:
             raise HTTPException(400, {"code": "error.app_only_not_allowed", "detail": ""})
         allowed(session, kind.feature)
-        require_intune_role(session, make_graph, kind.proof)
+        write_role(session, kind.proof)
         if execution == "app":
             state = registry.app_only_state()["state"]
             if state in ("not_configured", "same_registration"):
@@ -155,7 +161,7 @@ def register(
     def switch_enabled(session: Session, kind: Kind, enabled: object) -> None:
         if not isinstance(enabled, bool):
             raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
-        require_intune_role(session, make_graph, kind.proof)
+        write_role(session, kind.proof)
         store.set_enabled(kind.id, enabled, session.login, _now_iso())
         # A check switched off stops without a word otherwise: the log keeps who did it.
         log.warning(
