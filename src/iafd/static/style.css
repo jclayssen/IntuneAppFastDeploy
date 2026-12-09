@@ -267,7 +267,8 @@ input[type="file"]::file-selector-button {
   font-weight: 500;
   cursor: pointer;
 }
-input[type="checkbox"] { width: 16px; height: 16px; flex: none; }
+/* 18px boxes with the label beside them; a finger gets 24px (WCAG 2.2 target size). */
+input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; flex: none; margin: 0; cursor: pointer; accent-color: var(--accent); }
 .topbar select { width: auto; }
 textarea { min-height: 72px; resize: vertical; }
 input.mono, .mono { font-family: var(--font-mono); font-size: 13px; }
@@ -391,6 +392,24 @@ tbody tr:last-child td { border-bottom: none; }
 td.actions { text-align: right; white-space: nowrap; }
 /* A software name after the tile of its publisher. */
 .named { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
+/* A link standing alone (Settings of a row, an id): a target of 24px at least. */
+a.small { display: inline-flex; align-items: center; min-height: 24px; }
+/* The winget badge of the inventory: a badge that opens the package in the catalog. */
+button.badge-button {
+  --btn-bg: var(--info-soft);
+  --btn-fg: var(--info);
+  --btn-border: transparent;
+  --btn-bg-hover: var(--info-soft);
+  --btn-fg-hover: var(--info);
+  --btn-border-hover: var(--info);
+  min-height: 24px;
+  margin-left: 8px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
 .tile {
   display: inline-grid;
   place-items: center;
@@ -664,9 +683,13 @@ button.tab.current {
 /* After the rules that make the header compact: on a touch screen its controls keep a full target. */
 @media (pointer: coarse) {
   button.tab, .topbar button.tab, .topbar #logout, .topbar #theme, .topbar select { min-height: 44px; }
+  input[type="checkbox"], input[type="radio"] { width: 24px; height: 24px; }
+  .check input { margin-top: 0; }
+  a.small { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before { transition-duration: 0.01ms !important; }
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
   button[aria-busy="true"]::before { animation: none; }
   button:active:not(:disabled), a.btn:active { transform: none; }
 }
@@ -1034,4 +1057,3 @@ button.switch[aria-checked="true"] .switch-track::after { background: var(--pane
 .auto-note { margin-top: 16px; }
 .auto-list { margin: 8px 0 16px; }
 
-.badge-button { margin-left: 8px; padding: 2px 8px; font-size: 0.8rem; border-radius: 999px; }
