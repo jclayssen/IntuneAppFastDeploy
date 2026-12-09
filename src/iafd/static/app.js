@@ -407,6 +407,16 @@ export function drawNav(current) {
     tab("updates", t("nav.updates"), () => showUpdates(), !config.updates && !config.windows_build && !config.windows_versions),
     tab("automations", t("nav.automations"), () => showAutomations()),
   );
+  // On a narrow screen the sections scroll sideways: the current one is kept in view,
+  // by scrolling the strip alone (never the page).
+  const strip = document.getElementById("nav");
+  const shown = strip.querySelector("[aria-current=page]");
+  if (shown && strip.scrollWidth > strip.clientWidth) {
+    const left = shown.offsetLeft - strip.offsetLeft;
+    if (left < strip.scrollLeft || left + shown.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollLeft = left - (strip.clientWidth - shown.offsetWidth) / 2;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- locked sections
