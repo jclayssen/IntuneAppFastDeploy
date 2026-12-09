@@ -39,6 +39,8 @@ from . import (
     win32web,
     windowsbuildweb,
     windowsversionsweb,
+    wingetapps,
+    wingetappsweb,
 )
 from .accesslog import log_config
 from .alerts import AlertStore, Notifier
@@ -765,6 +767,28 @@ def create_app(
     )
     app.state.win32_check = win32_check
     app.state.win32_publisher = win32_publisher
+
+    # Winget applications: the catalog of the automated applications' sources (read
+    # through ``win32`` so that the demo and the tests can replace it).
+    def winget_lookup(package_id: str) -> dict | None:
+        return win32.sources.index.lookup(package_id)
+
+    def winget_latest(package_id: str) -> str:
+        found = winget_lookup(package_id)
+        return str(found["version"]) if found else ""
+
+    winget_check = wingetapps.WingetAppsCheck(make_graph, winget_latest)
+    automations.register(
+        Kind(
+            "winget_apps",
+            "auto.winget_apps",
+            "auto.winget_apps_hint",
+            "automated_apps",
+            winget_check,
+            "#/updates/apps",
+        )
+    )
+    wingetappsweb.register(app, current, apps_role, make_graph, jobs, store, winget_lookup)
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations
     app.state.notifier = notifier

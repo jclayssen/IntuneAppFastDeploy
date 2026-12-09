@@ -9,7 +9,7 @@ from .demo import build
 
 BASE = "DeviceManagementApps.ReadWrite.All"
 INVENTORY = "DeviceManagementManagedDevices.Read.All"
-IDS = ["removal_sweep", "update_sweep", "windows_build", "win32_apps"]
+IDS = ["removal_sweep", "update_sweep", "windows_build", "win32_apps", "winget_apps"]
 
 
 def make_client(**kwargs) -> TestClient:

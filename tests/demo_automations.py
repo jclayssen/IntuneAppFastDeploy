@@ -46,6 +46,12 @@ class DemoIndex:
             if words and all(word in f"{pid} {name}".casefold() for word in words)
         ][:25]
 
+    def lookup(self, package_id: str) -> dict | None:
+        found = BY_ID.get(str(package_id).casefold())
+        if found is None:
+            return None
+        return {"id": found[0], "name": found[1], "moniker": "", "version": found[2]}
+
     def editions(self, package_id: str) -> dict | None:
         found = BY_ID.get(package_id.casefold())
         if found is None:

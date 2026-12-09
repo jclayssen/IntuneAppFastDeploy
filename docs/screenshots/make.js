@@ -335,6 +335,22 @@ const PILOT = { en: "Pilot - IT team", fr: "Pilote - équipe informatique" }[lan
   await page.mouse.move(0, 0);
   await shot("34-automated-app");
 
+  // 35. The winget catalog: VLC found and picked, before Deploy.
+  await page.goto(`${base}/#/updates/catalog`);
+  await page.locator("main input[type=search]").fill("vlc");
+  await page.locator(`main button:has-text("VLC media player")`).click();
+  await page.waitForSelector("main select >> nth=1");
+  await page.mouse.move(0, 0);
+  await shot("35-winget-catalog");
+
+  // 36. Deployed winget apps: VLC deployed from the catalog.
+  await page.locator(`main .actions-bar button:text-is("${t("wapps.deploy")}")`).click();
+  await page.waitForSelector(`main button:has-text("${t("done.open")}")`, { timeout: 60000 });
+  await page.goto(`${base}/#/updates/apps`);
+  await page.waitForSelector("main tbody tr");
+  await page.mouse.move(0, 0);
+  await shot("36-winget-apps");
+
   await browser.close();
 })().catch((error) => {
   console.error(error);
