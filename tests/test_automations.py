@@ -223,3 +223,219 @@ def test_the_daily_pass_runs_the_work_that_needs_no_token_one_failure_stopping_n
     registry.timer_work += [broken, seen.append]
     registry.daily_pass(42.0)
     assert seen == [42.0]
+
+
+# --------------------------------------------------------------------------- app-only
+
+
+class FakeIdentity:
+    """Stands for ``apponly.AppIdentity``."""
+
+    def __init__(self, state="ready", permissions=None, error=None):
+        self._state = state
+        self.permissions = permissions or {BASE_PERMISSION, INVENTORY}
+        self.error = error
+        self.asked: list[str] = []
+
+    def state(self):
+        return self._state
+
+    def describe(self):
+        return {"state": self._state, "missing": [], "client_id": "c", "not_after": None}
+
+    def session(self, automation_id):
+        self.asked.append(automation_id)
+        if self.error is not None:
+            raise self.error
+        return Session(
+            id=f"app:{automation_id}",
+            user_id="",
+            user_name="",
+            login=f"app:{automation_id}",
+            home_account_id="",
+            expires=0.0,
+            permissions=frozenset(self.permissions),
+            kind="app",
+        )
+
+
+class AppAlerts:
+    def __init__(self):
+        self.sent = []
+
+    def emit(self, alert):
+        self.sent.append(alert)
+        return {}
+
+    def check_expiry(self, now):
+        pass
+
+
+def app_registry(tmp_path, identity, probe=None, kind_id="win32_apps", notifier=None):
+    store = AutomationStore(tmp_path / "config")
+    found = Registry(store, notifier, app=identity)
+    probe = probe or Probe()
+    found.register(
+        Kind(kind_id, "auto.win32_apps", "auto.win32_apps_hint", "device_inventory", probe)
+    )
+    return found, store, probe
+
+
+def test_the_timer_runs_an_automation_switched_to_the_tool(tmp_path):
+    identity = FakeIdentity()
+    found, store, probe = app_registry(tmp_path, identity)
+    store.set_execution("win32_apps", "app", "admin@example.com", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 1
+    assert identity.asked == ["win32_apps"]
+    (run,) = store.runs()
+    assert run["actor"] == "app:win32_apps"
+    assert run["trigger"] == "timer"
+    assert run["result"] == "done"
+
+
+def test_the_timer_leaves_an_automation_run_by_people_to_them(tmp_path):
+    identity = FakeIdentity()
+    found, _, probe = app_registry(tmp_path, identity)
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+    assert identity.asked == []
+
+
+def test_a_kind_that_may_never_act_as_the_tool_is_not_run_even_when_the_file_says_so(tmp_path):
+    identity = FakeIdentity()
+    found, store, probe = app_registry(tmp_path, identity, kind_id="removal_sweep")
+    store.set_execution("removal_sweep", "app", "someone", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+    assert identity.asked == []
+
+
+def test_a_pause_from_the_page_stops_the_tool(tmp_path):
+    identity = FakeIdentity()
+    found, store, probe = app_registry(tmp_path, identity)
+    store.set_execution("win32_apps", "app", "a", "now")
+    store.set_app_only_paused(True, "a", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+    assert identity.asked == []
+
+
+def test_an_identity_cut_or_not_set_runs_nothing(tmp_path):
+    for state in ("disabled", "not_configured", "same_registration"):
+        identity = FakeIdentity(state)
+        found, store, probe = app_registry(tmp_path / state, identity)
+        store.set_execution("win32_apps", "app", "a", "now")
+
+        found.daily_pass(NOW)
+
+        assert probe.runs == 0, state
+        assert identity.asked == [], state
+
+
+def test_an_automation_switched_off_is_not_run_by_the_tool(tmp_path):
+    identity = FakeIdentity()
+    found, store, probe = app_registry(tmp_path, identity)
+    store.set_execution("win32_apps", "app", "a", "now")
+    store.set_enabled("win32_apps", False, "a", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+
+
+def test_a_check_already_done_today_by_a_person_is_not_run_again(tmp_path):
+    identity = FakeIdentity()
+    found, store, probe = app_registry(tmp_path, identity)
+    store.set_execution("win32_apps", "app", "a", "now")
+    found.on_sign_in(session())
+
+    found.daily_pass(NOW + 60)
+
+    assert probe.runs == 1
+
+
+def test_the_tool_without_the_permissions_of_the_section_runs_nothing_and_says_so(tmp_path):
+    identity = FakeIdentity(permissions={BASE_PERMISSION})
+    alerts = AppAlerts()
+    found, store, probe = app_registry(tmp_path, identity, notifier=alerts)
+    store.set_execution("win32_apps", "app", "a", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+    (run,) = store.runs()
+    assert run["result"] == "locked"
+    assert run["actor"] == "app:win32_apps"
+    (alert,) = alerts.sent
+    assert alert.event == "failed"
+
+
+def test_entra_refusing_the_tool_is_recorded_and_announced(tmp_path):
+    from iafd.apponly import AppOnlyError
+
+    identity = FakeIdentity(error=AppOnlyError("error.app_only_token", "invalid_client"))
+    alerts = AppAlerts()
+    found, store, probe = app_registry(tmp_path, identity, notifier=alerts)
+    store.set_execution("win32_apps", "app", "a", "now")
+
+    found.daily_pass(NOW)
+
+    assert probe.runs == 0
+    (run,) = store.runs()
+    assert run["result"] == "error"
+    assert run["trigger"] == "timer"
+    assert [alert.event for alert in alerts.sent] == ["failed"]
+
+
+def test_the_page_says_how_each_automation_runs(tmp_path):
+    found, store, _ = app_registry(tmp_path, FakeIdentity())
+    store.set_execution("win32_apps", "app", "a", "now")
+
+    (row,) = found.describe(session().permissions, NOW)
+
+    assert row["execution"] == "app"
+    assert row["app_capable"] is True
+    state = found.app_only_state()
+    assert state["state"] == "ready"
+    assert state["paused"] is False
+
+
+def test_without_an_identity_the_page_says_not_configured(tmp_path):
+    found = Registry(AutomationStore(tmp_path / "config"))
+
+    assert found.app_only_state()["state"] == "not_configured"
+
+
+def test_a_check_outside_the_allowed_kinds_refuses_to_run_as_the_tool(tmp_path):
+    import pytest
+
+    probe = Probe()
+    found, _, _ = app_registry(tmp_path, FakeIdentity(), probe=probe, kind_id="removal_sweep")
+    with pytest.raises(ValueError):
+        probe.run_app(FakeIdentity().session("removal_sweep"))
+    assert probe.runs == 0
+
+
+def test_an_identity_that_cannot_be_read_never_stops_the_daily_pass(tmp_path):
+    class Broken(FakeIdentity):
+        def state(self):
+            raise OSError("disk")
+
+    found, store, probe = app_registry(tmp_path, Broken())
+    store.set_execution("win32_apps", "app", "a", "now")
+    ran = []
+    found.timer_work.append(ran.append)
+
+    found.daily_pass(NOW)
+
+    assert ran == [NOW]
+    assert probe.runs == 0

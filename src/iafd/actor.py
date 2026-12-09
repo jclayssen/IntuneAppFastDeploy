@@ -1,9 +1,9 @@
 """Who an automation acts as, and how its runs name it.
 
-Today an automation acts only as the administrator who signed in (``delegated``): the
-check started at their sign-in, or the **Run now** they clicked, uses their token. A
-later phase adds an identity of the tool's own (``app``); the run history already says
-which one acted.
+An automation acts as the administrator who signed in (``delegated``): the check
+started at their sign-in, or the **Run now** they clicked, uses their token. An automation
+switched to the tool's own identity (``app``, see ``apponly``) is also run by the timer,
+with no one signed in; its runs are named ``app:<automation>``.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ class Actor:
 
     @classmethod
     def of_session(cls, session: Session) -> Actor:
+        if session.kind == "app":
+            return cls("app", session.login.removeprefix("app:")[:LOGIN_LIMIT], session.permissions)
         return cls("delegated", session.login[:LOGIN_LIMIT], session.permissions)
 
     def label(self) -> str:

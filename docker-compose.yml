@@ -66,9 +66,18 @@ services:
       # NOTIFY_WEBHOOK_SECRET_FILE: "/run/secrets/webhook_secret"
       # NOTIFY_ALLOWED_NETWORKS: "10.0.7.0/24"   # a receiver on your own network
       # NOTIFY_ALLOWED_DOMAINS: "contoso.com"     # mail only to these domains
+
+      # --- The tool's own identity (README: Acting with no one signed in) -----
+      # Optional, off by default: lets the daily timer publish automated apps with
+      # no one signed in. A registration of its own, a certificate, never a secret.
+      # Facultative, désactivée par défaut : une inscription dédiée, un certificat.
+      # APP_ONLY_CLIENT_ID: ""
+      # APP_ONLY_CERT_FILE: "/run/secrets/app-only.pem"
+      # Cuts it at once, whatever the Automations page says / la coupe aussitôt.
+      # APP_ONLY_DISABLED: "true"
     # The files of the secrets above, readable by the user below (README).
     # Les fichiers des secrets ci-dessus, lisibles par l'utilisateur ci-dessous.
-    # secrets: [mail.pem, teams_workflow_url]
+    # secrets: [mail.pem, teams_workflow_url, app-only.pem]
     # Owner of the ./config folder (Linux: the output of `id -u` and `id -g`).
     # Propriétaire du dossier ./config (Linux : résultat de `id -u` et `id -g`).
     user: "1000:1000"
@@ -149,10 +158,12 @@ configs:
       	reverse_proxy app:8080
       }
 
-# Docker secrets for the notifications, mounted read-only in /run/secrets (README).
-# Secrets Docker des notifications, montés en lecture seule dans /run/secrets.
+# Docker secrets of the notifications and of the tool's own identity, mounted
+# read-only in /run/secrets (README). Secrets Docker, en lecture seule.
 # secrets:
 #   mail.pem:
 #     file: ./secrets/mail.pem
 #   teams_workflow_url:
 #     file: ./secrets/teams_workflow_url
+#   app-only.pem:
+#     file: ./secrets/app-only.pem

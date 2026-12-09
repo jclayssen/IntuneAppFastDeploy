@@ -87,6 +87,8 @@ class Graph:
     ) -> None:
         self._token = token
         self._base = base_url.rstrip("/")
+        # False for the tool's own identity (``apponly``): it never deletes anything.
+        self.deletes_allowed = True
         self._sleep = sleep
         self._client = httpx.Client(timeout=httpx.Timeout(30, read=120), transport=transport)
         # Azure Storage must never receive the Graph token.
@@ -106,6 +108,8 @@ class Graph:
         params=None,
         headers: dict | None = None,
     ) -> dict:
+        if method.upper() == "DELETE" and not self.deletes_allowed:
+            raise GraphError(0, "app_only_no_delete", "")
         if path.startswith("https://"):
             # Only Graph receives the token, whatever a link in an answer says.
             if not path.startswith(f"{self._base}/"):

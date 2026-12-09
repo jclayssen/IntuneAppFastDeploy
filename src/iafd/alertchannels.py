@@ -15,7 +15,6 @@ the downloads (``NOTIFY_ALLOWED_NETWORKS`` lets a target on the local network th
 
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import hmac
 import html
@@ -24,23 +23,19 @@ import logging
 import re
 import smtplib
 import ssl
-import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
-from pathlib import Path
 from types import ModuleType
 from typing import Protocol
 from urllib.parse import quote, urlsplit
 
 import httpx
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from msal import ConfidentialClientApplication
 
 from . import envsecrets
+from .certapp import CertificateApp
 from .config import Settings
 from .download import DownloadError, guarded_transport, parse_networks
 
@@ -48,7 +43,6 @@ log = logging.getLogger("iafd.alerts")
 
 SMTP_SCOPE = "https://outlook.office365.com/.default"
 TIMEOUT = 20.0  # seconds, for one message on one channel
-MSAL_TIMEOUT = 30
 URL_LIMIT = 2048
 SUBJECT_LIMIT = 200
 TEXT_LIMIT = 2000
@@ -58,10 +52,6 @@ _ADDRESS = re.compile(
     re.ASCII,
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-_KEY = re.compile(
-    r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----.+?-----END (?:RSA |EC )?PRIVATE KEY-----",
-    re.S,
-)
 
 
 class AlertError(Exception):
@@ -129,134 +119,25 @@ def _env(environ: Mapping[str, str] | None, name: str) -> str:
 # --------------------------------------------------------------------------- mail app
 
 
-@dataclass(frozen=True)
-class _Credential:
-    signature: tuple
-    private_key: str
-    certificate: str
-    not_after: dt.datetime
-
-
-def _parse_pem(text: str) -> tuple[str, str, dt.datetime]:
-    """The private key (PKCS#8 PEM), the certificate that goes with it, and its end."""
-    found = _KEY.search(text)
-    if not found:
-        raise AlertError("error.alert_certificate", "no private key")
-    try:
-        key = serialization.load_pem_private_key(found.group(0).encode("ascii"), password=None)
-        certificates = x509.load_pem_x509_certificates(text.encode("ascii"))
-    except (ValueError, TypeError, UnicodeEncodeError) as exc:
-        raise AlertError("error.alert_certificate", type(exc).__name__) from exc
-    spki = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-    wanted = key.public_key().public_bytes(*spki)
-    for certificate in certificates:
-        if certificate.public_key().public_bytes(*spki) == wanted:
-            private_pem = key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ).decode("ascii")
-            public_pem = certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
-            return private_pem, public_pem, certificate.not_valid_after_utc
-    raise AlertError("error.alert_certificate", "no certificate for the key")
-
-
-class MailApp:
+class MailApp(CertificateApp):
     """The *mail only* registration: ``MAIL_APP_CLIENT_ID`` and ``MAIL_APP_CERT_FILE`` (a
     PEM file holding the private key, without a passphrase, and its certificate), in the
     tenant of ``TENANT_ID``. It is never the sign-in registration."""
 
     def __init__(self, settings: Settings, environ: Mapping[str, str] | None = None) -> None:
-        self.settings = settings
-        self.environ = environ
-        self._lock = threading.Lock()
-        self._credential: _Credential | None = None
-        self._client: tuple[tuple, ConfidentialClientApplication] | None = None
-
-    def _client_id(self) -> str:
-        return _env(self.environ, "MAIL_APP_CLIENT_ID")
-
-    def _path(self) -> str:
-        return _env(self.environ, "MAIL_APP_CERT_FILE")
-
-    def missing(self) -> list[str]:
-        names = []
-        if not self.settings.tenant_id:
-            names.append("TENANT_ID")
-        if not self._client_id():
-            names.append("MAIL_APP_CLIENT_ID")
-        if not self._path():
-            names.append("MAIL_APP_CERT_FILE")
-        return names
-
-    def _load(self) -> _Credential:
-        """The key and certificate, read again only when the file changed."""
-        path = self._path()
-        try:
-            stat = Path(path).stat()
-        except OSError as exc:
-            raise AlertError("error.alert_certificate", type(exc).__name__) from exc
-        signature = (path, stat.st_mtime_ns, stat.st_size)
-        with self._lock:
-            if self._credential is not None and self._credential.signature == signature:
-                return self._credential
-        text = envsecrets.read_file(path)
-        if not text:
-            raise AlertError("error.alert_certificate", "unreadable")
-        private_key, certificate, not_after = _parse_pem(text)
-        credential = _Credential(signature, private_key, certificate, not_after)
-        with self._lock:
-            self._credential = credential
-        return credential
-
-    def not_after(self) -> dt.datetime | None:
-        """When the certificate ends, or None when it is not set or cannot be read."""
-        if self.missing():
-            return None
-        try:
-            return self._load().not_after
-        except AlertError:
-            return None
-
-    def token(self, scope: str) -> str:
-        missing = self.missing()
-        if missing:
-            raise AlertError("error.alert_not_configured", ", ".join(missing))
-        credential = self._load()
-        client_id = self._client_id()
-        signature = (client_id, credential.signature)
-        with self._lock:
-            client = self._client[1] if self._client and self._client[0] == signature else None
-        if client is None:
-            authority = f"{self.settings.authority_host}/{self.settings.tenant_id}"
-            try:
-                # With the certificate and no thumbprint, MSAL signs with its SHA-256 one.
-                client = ConfidentialClientApplication(
-                    client_id,
-                    authority=authority,
-                    client_credential={
-                        "private_key": credential.private_key,
-                        "public_certificate": credential.certificate,
-                    },
-                    timeout=MSAL_TIMEOUT,
-                )
-            except Exception as exc:  # MSAL reaches Entra while it builds
-                raise AlertError("error.alert_token", type(exc).__name__) from exc
-            with self._lock:
-                self._client = (signature, client)
-        try:
-            result = client.acquire_token_for_client(scopes=[scope])
-        except Exception as exc:
-            raise AlertError("error.alert_token", type(exc).__name__) from exc
-        token = result.get("access_token") if isinstance(result, dict) else None
-        if token:
-            return str(token)
-        result = result if isinstance(result, dict) else {}
-        codes = " ".join(str(code) for code in (result.get("error_codes") or [])[:3])
-        detail = one_line(f"{result.get('error', 'no_token')} {codes}", 80)
-        # The description of Entra carries trace ids and sometimes more: not logged.
-        log.warning("mail registration refused by Entra (%s)", detail)
-        raise AlertError("error.alert_token", detail)
+        super().__init__(
+            settings,
+            "MAIL_APP_CLIENT_ID",
+            "MAIL_APP_CERT_FILE",
+            AlertError,
+            {
+                "certificate": "error.alert_certificate",
+                "not_configured": "error.alert_not_configured",
+                "token": "error.alert_token",
+            },
+            environ,
+            label="mail registration",
+        )
 
 
 # --------------------------------------------------------------------------- bodies

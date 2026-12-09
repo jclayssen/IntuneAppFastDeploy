@@ -150,6 +150,8 @@ class WingetAppsCheck(DailyCheck):
             except GraphError as exc:
                 log.warning("winget applications not read (%s)", reason(exc))
                 return SweepResult(False, [])
+            except AuthError as exc:
+                return self.signed_out(exc, [])
             left = {item.casefold() for item in self.excluded()}
             for app, config in apps:
                 if config["package_id"].casefold() in left:

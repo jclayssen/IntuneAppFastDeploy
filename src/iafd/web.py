@@ -46,8 +46,9 @@ from . import (
 from .accesslog import log_config
 from .alerts import AlertStore, Notifier
 from .appmodel import FormError
+from .apponly import AppIdentity, AppOnlyError
 from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
-from .automations import Kind, Registry
+from .automations import Identity, Kind, Registry
 from .automationstore import AutomationStore
 from .config import Settings, features, missing_permissions
 from .download import DownloadError, adopt_upload, download
@@ -128,8 +129,11 @@ def create_app(
     graph_factory: Callable[[Callable[[], str]], Graph] | None = None,
     auth: Auth | None = None,
     alert_channels: Mapping[str, alertchannels.Channel] | None = None,
+    app_identity: Identity | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    # The tool's own identity, off unless set up (``apponly``): only the timer uses it.
+    app_identity = app_identity if app_identity is not None else AppIdentity(settings)
     auth = auth or Auth(settings)
     store = RolloutStore(settings.config_dir)
     removals = RemovalStore(settings.config_dir)
@@ -144,7 +148,10 @@ def create_app(
         if alert_channels is not None
         else alertchannels.build(settings, mail_app=mail_app),
         settings.public_url,
-        certificates=lambda: [("MAIL_APP_CERT_FILE", mail_app.not_after())],
+        certificates=lambda: [
+            ("MAIL_APP_CERT_FILE", mail_app.not_after()),
+            ("APP_ONLY_CERT_FILE", app_identity.not_after()),
+        ],
     )
     jobs = JobManager(settings.work_dir, settings.max_busy_jobs)
     flow = PublishFlow(settings, store, removals, updates)
@@ -173,12 +180,25 @@ def create_app(
     )
 
     def make_graph(session: Session) -> Graph:
-        def token() -> str:
-            return auth.token(session)
+        tool = session.kind == "app"
 
-        if graph_factory:
-            return graph_factory(token)
-        return Graph(token, settings.graph_url)
+        def token() -> str:
+            if not tool:
+                return auth.token(session)
+            # Checked at each request: the switch of the environment and the pause of the
+            # page both stop a run of the tool between two requests.
+            try:
+                paused = automation_store.app_only()["paused"]
+            except StoreError as exc:
+                raise AppOnlyError("error.app_only_paused", "unreadable") from exc
+            if paused:
+                raise AppOnlyError("error.app_only_paused")
+            return app_identity.token()
+
+        graph = graph_factory(token) if graph_factory else Graph(token, settings.graph_url)
+        if tool:
+            graph.deletes_allowed = False  # the tool acting alone never deletes anything
+        return graph
 
     def current(request: Request) -> Session:
         session = auth.session(request.cookies.get(COOKIE))
@@ -692,7 +712,7 @@ def create_app(
         manual = windows_build.settings()["mode"] != "automatic"
         return "auto.windows_build_manual" if manual else ""
 
-    automations = Registry(automation_store, notifier)
+    automations = Registry(automation_store, notifier, app=app_identity)
     for kind in (
         Kind(
             "removal_sweep",
@@ -806,6 +826,8 @@ def create_app(
     )
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations
+    app.state.app_identity = app_identity
+    app.state.make_graph = make_graph
     app.state.notifier = notifier
     app.state.scheduler = scheduler
 

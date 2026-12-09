@@ -74,6 +74,8 @@ class Session:
     permissions: frozenset[str] = frozenset()
     access_token: str = ""
     token_expires: float = 0.0
+    # "delegated" (a person signed in) or "app" (the tool's own identity, timer only).
+    kind: str = "delegated"
 
 
 class Auth:

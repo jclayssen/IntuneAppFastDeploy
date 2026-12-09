@@ -974,6 +974,9 @@ td.wv-device a { font-weight: 500; }
 .auto-timer { align-items: flex-start; }
 .auto-name .hint { margin: 4px 0 0; max-width: 60ch; }
 .auto-timer .field { flex: 0 1 260px; }
+.auto-exec { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.auto-exec .hint { margin: 0; }
+.auto-exec select { width: auto; min-width: 12rem; }
 /* Notifications page: one panel per channel. */
 .alert-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 4px; }
 .alert-head h2 { margin: 0; }

@@ -7,6 +7,10 @@ prove an Intune role with the read that matches the automation (``intunerole``):
 carries the same consented permissions for every user of the tenant, whatever their
 role. **Run now** then starts the automation with the caller's own session, at most once
 every few minutes per automation, so that nobody can flood the history.
+
+Two automations may also be run by the timer as the tool itself (``apponly``): switching
+one to it, and pausing or resuming the tool, prove a role the same way and are logged with
+who did it. The kinds that delete things are refused whatever the request says.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from datetime import UTC, datetime
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from .apponly import APP_KINDS
 from .auth import Session
 from .automations import Kind, Registry
 from .automationstore import RUNS_LIMIT, AutomationStore, time_zones
@@ -72,6 +77,16 @@ def register(
         with runs_lock:
             last_runs.pop(kind.id, None)
 
+    def app_only_for(session: Session) -> dict:
+        """The identity in full (registration, certificate, who paused it) for a person
+        Intune gives a role; its state only for anyone else."""
+        state = registry.app_only_state()
+        try:
+            require_intune_role(session, make_graph, "apps")
+        except HTTPException:
+            return {"state": state["state"], "paused": state["paused"], "limited": True}
+        return state
+
     def scheduler_state() -> dict:
         return {
             "active": scheduler.active,
@@ -87,6 +102,7 @@ def register(
             "scheduler": scheduler_state(),
             "automations": registry.describe(session.permissions, time.time()),
             "time_zones": sorted(time_zones()),
+            "app_only": app_only_for(session),
         }
 
     @app.get("/api/automations/runs")
@@ -109,16 +125,35 @@ def register(
         saved = store.update_settings(body, session.login, _now_iso())
         return {"settings": saved, "scheduler": scheduler_state()}
 
-    @app.put("/api/automations/{automation_id}")
-    def automation_switch(
-        request: Request,
-        automation_id: str,
-        body: dict = Body(...),  # noqa: B008
-    ) -> dict:
+    @app.put("/api/automations/app-only")
+    def app_only_pause(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
         session = current(request)
-        kind = kind_of(automation_id)
-        enabled = body.get("enabled") if isinstance(body, dict) else None
-        if not isinstance(enabled, bool) or set(body) != {"enabled"}:
+        paused = body.get("paused") if isinstance(body, dict) else None
+        if not isinstance(paused, bool) or set(body) != {"paused"}:
+            raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
+        require_intune_role(session, make_graph, "apps")
+        store.set_app_only_paused(paused, session.login, _now_iso())
+        log.warning(
+            "The tool's own identity %s by %s", "paused" if paused else "resumed", session.login
+        )
+        return {"app_only": registry.app_only_state()}
+
+    def switch_execution(session: Session, kind: Kind, execution: object) -> None:
+        if execution not in ("delegated", "app"):
+            raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
+        if kind.id not in APP_KINDS:
+            raise HTTPException(400, {"code": "error.app_only_not_allowed", "detail": ""})
+        allowed(session, kind.feature)
+        require_intune_role(session, make_graph, kind.proof)
+        if execution == "app":
+            state = registry.app_only_state()["state"]
+            if state in ("not_configured", "same_registration"):
+                raise HTTPException(409, {"code": f"error.app_only_{state}", "detail": ""})
+        store.set_execution(kind.id, str(execution), session.login, _now_iso())
+        log.warning("Automation %s set to run as %s by %s", kind.id, execution, session.login)
+
+    def switch_enabled(session: Session, kind: Kind, enabled: object) -> None:
+        if not isinstance(enabled, bool):
             raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
         require_intune_role(session, make_graph, kind.proof)
         store.set_enabled(kind.id, enabled, session.login, _now_iso())
@@ -126,6 +161,24 @@ def register(
         log.warning(
             "Automation %s switched %s by %s", kind.id, "on" if enabled else "off", session.login
         )
+
+    @app.put("/api/automations/{automation_id}")
+    def automation_switch(
+        request: Request,
+        automation_id: str,
+        body: dict = Body(...),  # noqa: B008
+    ) -> dict:
+        """One change at a time: ``{"enabled": bool}`` or ``{"execution": "app"}``."""
+        session = current(request)
+        kind = kind_of(automation_id)
+        if not isinstance(body, dict) or len(body) != 1:
+            raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
+        if "execution" in body:
+            switch_execution(session, kind, body["execution"])
+        elif "enabled" in body:
+            switch_enabled(session, kind, body["enabled"])
+        else:
+            raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
         (row,) = (
             row
             for row in registry.describe(session.permissions, time.time())

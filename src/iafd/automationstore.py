@@ -8,7 +8,11 @@ Shape::
          "last_done": 1764748800.0}},
      "runs": [{"automation": "…", "actor": "delegated:admin@contoso.com", "trigger": "sign_in",
                "started": "…", "ended": "…", "result": "done", "count": 0}, …],
-     "scheduler": {"last_pass_day": "2026-12-03"}}
+     "scheduler": {"last_pass_day": "2026-12-03"},
+     "app_only": {"paused": false, "by": "…", "at": "…"}}
+
+An automation may carry ``"execution": "app"``: the timer then runs it with the tool's own
+identity too (``apponly``), unless ``app_only`` is paused.
 
 ``last_done`` is when the automation last completed (seconds since the epoch): a container
 restart no longer runs again a check done less than a day before. ``runs`` is newest first.
@@ -43,6 +47,8 @@ BAD_SETTING = "error.automation_bad_setting"
 _TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 TEXT_LIMIT = 200
+# Who an automation acts as: a signed-in person, or also the tool itself (``apponly``).
+EXECUTIONS = ("delegated", "app")
 
 
 @functools.cache
@@ -186,6 +192,52 @@ class AutomationStore:
             record.update(
                 {"enabled": bool(enabled), "updated_by": str(by)[:TEXT_LIMIT], "updated_at": at}
             )
+            self._write(data)
+
+    def execution(self, automation_id: str) -> str:
+        """``app`` when the automation was switched to the tool's own identity; anything
+        else, damaged included, is ``delegated``."""
+        value = self.record(automation_id).get("execution")
+        return "app" if value == "app" else "delegated"
+
+    def set_execution(self, automation_id: str, execution: str, by: str, at: str) -> None:
+        if execution not in EXECUTIONS:
+            raise StoreError(BAD_SETTING)
+        with self._lock:
+            data = self._read()
+            record = data["automations"].setdefault(automation_id, {})
+            record.update(
+                {
+                    "execution": execution,
+                    "execution_by": str(by)[:TEXT_LIMIT],
+                    "execution_at": str(at)[:40],
+                }
+            )
+            self._write(data)
+
+    def app_only(self) -> dict:
+        """Whether the tool's own identity is paused from the page. A pause that cannot be
+        read counts as paused: a damaged file never lets the tool act alone."""
+        with self._lock:
+            stored = self._read().get("app_only")
+        if stored is None:
+            return {"paused": False, "by": "", "at": ""}
+        stored = stored if isinstance(stored, dict) else {}
+        paused = stored.get("paused")
+        return {
+            "paused": paused if isinstance(paused, bool) else True,
+            "by": str(stored.get("by") or "")[:TEXT_LIMIT],
+            "at": str(stored.get("at") or "")[:40],
+        }
+
+    def set_app_only_paused(self, paused: bool, by: str, at: str) -> None:
+        with self._lock:
+            data = self._read()
+            data["app_only"] = {
+                "paused": bool(paused),
+                "by": str(by)[:TEXT_LIMIT],
+                "at": str(at)[:40],
+            }
             self._write(data)
 
     def last_done(self, automation_id: str) -> float | None:

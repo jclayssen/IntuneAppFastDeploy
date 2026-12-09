@@ -912,5 +912,10 @@ def _discard(graph: Graph, app_id: str) -> None:
     """Remove a half-created app so a failed publish leaves nothing behind."""
     try:
         graph.delete_app(app_id)
-    except Exception:  # noqa: BLE001, S110 - the original error matters more
-        pass
+    except Exception as exc:  # noqa: BLE001 - the original error matters more
+        # The tool acting alone deletes nothing: the half-created app stays, and is named.
+        app_log.warning(
+            "publication: half-created app %s left in Intune (%s)",
+            app_id,
+            getattr(exc, "code", "") or type(exc).__name__,
+        )

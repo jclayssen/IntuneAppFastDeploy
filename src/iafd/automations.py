@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from .alerts import Alert
+from .apponly import APP_KINDS, AppOnlyError
 from .auth import Session
 from .automationstore import RUNS_LIMIT, AutomationStore
 from .config import missing_permissions
@@ -49,10 +50,26 @@ class Notifications(Protocol):
     def check_expiry(self, now: float) -> None: ...
 
 
+class Identity(Protocol):
+    """``apponly.AppIdentity``, as the registry uses it."""
+
+    def state(self) -> str: ...
+    def describe(self) -> dict: ...
+    def session(self, automation_id: str) -> Session: ...
+    def token(self) -> str: ...
+    def not_after(self) -> datetime | None: ...
+
+
 class Registry:
-    def __init__(self, store: AutomationStore, notifier: Notifications | None = None) -> None:
+    def __init__(
+        self,
+        store: AutomationStore,
+        notifier: Notifications | None = None,
+        app: Identity | None = None,
+    ) -> None:
         self.store = store
         self.notifier = notifier
+        self.app = app
         self._kinds: dict[str, Kind] = {}
         # Work of the daily pass that needs no token (the checks of automated applications).
         self.timer_work: list[Callable[[float], None]] = []
@@ -63,7 +80,7 @@ class Registry:
 
     def _ran(self, kind: Kind, entry: dict) -> None:
         """A run is over: an error is worth an alert (one a day per automation)."""
-        if self.notifier is None or entry.get("result") != "error":
+        if self.notifier is None or entry.get("result") not in ("error", "locked"):
             return
         ended = str(entry.get("ended") or "")
         actor = str(entry.get("actor") or "")
@@ -108,6 +125,51 @@ class Registry:
                 work(now)
             except Exception:
                 log.exception("A part of the daily pass stopped")
+        self._app_pass()
+
+    def app_only_state(self) -> dict:
+        """The tool's own identity as the Automations page shows it, with the pause."""
+        described = (
+            self.app.describe()
+            if self.app is not None
+            else {"state": "not_configured", "missing": [], "client_id": "", "not_after": None}
+        )
+        return {**described, **{key: value for key, value in self._pause().items()}}
+
+    def _pause(self) -> dict:
+        try:
+            return self.store.app_only()
+        except Exception:  # a store that cannot be read never lets the tool act alone
+            log.exception("The pause of the tool's identity could not be read")
+            return {"paused": True, "by": "", "at": ""}
+
+    def _app_pass(self) -> None:
+        """Run, as the tool, each automation switched to it: only the kinds of
+        ``APP_KINDS``, only when the identity is set and not cut, only when not paused."""
+        if self.app is None:
+            return
+        try:
+            if self.app.state() != "ready" or self._pause()["paused"]:
+                return
+        except Exception:
+            log.exception("The tool's own identity could not be read; it does not act")
+            return
+        for kind in self._kinds.values():
+            try:
+                if kind.id not in APP_KINDS or self.store.execution(kind.id) != "app":
+                    continue
+                if not kind.check.enabled():
+                    continue
+                try:
+                    session = self.app.session(kind.id)
+                except AppOnlyError as exc:
+                    log.warning("The tool could not act for %s (%s)", kind.id, exc.code)
+                    kind.check.record_refused(f"app:{kind.id}", "error")
+                    continue
+                outcome = kind.check.run_app(session)
+                log.info("The tool's run of %s: %s", kind.id, outcome)
+            except Exception:
+                log.exception("The tool's run of %s stopped", kind.id)
 
     def describe(self, permissions: Iterable[str], now: float) -> list[dict]:
         held = frozenset(permissions)
@@ -148,6 +210,8 @@ class Registry:
             "last_run": _public_run(run),
             "settings_route": kind.settings_route,
             "note_key": note,
+            "execution": self.store.execution(kind.id),
+            "app_capable": kind.id in APP_KINDS,
             "updated_by": str(record.get("updated_by") or ""),
             "updated_at": str(record.get("updated_at") or ""),
         }

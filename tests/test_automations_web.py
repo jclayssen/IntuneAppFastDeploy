@@ -226,3 +226,184 @@ def test_the_page_offers_the_time_zones_the_server_accepts(client):
     zones = client.get("/api/automations").json()["time_zones"]
     assert "Europe/Paris" in zones and "UTC" in zones
     assert zones == sorted(zones)
+
+
+# --------------------------------------------------------------------------- app-only
+
+
+@pytest.fixture
+def app_client():
+    with make_client(app_only=True) as test_client:
+        yield test_client
+
+
+def test_without_an_identity_the_page_says_the_tool_never_acts_alone(client):
+    page = client.get("/api/automations").json()
+    assert page["app_only"]["state"] == "not_configured"
+    assert page["app_only"]["paused"] is False
+    row = rows(client)["win32_apps"]
+    assert row["execution"] == "delegated"
+    assert row["app_capable"] is True
+    assert rows(client)["removal_sweep"]["app_capable"] is False
+
+
+def test_an_automation_cannot_be_switched_to_an_identity_that_is_not_set(client):
+    answer = client.put("/api/automations/win32_apps", json={"execution": "app"})
+    assert answer.status_code == 409
+    assert error_of(answer) == "error.app_only_not_configured"
+    assert rows(client)["win32_apps"]["execution"] == "delegated"
+
+
+def test_an_automation_is_switched_to_the_tool_and_back(app_client):
+    answer = app_client.put("/api/automations/win32_apps", json={"execution": "app"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["automation"]["execution"] == "app"
+    record = app_client.app.state.automations.store.record("win32_apps")
+    assert record["execution_by"] == "admin@example.test"
+
+    back = app_client.put("/api/automations/win32_apps", json={"execution": "delegated"})
+    assert back.json()["automation"]["execution"] == "delegated"
+
+
+def test_a_sweep_that_deletes_can_never_be_switched_to_the_tool(app_client):
+    answer = app_client.put("/api/automations/removal_sweep", json={"execution": "app"})
+    assert answer.status_code == 400
+    assert error_of(answer) == "error.app_only_not_allowed"
+    assert rows(app_client)["removal_sweep"]["execution"] == "delegated"
+
+
+@pytest.mark.parametrize(
+    "body", [{"execution": "root"}, {"execution": "app", "enabled": True}, {"execution": 1}]
+)
+def test_a_bad_execution_is_refused(app_client, body):
+    answer = app_client.put("/api/automations/win32_apps", json=body)
+    assert answer.status_code == 400
+    assert rows(app_client)["win32_apps"]["execution"] == "delegated"
+
+
+def test_switching_to_the_tool_needs_an_intune_role(app_client):
+    app_client.app.state.intune.no_intune_role = True
+    answer = app_client.put("/api/automations/win32_apps", json={"execution": "app"})
+    assert answer.status_code == 403
+    assert error_of(answer) == "error.intune_role_required"
+
+
+def test_the_tool_is_paused_and_resumed_from_the_page(app_client):
+    answer = app_client.put("/api/automations/app-only", json={"paused": True})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["app_only"]["paused"] is True
+    assert answer.json()["app_only"]["by"] == "admin@example.test"
+    page = app_client.get("/api/automations").json()
+    assert page["app_only"]["paused"] is True
+
+    resumed = app_client.put("/api/automations/app-only", json={"paused": False})
+    assert resumed.json()["app_only"]["paused"] is False
+
+
+@pytest.mark.parametrize("body", [{"paused": "yes"}, {}, {"paused": True, "x": 1}])
+def test_a_bad_pause_is_refused(app_client, body):
+    answer = app_client.put("/api/automations/app-only", json=body)
+    assert answer.status_code == 400
+
+
+def test_pausing_needs_an_intune_role(app_client):
+    app_client.app.state.intune.no_intune_role = True
+    answer = app_client.put("/api/automations/app-only", json={"paused": True})
+    assert answer.status_code == 403
+
+
+def test_the_timer_publishes_as_the_tool_and_deletes_nothing(app_client):
+    app = app_client.app
+    app.state.scheduler.close()  # the test runs the pass, not the timer's thread
+    app.state.automations.store.set_execution("winget_apps", "app", "a", "now")
+    check = app.state.automations.get("winget_apps").check
+    check.start = lambda work: work()
+    # A day after the check the sign-in of the test client started.
+    check.clock = lambda: time.time() + 2 * 24 * 3600
+
+    app.state.automations.daily_pass(time.time())
+
+    run = next(
+        run
+        for run in app.state.automations.store.runs()
+        if run["automation"] == "winget_apps" and run["trigger"] == "timer"
+    )
+    assert run["actor"] == "app:winget_apps"
+    assert run["trigger"] == "timer"
+    assert run["result"] == "done"
+    assert not [call for call in app.state.intune.calls if call[0] == "DELETE"]
+
+
+def test_a_graph_of_the_tool_refuses_deletes(app_client):
+    from iafd.auth import Session
+    from iafd.graph import GraphError
+
+    session = app_client.app.state.app_identity.session("win32_apps")
+    graph = app_client.app.state.make_graph(session)
+    with pytest.raises(GraphError) as raised:
+        graph.delete_app("app-1")
+    assert raised.value.code == "app_only_no_delete"
+    assert isinstance(session, Session)
+
+
+def test_a_pause_stops_a_run_of_the_tool_between_two_requests(app_client):
+    from iafd.apponly import AppOnlyError
+
+    session = app_client.app.state.app_identity.session("win32_apps")
+    graph = app_client.app.state.make_graph(session)
+    graph.request("GET", "/deviceAppManagement/mobileApps")
+    app_client.put("/api/automations/app-only", json={"paused": True})
+
+    with pytest.raises(AppOnlyError) as raised:
+        graph.request("GET", "/deviceAppManagement/mobileApps")
+    assert raised.value.code == "error.app_only_paused"
+
+
+def test_the_state_of_the_identity_is_told_only_after_the_role_is_proven(client):
+    client.app.state.intune.no_intune_role = True
+    answer = client.put("/api/automations/win32_apps", json={"execution": "app"})
+    assert answer.status_code == 403
+    assert error_of(answer) == "error.intune_role_required"
+
+
+def test_without_a_role_the_page_tells_only_the_state_of_the_identity(app_client):
+    app_client.app.state.intune.no_intune_role = True
+    page = app_client.get("/api/automations").json()
+    assert page["app_only"] == {"state": "ready", "paused": False, "limited": True}
+
+
+def test_with_a_role_the_page_tells_the_registration_and_certificate(app_client):
+    app_only = app_client.get("/api/automations").json()["app_only"]
+    assert app_only["client_id"]
+    assert app_only["not_after"]
+    assert "limited" not in app_only
+
+
+def test_a_pause_during_a_run_of_the_tool_ends_it_unfinished_without_an_alert(app_client):
+    app = app_client.app
+    app.state.scheduler.close()
+    store = app.state.automations.store
+    store.set_execution("winget_apps", "app", "a", "now")
+    store.set_app_only_paused(False, "a", "now")
+    check = app.state.automations.get("winget_apps").check
+    check.start = lambda work: work()
+    check.clock = lambda: time.time() + 2 * 24 * 3600
+    real = check.make_graph
+
+    def paused_after_start(session):
+        store.set_app_only_paused(True, "b", "now")  # pressed once the run has started
+        return real(session)
+
+    check.make_graph = paused_after_start
+    sent = []
+    app.state.notifier.emit = lambda alert: sent.append(alert) or {}
+
+    app.state.automations.daily_pass(time.time())
+
+    run = next(
+        run
+        for run in store.runs()
+        if run["automation"] == "winget_apps" and run["trigger"] == "timer"
+    )
+    assert run["result"] == "incomplete"
+    assert [alert for alert in sent if alert.event == "failed"] == []
