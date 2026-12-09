@@ -122,3 +122,55 @@ def test_a_stored_last_check_that_is_not_a_number_counts_as_none(store):
         encoding="utf-8",
     )
     assert store.last_done("removal_sweep") is None
+
+
+# --------------------------------------------------------------------------- app-only
+
+
+def test_an_automation_runs_as_a_person_until_switched(store):
+    assert store.execution("win32_apps") == "delegated"
+
+    store.set_execution("win32_apps", "app", "admin@contoso.com", "2026-12-09T08:00:00Z")
+
+    assert store.execution("win32_apps") == "app"
+    record = store.record("win32_apps")
+    assert record["execution_by"] == "admin@contoso.com"
+    assert record["execution_at"] == "2026-12-09T08:00:00Z"
+    assert store.is_enabled("win32_apps")  # the switch on or off is its own
+
+
+def test_an_unknown_execution_is_refused(store):
+    with pytest.raises(StoreError):
+        store.set_execution("win32_apps", "root", "admin@contoso.com", "now")
+
+
+def test_an_execution_damaged_in_the_file_reads_as_a_person(store):
+    store.set_execution("win32_apps", "app", "a", "now")
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data["automations"]["win32_apps"]["execution"] = ["app"]
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert store.execution("win32_apps") == "delegated"
+
+
+def test_the_tool_identity_is_not_paused_until_someone_pauses_it(store):
+    assert store.app_only() == {"paused": False, "by": "", "at": ""}
+
+    store.set_app_only_paused(True, "admin@contoso.com", "2026-12-09T08:00:00Z")
+
+    assert store.app_only() == {
+        "paused": True,
+        "by": "admin@contoso.com",
+        "at": "2026-12-09T08:00:00Z",
+    }
+    store.set_app_only_paused(False, "other@contoso.com", "later")
+    assert store.app_only()["paused"] is False
+
+
+def test_a_pause_that_cannot_be_read_counts_as_paused(store):
+    store.set_app_only_paused(False, "a", "now")
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data["app_only"] = {"paused": "no"}
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert store.app_only()["paused"] is True

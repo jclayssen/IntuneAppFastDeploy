@@ -232,12 +232,12 @@ def test_a_failure_after_intune_took_the_version_never_publishes_it_twice(world,
 
 
 def test_a_record_that_changed_since_the_run_started_is_not_published(world):
-    def stale(automation_id, record, graph, login):
+    def stale(automation_id, record, graph, login, app=False):
         world.store.update_win32(
             automation_id,
             lambda current: {**current, "state": {**current["state"], "status": "blocked"}},
         )
-        return original(automation_id, record, graph, login)
+        return original(automation_id, record, graph, login, app=app)
 
     original = world.publisher.publish
     world.publisher.publish = stale
@@ -252,3 +252,40 @@ def test_a_version_not_newer_than_the_published_one_is_not_published(world):
     )
     world.run()
     assert world.saved()["app_id"] == NOTEPAD
+
+
+def test_the_tool_publishing_alone_keeps_the_older_versions(world, monkeypatch):
+    forms = []
+    publish = world.publisher.flow.publish
+
+    def spy(job, form, plan, graph, saved_by):
+        forms.append(form)
+        return publish(job, form, plan, graph, saved_by=saved_by)
+
+    monkeypatch.setattr(world.publisher.flow, "publish", spy)
+    session = SimpleNamespace(login="app:win32_apps", permissions=[], kind="app")
+
+    result = world.publisher.run(session)
+
+    assert result.completed
+    assert world.saved()["state"]["status"] == "pilot"
+    (form,) = forms
+    assert form["cleanup_old"] is False
+    assert not [call for call in world.intune.calls if call[0] == "DELETE"]
+    (alert,) = world.alerts
+    assert alert.values["who"] == "app:win32_apps"
+
+
+def test_a_person_publishing_still_cleans_the_older_versions_they_reviewed(world, monkeypatch):
+    forms = []
+    publish = world.publisher.flow.publish
+
+    def spy(job, form, plan, graph, saved_by):
+        forms.append(form)
+        return publish(job, form, plan, graph, saved_by=saved_by)
+
+    monkeypatch.setattr(world.publisher.flow, "publish", spy)
+    world.run()
+
+    (form,) = forms
+    assert form.get("cleanup_old", True) is True

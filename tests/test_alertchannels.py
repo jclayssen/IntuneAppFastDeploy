@@ -10,7 +10,7 @@ import ssl
 
 import pytest
 
-from iafd import alertchannels
+from iafd import alertchannels, certapp
 from iafd.alertchannels import (
     AlertError,
     GraphMailChannel,
@@ -31,7 +31,7 @@ HOOK_URL = "https://hooks.contoso.com/iafd?token=SECRET"
 @pytest.fixture(autouse=True)
 def _no_real_msal(monkeypatch):
     FakeMsal.built.clear()
-    monkeypatch.setattr(alertchannels, "ConfidentialClientApplication", FakeMsal)
+    monkeypatch.setattr(certapp, "ConfidentialClientApplication", FakeMsal)
 
 
 def settings(**changes) -> Settings:
@@ -156,7 +156,7 @@ def test_a_refused_token_names_the_entra_error_only(cert_file, monkeypatch, capl
                 "error_codes": [700027],
             }
 
-    monkeypatch.setattr(alertchannels, "ConfidentialClientApplication", Refusing)
+    monkeypatch.setattr(certapp, "ConfidentialClientApplication", Refusing)
     with pytest.raises(AlertError) as raised:
         mail_app(cert_file).token("scope")
     assert raised.value.code == "error.alert_token"

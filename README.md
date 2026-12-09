@@ -858,8 +858,8 @@ The **Automations** tab lists what the tool does on its own. Today that is the t
 - **Each row** shows its state (*Done today*, *Waiting for a sign-in*, *Running*, *Off*), its last run with its result, and when it runs next. A check your account cannot run is marked **Locked**, with the permissions to grant.
 - **The switch** turns an automation off or on. One that is off no longer starts at sign-in, and **Run now** refuses it. Switching first checks that Intune gives you a role (a small read of the applications), like the other local settings.
 - **Run now** starts the check at once with your account, even if it already ran today, once Intune has shown it gives you a role. Two runs of one check never overlap, and one check can be started this way once every 5 minutes. The page follows the run and shows its result in the history when it ends.
-- **The history** lists each run, newest first: what started it (a sign-in or **Run now**), the account, when, and how it ended. *Done*; *Not finished*, tried again at the next sign-in; or *Error*. The last 200 runs are kept in `config/automations.json`.
-- **The daily time** sets the time and time zone of the tool's daily pass. In this version that pass acts on nothing in Intune: every check still runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**. The pass looks at the certificate of the [mail registration](#the-mail-registration), to warn before it ends, and checks the [automated applications](#automated-applications) for a new version: that check reads public sources only, and never Intune.
+- **The history** lists each run, newest first: what started it (a sign-in, **Run now**, or the daily time when the tool acts on its own), the account (or *The tool*), when, and how it ended. *Done*; *Not finished*, tried again at the next sign-in; *Permissions missing*; or *Error*. The last 200 runs are kept in `config/automations.json`.
+- **The daily time** sets the time and time zone of the tool's daily pass. That pass looks at the certificates of the [mail registration](#the-mail-registration) and of the [tool's own identity](#acting-with-no-one-signed-in), to warn before they end, and checks the [automated applications](#automated-applications) for a new version: that check reads public sources only, and never Intune. It acts in Intune only for the automations given to the [tool's own identity](#acting-with-no-one-signed-in); every other check runs with the account of the first administrator who signs in each day, or with yours when you click **Run now**.
 - **A check that stops on an error** can send a [notification](#notifications).
 
 ### Automated applications
@@ -898,9 +898,44 @@ If two containers are given the same `config` folder, only one runs the daily pa
 
 <img src="docs/screenshots/en/31-automations.png" alt="Automations tab: the daily time, the three daily checks with their state, switch and Run now, and the history with one run started with Run now" width="780">
 
+### Acting with no one signed in
+
+By default nothing acts in Intune without a person: the publication of a new version waits for the next sign-in of an administrator. Two automations can also be run by the tool itself at the daily time: **Automated applications** (publish the new version to the pilot groups, promote it after the pilot) and **Winget applications** (raise the version a winget application keeps up with). This is optional, and off until the tenant owner sets it up.
+
+**Think before turning it on.** The server then holds a certificate that lets it act in Intune alone. Someone who takes the container and that file can publish an application to the devices of your pilot and production groups, and an application runs as SYSTEM. Turn it on only if the server is guarded like an administrator account. An *Application* permission covers the whole tenant: do not count on Intune roles or scope tags to limit it.
+
+What keeps it small:
+
+- **A registration of its own**, signed in with a certificate, never a secret. The tool refuses it if its id is the one of the sign-in (`CLIENT_ID`) or of the [mail registration](#the-mail-registration).
+- **Two automations only.** The checks that end removal and update rules delete applications and groups, and the Windows build policy changes the compliance of every device: they always wait for a person, whatever `config/automations.json` says.
+- **It never deletes anything.** Every `DELETE` it would send to Microsoft Graph is refused before it leaves the server. The older versions of an application stay in Intune until a person publishes one: that publication then deletes, as usual, the ones its review screen listed.
+- **Switched on automation by automation**, on the Automations page, in **Who runs it**: *An administrator who signs in* (the default) or *Also the tool, with no one signed in*. The change needs a role in Intune, like the other switches, and the server log keeps who made it.
+- **Two ways to stop it.** **Pause** on the page (any administrator with a role in Intune), and `APP_ONLY_DISABLED: "true"` in `docker-compose.yml`, which wins over the page and stops it before Entra is even asked. Read from a file (`APP_ONLY_DISABLED_FILE`), it takes effect without a restart.
+- **The checks of the automated applications still apply**, and the first publication of an automated application is still a person's.
+- **Each run shows** in the history as *The tool (…)*, with *Daily time* as its trigger; a publication or a promotion sends its [notification](#notifications), and a run that fails or lacks a permission sends one too. The certificate is announced 30 days before it ends, again 7 days before, and once it has ended.
+
+At the daily time, after reading the sources, the tool runs each automation given to it, unless it is off, or already ran that day (with a person's sign-in, for example). It keeps its token in memory only, and looks at the switch in the environment before each request to Microsoft Graph: setting it stops a run between two requests.
+
+**Setting it up** (the tenant owner):
+
+1. **App registrations → New registration**, for example *IntuneAppFastDeploy automations*, this tenant only, no redirect URI. Its *Application (client) ID* goes in `APP_ONLY_CLIENT_ID`.
+2. **A certificate, no secret.** As for the mail registration, create the key on the server and upload only `app-only.cer` under **Certificates & secrets → Certificates**:
+
+   ```bash
+   mkdir -p secrets
+   openssl req -x509 -newkey rsa:3072 -sha256 -days 365 -nodes -subj "/CN=IntuneAppFastDeploy automations" -keyout app-only.key -out app-only.cer
+   cat app-only.key app-only.cer > secrets/app-only.pem && rm app-only.key
+   chown 1000:1000 secrets/app-only.pem && chmod 400 secrets/app-only.pem
+   ```
+
+   Mount it as a Docker secret (`secrets:` in `docker-compose.yml`) and set `APP_ONLY_CERT_FILE: /run/secrets/app-only.pem`.
+3. **One permission:** **API permissions → Add a permission → Microsoft Graph → Application permissions → `DeviceManagementApps.ReadWrite.All`**, then **Grant admin consent**. Nothing else: both automations need only that one, and the tool reads the permissions its token carries, as it does for a person. A permission missing shows in the history as *Permissions missing*.
+4. **Recommended:** a Conditional Access policy for workload identities that lets this registration sign in only from the address of the server (it needs the Microsoft Entra Workload ID licence), and a look now and then at its sign-ins in Entra (**Sign-in logs → Service principal sign-ins**).
+5. `docker compose up -d`. The Automations page shows the identity as *Ready*, with its registration and the end of its certificate. Then choose *Also the tool* on the rows you want.
+
 ### Notifications
 
-The tool sends a message when an automation stops on an error, at most once a day for each automation and channel. It also sends one when the certificate of the [mail registration](#the-mail-registration) ends in 30 days or less, again 7 days before, and once it has ended. For the [automated applications](#automated-applications), it says once per version when a new one is ready, needs a person, is blocked, is published to the pilot, or goes to production. Open **Automations → Set up notifications**.
+The tool sends a message when an automation stops on an error, at most once a day for each automation and channel. It also sends one when the certificate of the [mail registration](#the-mail-registration) or of the [tool's own identity](#acting-with-no-one-signed-in) ends in 30 days or less, again 7 days before, and once it has ended. For the [automated applications](#automated-applications), it says once per version when a new one is ready, needs a person, is blocked, is published to the pilot, or goes to production. Open **Automations → Set up notifications**.
 
 - **Four channels:** e-mail through SMTP, e-mail through Microsoft Graph, Microsoft Teams, and a webhook. Each one is set in the `environment:` of the container. The page shows it as *Configured*, or names the settings still missing. Nothing secret is kept in `config` or shown on the page. Any setting `X` below can be read from a file instead, with `X_FILE` (a Docker secret, mounted read-only).
 - **On the page:** for each channel, turn it on, choose its events and, for e-mail, its recipients (20 at most). Then pick the language of the messages, save, and **Send a test**. Opening the page, saving and testing first check that Intune gives you a role, like the other settings. A channel takes one test every 30 seconds and 10 an hour. The settings and the last result of each channel are kept in `config/alerts.json`.
@@ -1074,8 +1109,9 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 - **Assignment required (required).** See [Who can sign in](#who-can-sign-in).
 - **Only the permissions you use (required).** `DeviceManagementApps.ReadWrite.All` already lets the signed-in person run any program as SYSTEM on every device. Add an optional permission only for a section you use. `Group.ReadWrite.All` can change any group of the tenant (Conditional Access exclusions, groups that hold Azure roles): avoid it if existing groups are enough. `DeviceManagementScripts.ReadWrite.All` lets the signed-in person run any PowerShell script as SYSTEM on the devices it targets: grant `DeviceManagementScripts.Read.All` instead if you only read results. `DeviceManagementConfiguration.ReadWrite.All`, needed by the Windows sub-tab, is the broadest optional grant: it lets the signed-in person change any configuration or compliance policy of the tenant. `DeviceManagementManagedDevices.PrivilegedOperations.All`, needed by an older version, is no longer used: remove it. After any change, click **Grant admin consent** again and sign in to the tool again.
-- **Delegated permissions only, no secret.** The registration must show only *Delegated* permissions, never *Application* ones, and **Certificates & secrets** must stay empty. A secret with application permissions would give the whole tenant to whoever reads it, with no sign-in and no MFA.
+- **Delegated permissions only, no secret.** The sign-in registration must show only *Delegated* permissions, never *Application* ones, and **Certificates & secrets** must stay empty. A secret with application permissions would give the whole tenant to whoever reads it, with no sign-in and no MFA.
 - **The mail registration, only if you send notifications by mail**, is a registration of its own, with a certificate and only `SMTP.SendAsApp` or `Mail.Send` limited to one mailbox ([how](#the-mail-registration)). Never give it an Intune permission, never use the sign-in registration for it.
+- **The tool's own identity, only if the automations must act with no one signed in**, is a third registration, with a certificate and only `DeviceManagementApps.ReadWrite.All` as an *Application* permission ([how, and what it exposes](#acting-with-no-one-signed-in)). Limit where it signs in from with Conditional Access for workload identities, and leave it unset if a sign-in each day is enough.
 - **No public client flows.** Under **Authentication → Advanced settings**, keep **Allow public client flows** set to **No**: it blocks the device code flow, often used for phishing, with this client ID.
 - **One app registration for this tool alone**, with a redirect URI that is exactly `<PUBLIC_URL>/auth/callback`. Remove the redirect URIs you no longer use.
 - **Conditional Access.** Create a policy for your Intune administrators that targets this application (and, while you are at it, the Intune admin center): phishing-resistant MFA (*Require authentication strength*), a compliant device, and a short sign-in frequency (8 to 12 hours, like `SESSION_HOURS`). Turn it on in *Report-only* mode first, check you do not lock yourself out, then turn it on.
@@ -1094,7 +1130,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 - **`SESSION_HOURS`**: 8 to 12, not more.
 - **`DOWNLOAD_ALLOWED_NETWORKS`**: leave it empty, unless you have a software share; then list only its own network, not all of `10.0.0.0/8`.
 - **`CLIENT_SECRET`**: leave it empty.
-- **Notification secrets** (SMTP password, certificate of the mail registration, Teams Workflows URL, webhook URL and secret): put them in files mounted as Docker secrets (`X_FILE`), readable by the `user:` of the container only, rather than in `docker-compose.yml`. The Teams and webhook URLs are credentials too.
+- **Notification secrets and the certificate of the tool's own identity** (SMTP password, certificate of the mail registration, Teams Workflows URL, webhook URL and secret, `app-only.pem`): put them in files mounted as Docker secrets (`X_FILE`), readable by the `user:` of the container only, rather than in `docker-compose.yml`. The Teams and webhook URLs are credentials too.
 - **`MAX_DOWNLOAD_MB`**: lower it if your installers are small (for example `2048`).
 - **The image**: `latest` follows the security fixes. For an installation that only changes when you decide, pin its digest (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) and move it forward yourself.
 
@@ -1117,7 +1153,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 ### The `config` folder
 
-It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json`, `windowsbuild.json`, `automations.json`, `alerts.json` (who gets the notifications) and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection, change the groups that get an application, or switch the Windows build policy to automatic mode with a 0-day delay (`windowsbuild.json`). On Linux:
+It holds `rollout.json` (the groups each application goes to), `removals.json`, `updates.json`, `windowsbuild.json`, `automations.json`, `alerts.json` (who gets the notifications) and above all `protected.txt`, the software that must never be removed. Whoever can write in it can lift a protection, change the groups that get an application, or switch the Windows build policy to automatic mode with a 0-day delay (`windowsbuild.json`). When the [tool's own identity](#acting-with-no-one-signed-in) is set up, it can also hand it an automated application (`automations.json`), or lift its pause: `APP_ONLY_DISABLED` in the environment is out of its reach. On Linux:
 
 ```bash
 chown 1000:1000 config config/*.* && chmod 700 config && chmod 600 config/*.*
@@ -1136,7 +1172,7 @@ Add your critical software to `protected.txt` (antivirus or EDR, VPN client, man
 ### Keeping watch
 
 - Update regularly (see [Keeping the tool up to date](#keeping-the-tool-up-to-date)): each new image carries the security fixes of its base system merged until then.
-- Look at `docker compose logs app` now and then, and at the **Intune and Entra audit logs**: new applications, assignments, changes to groups. Every action of the tool appears there under the name of the person who made it.
+- Look at `docker compose logs app` now and then, and at the **Intune and Entra audit logs**: new applications, assignments, changes to groups. Every action of the tool appears there under the name of the person who made it, or of the registration of the [tool's own identity](#acting-with-no-one-signed-in) when it acted alone.
 - Restarting the container signs everyone out and drops every token. It is meant to: do it if you suspect a problem.
 
 ## Keeping the tool up to date
@@ -1184,12 +1220,14 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `AUTHORITY_HOST` / `GRAPH_URL` | Microsoft public cloud | For national clouds. |
 | `SMTP_HOST`, `SMTP_FROM`, `SMTP_PORT`, `SMTP_SECURITY`, `SMTP_AUTH`, `SMTP_USERNAME`, `SMTP_PASSWORD` | empty | [Notifications by e-mail through SMTP](#e-mail-through-smtp). `SMTP_PORT` is 587, or 465 with `SMTP_SECURITY: tls`. |
 | `MAIL_APP_CLIENT_ID`, `MAIL_APP_CERT_FILE` | empty | The [mail registration](#the-mail-registration), for mail from Office 365 without a password. |
+| `APP_ONLY_CLIENT_ID`, `APP_ONLY_CERT_FILE` | empty | The [tool's own identity](#acting-with-no-one-signed-in), to act with no one signed in. Off when empty. |
+| `APP_ONLY_DISABLED` | empty | `true` cuts the tool's own identity at once, whatever the Automations page says. |
 | `GRAPH_MAIL_SENDER` | empty | Mailbox of the [notifications by e-mail through Microsoft Graph](#e-mail-through-microsoft-graph). |
 | `TEAMS_WORKFLOW_URL` | empty | URL of the [Teams Workflows](#microsoft-teams) flow that posts the notifications. |
 | `NOTIFY_WEBHOOK_URL`, `NOTIFY_WEBHOOK_SECRET` | empty | [Webhook](#webhook) of the notifications, HTTPS only, and the key of its signature. |
 | `NOTIFY_ALLOWED_NETWORKS` | *(empty)* | Private networks a notification webhook or Teams URL may reach, as CIDR separated by commas. |
 | `NOTIFY_ALLOWED_DOMAINS` | *(empty: any)* | Mail domains notifications may go to, separated by commas. |
-| `X_FILE` | — | Any setting `X` of the notifications can be read from a file instead (a Docker secret). |
+| `X_FILE` | — | Any setting `X` of the notifications and of the tool's own identity can be read from a file instead (a Docker secret). |
 
 Outside `environment:`, three other lines of `docker-compose.yml` can be adapted: `user:` (owner of the `config` folder on Linux), `ports:` (local port; if you change it, change `PUBLIC_URL` and the redirect URI too), and `SITE_ADDRESS` / `TLS` in the `https` service.
 
@@ -1197,9 +1235,9 @@ Outside `environment:`, three other lines of `docker-compose.yml` can be adapted
 
 - **No telemetry.** The tool contacts only Microsoft (sign-in, Microsoft Graph, the Azure storage Intune designates for the upload), the download links you give it, the notification channels you set, and for [automated applications](#automated-applications) their sources: the winget catalog (`cdn.winget.microsoft.com`), its manifests on `raw.githubusercontent.com`, the GitHub API (`api.github.com`) and the vendors' sites they point to.
 - **Nothing about your tenant leaves your machine or is stored in this repository.** Your identifiers live in your own copy of `docker-compose.yml`, and your groups in your `config` folder.
-- **No password or secret is stored.** Sign-in uses the authorization code flow with PKCE; tokens stay in memory. The credentials of the notifications, when you set them, are read from the environment or a Docker secret each time they are used: never written to `config`, to the log or to the page, which only says *configured* or *not configured*.
+- **No password or secret is stored by the tool.** Sign-in uses the authorization code flow with PKCE; tokens stay in memory. The credentials of the notifications and the certificate of the [tool's own identity](#acting-with-no-one-signed-in), when you set them, are read from the environment or a Docker secret each time they are used: never written to `config`, to the log or to the page, which only says *configured* or *not configured*.
 - **The server's log holds no sign-in data.** Each request is logged with its method, path and response status, never with its query string: the authorization code and the account identifiers Microsoft sends back at sign-in are not written to `docker compose logs`.
-- **Delegated rights only.** Every action is done as the signed-in person and appears under their name in the Intune audit logs.
+- **Delegated rights by default.** Every action is done as the signed-in person and appears under their name in the Intune audit logs. The one exception is optional and off until set up: the [tool's own identity](#acting-with-no-one-signed-in), which publishes and promotes automated applications and raises winget applications with no one signed in, under its own name, and never deletes anything.
 - **Installers are downloaded by the server**, from public addresses only: a link or a redirect to a private, local or cloud metadata address is refused unless its network is listed in `DOWNLOAD_ALLOWED_NETWORKS`, including an IPv6 address that carries such an IPv4 (mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4). Keep access limited to administrators all the same.
 - The container runs as an unprivileged user with all Linux capabilities dropped.
 
@@ -1252,10 +1290,10 @@ The tool is a small web application in a Docker container. Each piece was chosen
 | [FastAPI](https://fastapi.tiangolo.com/) and [Uvicorn](https://www.uvicorn.org/) | The HTTP API, and serving the files of the interface | A small, widely used web framework where each route declares what it accepts; Uvicorn is the server that runs it. |
 | [python-multipart](https://github.com/Kludex/python-multipart) | Receiving an installer sent with **choose a file** | What FastAPI uses to read a file upload. |
 | [httpx](https://www.python-httpx.org/) | Every call to Microsoft Graph, the upload to the Azure storage Intune designates, the download of installers, the Teams and webhook notifications | Explicit timeouts, and streamed downloads: a large installer is written to disk as it arrives instead of being held in memory. |
-| [MSAL for Python](https://learn.microsoft.com/en-us/entra/msal/python/) | Microsoft sign-in (authorization code flow with PKCE); the token of the mail registration, signed with its certificate | Microsoft's own library for Entra ID: sign-in, tokens and their renewal are not written by hand. |
+| [MSAL for Python](https://learn.microsoft.com/en-us/entra/msal/python/) | Microsoft sign-in (authorization code flow with PKCE); the tokens of the mail registration and of the tool's own identity, signed with their certificates | Microsoft's own library for Entra ID: sign-in, tokens and their renewal are not written by hand. |
 | [olefile](https://github.com/decalage2/olefile) | Reading an MSI | An MSI is an OLE compound file. olefile reads its `Property` table (name, version, product code, upgrade code) without `msiexec`, which only exists on Windows. |
 | [pefile](https://github.com/erocarrera/pefile) | Reading an EXE | Reads the version information of a Windows executable and finds the marks left by Inno Setup, NSIS, WiX Burn, InstallShield, Advanced Installer or Squirrel, so the silent switch can be proposed. |
-| [cryptography](https://cryptography.io/) | Building the `.intunewin`; reading who signed an installer, and the certificate of the mail registration and when it ends | The package is encrypted with AES-256-CBC and signed with HMAC-SHA256, as Intune expects. This replaces Microsoft's *IntuneWinAppUtil*, which only runs on Windows. |
+| [cryptography](https://cryptography.io/) | Building the `.intunewin`; reading who signed an installer, and the certificates of the mail registration and of the tool's own identity and when they end | The package is encrypted with AES-256-CBC and signed with HMAC-SHA256, as Intune expects. This replaces Microsoft's *IntuneWinAppUtil*, which only runs on Windows. |
 | [PyYAML](https://pyyaml.org/) | Reading the manifests of the winget catalog | The [winget-pkgs](https://github.com/microsoft/winget-pkgs) manifests are YAML files. Only its safe loader is used, with aliases refused and each file capped at 1 MiB. |
 | SQLite (in Python) | Searching the winget catalog | The catalog is published as a SQLite database (`source2.msix`); it is opened read only. |
 | [tzdata](https://github.com/python/tzdata) | Time zones of the Automations tab | Windows has no time-zone database of its own, and a slim container image may not carry one. |

@@ -1,9 +1,10 @@
 """The once-a-day gate shared by the rule sweeps.
 
-The tool keeps no token of its own: a check uses the delegated token of the administrator
-who just signed in, at most once a day, or of the one who clicks **Run now** on the
-Automations page. Attached to the automation store (``attach``), a check can be switched
-off, remembers when it last completed across restarts, and records each run.
+A check uses the delegated token of the administrator who just signed in, at most once a
+day, or of the one who clicks **Run now** on the Automations page; an automation switched
+to the tool's own identity is also run by the timer with it (``run_app``). Attached to
+the automation store (``attach``), a check can be switched off, remembers when it last
+completed across restarts, and records each run.
 """
 
 from __future__ import annotations
@@ -117,6 +118,42 @@ class DailyCheck:
         if not self.enabled():
             return "disabled"
         return self._start(session, "run_now", daily=False)
+
+    def run_app(self, session: Session) -> str:
+        """The timer's run with the tool's own identity (``apponly``), at most once a day
+        like a sign-in: ``started``, ``not_due``, ``running``, ``disabled``, or ``locked``
+        (recorded: its Application permissions lack the section)."""
+        if session.kind != "app":
+            raise ValueError("run_app takes a session of the tool's own identity")
+        if not self.enabled():
+            return "disabled"
+        if missing_permissions(self.feature, session.permissions):
+            self.record_refused(Actor.of_session(session).label(), "locked")
+            return "locked"
+        return self._start(session, "timer", daily=True)
+
+    def record_refused(self, actor: str, result: str) -> None:
+        """A run of the timer that could not even start (``error``, ``locked``): kept in the
+        history and told to ``on_run``, so that the page and the notifications show it."""
+        now = self.clock()
+        entry = {
+            "automation": self.automation_id,
+            "actor": actor,
+            "trigger": "timer",
+            "started": _iso(now),
+            "ended": _iso(now),
+            "result": result,
+            "count": 0,
+        }
+        try:
+            self._record(entry, False, now)
+        except Exception:
+            self.logger.exception("The %s check could not be recorded", self.subject)
+        if self.on_run is not None:
+            try:
+                self.on_run(entry)
+            except Exception:
+                self.logger.exception("The %s check could not be notified", self.subject)
 
     def _start(self, session: Session, trigger: str, daily: bool) -> str:
         with self._lock:

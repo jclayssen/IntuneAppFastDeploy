@@ -4,6 +4,7 @@
 
 import { api, busy, button, currentScreen, drawNav, errorBox, field, h, input, select, setRoute, show, t, table, when } from "./app.js";
 import { alertsSummary } from "./alerts.js";
+import { appOnlyPanel, executionChoice } from "./apponly.js";
 import { flashBox } from "./scripts.js";
 import { automatedPanel } from "./win32.js";
 
@@ -17,6 +18,7 @@ const RESULTS = {
   done: ["ok", "auto.result_done"],
   incomplete: ["pilot", "auto.result_incomplete"],
   error: ["failed", "auto.result_error"],
+  locked: ["failed", "auto.result_locked"],
 };
 const TRIGGERS = { sign_in: "auto.trigger_sign_in", run_now: "auto.trigger_run_now", timer: "auto.trigger_timer" };
 // How long the page follows a run started with Run now: every 2 s, for 2 minutes at most.
@@ -149,7 +151,7 @@ function runButton(row, live) {
   return node;
 }
 
-function automationRow(row, live, refresh) {
+function automationRow(row, app, live, refresh) {
   const name = h(
     "td",
     { class: "auto-name" },
@@ -172,11 +174,12 @@ function automationRow(row, live, refresh) {
       row.locked ? null : runButton(row, live),
       row.settings_route && row.settings_route.startsWith("#/") ? h("a", { href: row.settings_route, class: "small" }, t("auto.settings")) : null,
     ),
+    row.locked ? null : executionChoice(row, app, live, refresh),
   );
   return h("tr", {}, name, h("td", {}, badge(STATUS[row.status] || STATUS.waiting)), last, h("td", {}, nextText(row)), actions);
 }
 
-function listPanel(rows) {
+function listPanel(rows, app) {
   const live = h("div", { "aria-live": "polite" });
   const headers = [t("auto.col_automation"), t("auto.col_state"), t("auto.col_last"), t("auto.col_next"), t("auto.col_actions")];
   return h(
@@ -185,7 +188,7 @@ function listPanel(rows) {
     h("h2", { id: "auto-list-title" }, t("auto.maintenance_title")),
     h("p", { class: "hint" }, t("auto.maintenance_hint")),
     live,
-    table(headers, rows.map((row) => automationRow(row, live, (text) => showAutomations(text)))),
+    table(headers, rows.map((row) => automationRow(row, app, live, (text) => showAutomations(text)))),
   );
 }
 
@@ -233,7 +236,8 @@ export async function showAutomations(flash = null) {
         flashBox(flash),
         timerPanel(page),
         automatedPanel(apps, page.settings),
-        listPanel(page.automations),
+        listPanel(page.automations, page.app_only),
+        appOnlyPanel(page.app_only, (text) => showAutomations(text)),
         alertsSummary(alerts),
         historyPanel(history.runs, page.automations),
       ].filter(Boolean),

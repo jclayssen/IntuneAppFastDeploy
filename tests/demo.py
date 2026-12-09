@@ -11,6 +11,7 @@ see every optional section locked.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import time
@@ -697,6 +698,7 @@ def build(
     windows_versions: bool = False,
     demo_alerts: bool = False,
     demo_automations: bool = False,
+    app_only: bool = False,
 ):
     """The demo application. ``permissions`` stands for what Entra grants the person.
 
@@ -704,7 +706,8 @@ def build(
     Windows versions sub-tab (the demo server has both; tests start without, so the device
     counts of ``windowsbuild_data`` hold). ``demo_alerts`` gives the Notifications page
     channels that answer without leaving the process (the demo server has them; tests read
-    the real environment).
+    the real environment). ``app_only`` gives the tool an identity of its own that the fake
+    Intune accepts (``DemoIdentity``); without it the environment decides, as in production.
     """
     intune = FakeIntune()
     seed(intune)
@@ -734,6 +737,7 @@ def build(
         ),
         auth=demo_auth,
         alert_channels=demo_channels(settings) if demo_alerts else None,
+        app_identity=DemoIdentity() if app_only else None,
     )
     if demo_alerts:
         seed_alerts(app.state.notifier)
@@ -758,6 +762,45 @@ def build(
     app.router.routes.insert(0, app.router.routes.pop())
 
     return app
+
+
+class DemoIdentity:
+    """The tool's own identity in the demo: set up, with every permission of the sections
+    that may act alone, its certificate ending in 300 days."""
+
+    PERMISSIONS = frozenset(
+        {"DeviceManagementApps.ReadWrite.All", "GroupMember.Read.All", "Group.ReadWrite.All"}
+    )
+
+    def state(self) -> str:
+        return "ready"
+
+    def not_after(self):
+        return datetime.now(UTC) + timedelta(days=300)
+
+    def describe(self) -> dict:
+        return {
+            "state": "ready",
+            "missing": [],
+            "client_id": "00000000-0000-0000-0000-00000000a99f",
+            "not_after": self.not_after().isoformat(timespec="seconds"),
+        }
+
+    def token(self) -> str:
+        return "test-token"  # the only token the fake tenant accepts
+
+    def session(self, automation_id: str) -> Session:
+        return Session(
+            id=f"app:{automation_id}",
+            user_id="",
+            user_name=f"app:{automation_id}",
+            login=f"app:{automation_id}",
+            home_account_id="",
+            expires=math.inf,
+            permissions=self.PERMISSIONS,
+            access_token=self.token(),
+            kind="app",
+        )
 
 
 DEMO_ALERT_ENV = {
@@ -807,6 +850,7 @@ if __name__ == "__main__":
             windows_versions=True,
             demo_alerts=True,
             demo_automations=True,
+            app_only=True,
         ),
         host="127.0.0.1",
         port=int(os.environ.get("PORT", "8080")),

@@ -83,7 +83,13 @@ class Win32Publisher(DailyCheck):
                 if not self.store.is_enabled(automation_id):
                     continue
                 try:
-                    done = self.step(automation_id, record, graph, session.login)
+                    done = self.step(
+                        automation_id,
+                        record,
+                        graph,
+                        session.login,
+                        app=getattr(session, "kind", "delegated") == "app",
+                    )
                 except AuthError as exc:
                     return self.signed_out(exc, ended)
                 except Exception as exc:
@@ -96,10 +102,14 @@ class Win32Publisher(DailyCheck):
             graph.close()
         return SweepResult(completed, ended)
 
-    def step(self, automation_id: str, record: dict, graph: Graph, login: str) -> str:
+    def step(
+        self, automation_id: str, record: dict, graph: Graph, login: str, app: bool = False
+    ) -> str:
+        """``app``: the tool acts alone (``apponly``) and deletes nothing, so the older
+        versions stay for a publication made by a person."""
         status = record["state"]["status"]
         if status == "ready":
-            return self.publish(automation_id, record, graph, login)
+            return self.publish(automation_id, record, graph, login, app=app)
         if status == "pilot":
             return self.promote(automation_id, record, graph)
         return ""
@@ -131,7 +141,9 @@ class Win32Publisher(DailyCheck):
 
     # ------------------------------------------------------------------ publication
 
-    def publish(self, automation_id: str, record: dict, graph: Graph, login: str) -> str:
+    def publish(
+        self, automation_id: str, record: dict, graph: Graph, login: str, app: bool = False
+    ) -> str:
         pending = record["state"]["pending"]
         if pending is None or not record["app_id"]:
             return ""  # a first publication is a person's, from the interface
@@ -143,7 +155,7 @@ class Win32Publisher(DailyCheck):
             id=f"automation-{automation_id}", owner=f"automation:{automation_id}", work_dir=folder
         )
         try:
-            return self._publish(automation_id, record, graph, login, job)
+            return self._publish(automation_id, record, graph, login, job, app)
         except (FormError, GraphError, DownloadError, StoreError) as exc:
             code = str(getattr(exc, "code", "") or exc)
             if not code.startswith("error."):
@@ -168,7 +180,9 @@ class Win32Publisher(DailyCheck):
             return None  # no downgrade, and never the same version twice
         return current
 
-    def _publish(self, automation_id: str, record: dict, graph: Graph, login: str, job: Job) -> str:
+    def _publish(
+        self, automation_id: str, record: dict, graph: Graph, login: str, job: Job, app: bool
+    ) -> str:
         pending = record["state"]["pending"]
         version = pending["version"]
         record = self._still_ready(automation_id, pending)
@@ -191,6 +205,8 @@ class Win32Publisher(DailyCheck):
             self._set_state(automation_id, status="needs_info", pending=changed)
             self._alert("needs_info", automation_id, record, version, reason="missing_fields")
             return "needs_info"
+        if app:
+            form = {**form, "cleanup_old": False}
         plan = self.flow.check(job, form)
         outcome = self.flow.publish(job, form, plan, graph, saved_by=login)
         new_id = outcome["app_id"]
