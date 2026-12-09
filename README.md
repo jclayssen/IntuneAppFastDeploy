@@ -123,7 +123,7 @@ These screens come from the built-in demo, which runs against a simulated Intune
 
 - A machine with **Docker** (Docker Desktop on Windows/macOS, Docker Engine with Compose 2.24 or later on Linux) and Internet access.
 - In Microsoft Entra ID: the right to create an app registration and to **grant admin consent** (Global Administrator, Privileged Role Administrator or Cloud Application Administrator), once.
-- For each person who uses the tool: an Intune role that can manage apps (**Intune Administrator** or **Application Manager**). The tool acts with the rights of the signed-in person and can never do more than they can do in the Intune portal.
+- For each person who uses the tool: an Intune role that can manage apps (**Intune Administrator** or **Application Manager**). When a person is signed in, the tool acts with their rights and can never do more than they can do in the Intune portal. The one exception is the optional [tool's own identity](#acting-with-no-one-signed-in), off unless you set it up, which lets two automations publish with an *Application* permission while no one is signed in. Changing what the automations do later needs a [write proof](#who-can-change-the-automations) as well.
 
 ## Step 1 — Create the app registration in Microsoft Entra ID
 
@@ -151,7 +151,7 @@ No client secret is needed: the registration is a *public client* and each perso
 
 **Optional sections: the app registration decides.** The tool has optional sections. None has a setting on the server: a section opens when its delegated permissions are granted on this app registration, and is shown as **Locked** otherwise, with the missing permissions and how to grant them. Sign-in never asks for a permission by name, so a permission you did not grant cannot make sign-in fail.
 
-**Every permission the tool can use**, all *Delegated* permissions of *Microsoft Graph*. The tool acts as the signed-in person: a permission never lets it do more than that person can do in the Intune or Entra portal.
+**Every permission the tool can use**, all *Delegated* permissions of *Microsoft Graph*. With them, the tool acts as the signed-in person: a permission never lets it do more than that person can do in the Intune or Entra portal. The optional [tool's own identity](#acting-with-no-one-signed-in) is another registration, with an *Application* permission of its own; nothing in this table applies to it.
 
 | Permission | Needed | What it opens | What the tool does with it |
 |---|---|---|---|
@@ -163,6 +163,7 @@ No client secret is needed: the registration is a *public client* and each perso
 | `DeviceManagementScripts.Read.All` | Optional | [Detection and remediation scripts](#detection-and-remediation-scripts), [winget updates](#pending-winget-updates) | Reads the scripts, what each device wrote and their assignments. Read-only. |
 | `DeviceManagementScripts.ReadWrite.All` | Optional | Creating, changing, assigning and deleting [scripts](#creating-a-script), [setting up the update collection](#pending-winget-updates) | Creates, changes, assigns and deletes detection and remediation scripts. It lets the signed-in person run any PowerShell script as SYSTEM on the targeted devices. Covers the Read permission. |
 | `DeviceManagementConfiguration.Read.All` | Optional, with the inventory | The [Windows versions sub-tab](#the-windows-versions-sub-tab) of Updates | Reads the Windows quality and feature update catalog (releases, severity, exploited vulnerabilities, end of support). Read-only. Covered by `DeviceManagementConfiguration.ReadWrite.All`. |
+| `DeviceManagementRBAC.Read.All` | Optional, recommended unless `AUTOMATION_ADMINS` is set | [Changing the automations](#who-can-change-the-automations): their settings and switches, automated applications, winget exclusions, the Windows build settings, the groups saved for an application | Reads which Intune actions the roles of the signed-in person allow (`getEffectivePermissions`), to check that they may create, update and assign before a change the automations carry out later. Read-only. Without it, and without `AUTOMATION_ADMINS`, those changes are refused. Covered by `DeviceManagementRBAC.ReadWrite.All`. |
 | `DeviceManagementConfiguration.ReadWrite.All` | Optional, with the inventory | The [Windows sub-tab](#the-windows-sub-tab) of Updates | Reads the Windows quality update catalog, and creates, reads, assigns and changes the build ranges of one compliance policy made by the tool. It lets the signed-in person change any device configuration or compliance policy of the tenant: grant it only if you use this sub-tab. Covers the Read permission. |
 
 To open a section: add its permissions as in point 7, click **Grant admin consent** again as in point 8, then sign out of the tool and sign in again. To lock it again, remove the permission from the app registration and sign in again. A permission of the same name ending in `ReadWrite.All` is accepted in place of one ending in `Read.All`.
@@ -1101,6 +1102,26 @@ Without access to the applications of Intune, someone who signs in gets nothing 
 
 Sessions live in the memory of the container: restarting it signs everyone out.
 
+## Who can change the automations
+
+Some changes are only stored by the tool, then carried out later with no one watching: by the next administrator who signs in, or by the [tool's own identity](#acting-with-no-one-signed-in). The read of Intune that proves a role does not show that the role may publish, so these changes need a **write proof**:
+
+- the daily time, languages and switches of the **Automations** page, running an automation as the tool, pausing or resuming the tool;
+- changing, confirming or forgetting an [automated application](#automated-applications);
+- leaving a winget application out of the daily update, or putting it back;
+- the settings of the [Windows sub-tab](#the-windows-sub-tab);
+- the pilot and production groups saved for an application.
+
+The tool checks, in this order:
+
+1. **`AUTOMATION_ADMINS` is set:** only the sign-in names it lists may make these changes, and they still need an Intune role. The Intune roles are not read.
+2. **Otherwise, `DeviceManagementRBAC.Read.All` is granted:** the tool reads the Intune permissions of the person's roles and requires every action of what is changed: `Microsoft.Intune_MobileApps_Read`, `_Create`, `_Update` and `_Assign` for applications and the automations, the same four on `Microsoft.Intune_DeviceCompliancePolices` for the Windows sub-tab. An action the role takes away counts as missing. A read-only role is refused.
+3. **Neither:** the change is refused, and the message says to set one or the other. This is deliberate: without either, the tool cannot tell a read-only role from one that publishes and assigns, and it refuses rather than guesses. Everything else keeps working, reads included.
+
+A proof is kept ten minutes per session. What Intune itself judges is not affected: **Run now**, publishing, deploying a winget application or moving it to the latest version run with the person's own token, and Intune accepts or refuses each request.
+
+Reading the automated applications and the removal and update rules needs an Intune role too. A sign-in starts the daily automations only when the person holds an Intune role; if Intune refuses them during a run, the run stops, nothing is written (an automated application keeps its state), and the next sign-in tries again.
+
 ## Securing your installation
 
 The tool lets whoever signs in run programs as SYSTEM on the devices of your organization: install it like an administration tool, not like a convenience. The points below are in the order you meet them while installing. Those marked **(required)** should not be skipped.
@@ -1127,6 +1148,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 
 - **Keep** what it already sets: `ports: "127.0.0.1:8080:8080"` (reachable from this machine only), `cap_drop: [ALL]`, `no-new-privileges:true`, `read_only: true` (nothing in the container can be changed while it runs, except `/config` and the `tmp` volume), the limits `mem_limit`, `pids_limit` and `ulimits`, and `user:` set to your own user, never `0:0`.
 - **`ALLOWED_USERS`**: fill it in, as a second list after the Entra assignment.
+- **`AUTOMATION_ADMINS`**, or the permission `DeviceManagementRBAC.Read.All`: one of the two, or no one can change the automations ([why](#who-can-change-the-automations)). The list is the narrower choice.
 - **`SESSION_HOURS`**: 8 to 12, not more.
 - **`DOWNLOAD_ALLOWED_NETWORKS`**: leave it empty, unless you have a software share; then list only its own network, not all of `10.0.0.0/8`.
 - **`CLIENT_SECRET`**: leave it empty.
@@ -1211,6 +1233,7 @@ All settings go in the `environment:` section of the `app` service in `docker-co
 | `DEFAULT_LANGUAGE` | `en` | Language used when the browser's language is not available. |
 | *(optional sections)* | — | No setting: each section follows the permissions granted on the app registration. See [step 1](#step-1--create-the-app-registration-in-microsoft-entra-id). The settings `ENABLE_GROUP_PICKER`, `ENABLE_DEVICE_INVENTORY`, `ENABLE_REMEDIATIONS` and `ENABLE_DEVICE_GROUPS` of earlier versions are ignored: delete them. The removal on one device, on demand, is gone: `DeviceManagementManagedDevices.PrivilegedOperations.All` can be removed from the app registration (`DeviceManagementScripts.*` now opens the [Scripts](#detection-and-remediation-scripts) tab). |
 | `ALLOWED_USERS` | empty | Comma-separated sign-in names allowed to use the tool. Empty: anyone in the tenant. |
+| `AUTOMATION_ADMINS` | empty | Comma-separated sign-in names allowed to [change the automations](#who-can-change-the-automations) and what they carry out later. Empty: the Intune roles of the person decide, read with `DeviceManagementRBAC.Read.All`; without that permission, no one can. |
 | `MAX_DOWNLOAD_MB` | `8192` | Largest installer accepted. A file sent from the computer that goes past it is refused while it arrives, before it fills the temporary folder, and only from a signed-in session; any other request body is limited to 1 MB. Whatever this value, each person can have at most 3 downloads or publications at a time (a fourth replaces the oldest one waiting on its review screen), the server runs at most `MAX_BUSY_JOBS` at a time for everyone together, a download is stopped after 4 hours (checked as its bytes arrive, so a server sending a byte now and then is stopped too), at most 2 files sent from a computer are received at a time, each only if the disk has room for its announced size, and each download books four times the size of its installer on the disk (the file, the encrypted package for Intune, and either a second package being built, its zip and its encrypted copy, or the `.intunewin` handed out for a download): it is refused, or stopped, when what is free minus what the other jobs booked would leave less than 1 GB; the space is checked again before each **Download the .intunewin**. A download or publication is kept 6 hours after it last did something or was last looked at, and at most 24 hours once it is no longer running, then its files are deleted. The MSI tables read during the analysis are also capped, and an MSI is read in a process of its own, stopped past 2 minutes (and, on Linux, 1 GB of memory): a crafted package stops that process, not the tool. `docker-compose.yml` also limits the container to 2 GB of memory, 512 processes and 4096 open files (`mem_limit`, `pids_limit`, `ulimits`). |
 | `DOWNLOAD_ALLOWED_NETWORKS` | *(empty)* | Private networks a download link may reach, as CIDR separated by commas (for example `10.0.5.0/24`). By default the server only downloads from public addresses: a link, or a redirect, to a private, local or cloud metadata address (`169.254.169.254`) is refused, so the tool cannot be used to reach what only the server can reach. List a network here only for a software share. Proxies set in the environment are not used for downloads. |
 | `MAX_BUSY_JOBS` | `8` | Downloads and publications the server runs at once, all people together. A new one beyond it is refused with a message asking to try again in a few minutes. Raise it only if the server has the disk, memory and bandwidth for it. |

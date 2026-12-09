@@ -36,6 +36,11 @@ services:
       # Les sections facultatives n'ont pas de réglage ici : chacune s'ouvre quand son
       # autorisation est accordée sur l'inscription d'application Entra (README).
       # ALLOWED_USERS: "first@example.com,second@example.com"
+      # Who may change the automations (README, "Who can change the automations"). Empty: the
+      # Intune roles decide, read with DeviceManagementRBAC.Read.All; without it, no one can.
+      # Qui peut modifier les automatisations. Vide : les rôles Intune décident, lus avec
+      # DeviceManagementRBAC.Read.All ; sans elle, personne ne peut.
+      # AUTOMATION_ADMINS: "first@example.com"
       # MAX_DOWNLOAD_MB: "8192"
       # Downloads and publications running at once, everyone together.
       # Téléchargements et publications en cours à la fois, pour tout le monde.
