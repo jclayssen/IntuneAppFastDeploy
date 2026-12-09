@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from . import publish, removal, removalsync
 from .auth import AuthError, Session
 from .config import missing_permissions
-from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason
+from .dailycheck import CHECK_INTERVAL, DailyCheck, SweepResult, reason, refused
 from .graph import Graph, GraphError
 from .store import RemovalStore
 
@@ -99,12 +99,17 @@ class RemovalSweeper(DailyCheck):
                     return SweepResult(False, ended)
                 except AuthError as exc:  # every remaining rule would fail the same way
                     return self.signed_out(exc, ended)
+                except GraphError as exc:
+                    if refused(exc):  # every remaining rule would be refused the same way
+                        return self.refused_run(exc, session.login, ended)
+                    log.warning("removal rule %s not checked: %s", rule.get("id"), reason(exc))
+                    continue
                 except Exception as exc:  # one rule's error must not keep the others waiting
                     log.warning(
                         "removal rule %s not checked: %s",
                         rule.get("id"),
                         reason(exc),
-                        exc_info=not isinstance(exc, GraphError),
+                        exc_info=True,
                     )
                     continue
                 if entry is not None:
@@ -173,7 +178,7 @@ class RemovalSweeper(DailyCheck):
                 graph, self.removals, current, session.login, automatic=True
             )
         except GraphError as exc:
-            if exc.status != 403:
+            if not refused(exc):
                 raise
             log.warning(
                 "removal rule %s: Intune refused to delete its application (%s); "

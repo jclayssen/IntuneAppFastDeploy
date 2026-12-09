@@ -66,16 +66,26 @@ class Registry:
         store: AutomationStore,
         notifier: Notifications | None = None,
         app: Identity | None = None,
+        prove: Callable[[Session, str], bool] | None = None,
     ) -> None:
+        """``prove(session, domain)``: whether a person who signs in holds the Intune
+        role of a kind's ``proof``; a check is started at a sign-in only then."""
         self.store = store
         self.notifier = notifier
         self.app = app
+        self.prove = prove
         self._kinds: dict[str, Kind] = {}
         # Work of the daily pass that needs no token (the checks of automated applications).
         self.timer_work: list[Callable[[float], None]] = []
 
     def register(self, kind: Kind) -> None:
-        kind.check.attach(kind.id, self.store, lambda entry: self._ran(kind, entry))
+        prove = self.prove
+        kind.check.attach(
+            kind.id,
+            self.store,
+            lambda entry: self._ran(kind, entry),
+            prove=None if prove is None else lambda session: prove(session, kind.proof),
+        )
         self._kinds[kind.id] = kind
 
     def _ran(self, kind: Kind, entry: dict) -> None:

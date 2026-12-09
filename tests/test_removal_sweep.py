@@ -438,10 +438,15 @@ def test_a_session_ended_during_a_check_stops_it_without_completing_it(
     def signed_out(_session):
         raise AuthError("error.session_expired")
 
+    read = sweeper.read_inventory
     if moment == "before the inventory":
-        monkeypatch.setattr(auth, "token", signed_out)
+        # After the role proof of the sign-in, which reads Intune with the same token.
+        def sign_out_then_read(session):
+            monkeypatch.setattr(auth, "token", signed_out)
+            return read(session)
+
+        sweeper.read_inventory = sign_out_then_read
     else:
-        read = sweeper.read_inventory
 
         def read_then_sign_out(session):
             inventory = read(session)

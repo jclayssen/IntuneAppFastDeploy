@@ -282,6 +282,8 @@
   "error.graph": "Intune refused the request",
   "error.graph_forbidden": "Your account does not have the rights for this action in Intune",
   "error.intune_role_required": "Your account has no Intune role that covers this section: ask an Intune administrator for one",
+  "error.write_role_required": "Your Intune role does not allow publishing and assigning in this section, which this change needs: ask an Intune administrator for one that does",
+  "error.write_role_unproven": "The tool cannot tell whether your Intune role may publish and assign: an administrator must list who may change the automations in AUTOMATION_ADMINS, or grant the delegated permission DeviceManagementRBAC.Read.All",
   "error.not_win32": "This is not a Win32 application",
   "error.app_confirm": "The name typed is not the name of the application",
   "error.app_is_removal": "This application belongs to a removal rule: end the rule from the Removals tab",

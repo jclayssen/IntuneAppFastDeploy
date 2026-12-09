@@ -21,7 +21,6 @@ from . import windowsbuildflow as flow
 from .auth import Session
 from .config import missing_permissions
 from .graph import Graph, GraphError
-from .intunerole import require_intune_role
 from .store import WindowsBuildStore
 from .updatesweb import with_graph
 
@@ -101,6 +100,7 @@ def register(
     identifier: Callable[[str], str],
     make_graph: Callable[[Session], Graph],
     store: WindowsBuildStore,
+    write_role: Callable[[Session, str], Session],
 ) -> None:
     def session_of(request: Request) -> Session:
         return allowed(current(request), "windows_build")
@@ -161,8 +161,9 @@ def register(
     def windows_build_settings(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
         session = session_of(request)
         # Only stored here, then applied by the daily check with the token of whichever
-        # administrator signs in next: Intune must first know the caller.
-        require_intune_role(session, make_graph, "windows_build")
+        # administrator signs in next: the caller must hold a role that may change and
+        # assign compliance policies.
+        write_role(session, "windows_build")
         if isinstance(body, dict):
             # A version the catalog does not list would only make an empty row.
             flow.check_versions(store, body.get("versions"), lambda: catalog_of(session))

@@ -23,6 +23,7 @@ def register(
     app: FastAPI,
     current: Callable[[Request], Session],
     apps_role: Callable[[Session], Session],
+    write_role: Callable[[Session], Session],
     make_graph: Callable[[Session], Graph],
     jobs: JobManager,
     rollout: RolloutStore,
@@ -98,8 +99,11 @@ def register(
 
     @app.put("/api/winget/excluded")
     def winget_excluded(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
-        """Leave one winget application at its version, or keep it up to date again."""
-        session = apps_role(current(request))
+        """Leave one winget application at its version, or keep it up to date again.
+
+        Only stored here, then applied by the daily check with whoever signs in next, or
+        by the tool's own identity: a write role is proven, not only a read one."""
+        session = write_role(current(request))
         if not isinstance(body, dict) or not isinstance(body.get("excluded"), bool):
             raise HTTPException(400, {"code": "error.bad_form", "detail": ""})
         left = exclude(str(body.get("package_id") or ""), body["excluded"], session.login)

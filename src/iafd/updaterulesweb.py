@@ -213,6 +213,7 @@ def register(
     make_graph: Callable[[Session], Graph],
     jobs: JobManager,
     rules: UpdateStore,
+    apps_role: Callable[[Session], Session],
 ) -> None:
     def update_rule(rule_id: str) -> dict:
         rule = rules.get(identifier(rule_id))
@@ -243,12 +244,12 @@ def register(
 
     @app.get("/api/updates/rules")
     def updates_rules(request: Request) -> dict:
-        allowed(current(request), "updates")
+        apps_role(allowed(current(request), "updates"))
         return {"rules": rules.all(), "ended": rules.ended()}
 
     @app.get("/api/updates/rules/{rule_id}")
     def updates_rule_detail(request: Request, rule_id: str) -> dict:
-        session = allowed(current(request), "updates")
+        session = apps_role(allowed(current(request), "updates"))
         rule = update_rule(rule_id)
         results = updatesweb.with_graph(make_graph, session, lambda graph: _results(graph, rule))
         return {
