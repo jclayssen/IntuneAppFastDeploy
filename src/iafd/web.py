@@ -36,6 +36,7 @@ from . import (
     updaterulesweb,
     updatesweb,
     win32tools,
+    win32web,
     windowsbuildweb,
     windowsversionsweb,
 )
@@ -77,6 +78,7 @@ from .win32publish import Win32Publisher
 from .windowsbuildcheck import WindowsBuildCheck
 
 HERE = Path(__file__).parent
+log = logging.getLogger("iafd.web")
 STATIC = HERE / "static"
 LOCALES = HERE / "locales"
 CSRF_HEADER = "x-iafd"
@@ -720,15 +722,17 @@ def create_app(
     # Automated Win32 applications: checked by the timer without a token, published and
     # promoted at a sign-in or from Run now.
     win32_fetch = win32tools.fetcher(settings)
+    win32_sources = win32tools.Sources(settings)
     win32_check = Win32Check(
         automation_store,
         CheckTools(
-            resolve=win32tools.Sources(settings).resolve,
+            resolve=win32_sources.resolve,
             fetch=win32_fetch,
             analyze=win32tools.analyze,
             signer=win32tools.signer,
             work_dir=settings.work_dir,
             notify=notifier.emit,
+            default_languages=lambda: tuple(automation_store.settings()["languages"]),
         ),
     )
     win32_publisher = Win32Publisher(
@@ -745,6 +749,20 @@ def create_app(
         )
     )
     automations.timer_work.append(lambda _now: win32_check.run_all())
+
+    def win32_download(url: str, job: Job):
+        return download(
+            url,
+            job.work_dir,
+            settings.max_download_mb * 1024 * 1024,
+            job.set_progress,
+            allowed_networks=settings.download_allowed_networks,
+            reserve=lambda size: jobs.reserve(job, size),
+        )
+
+    win32 = app.state.win32 = win32web.Win32Web(
+        automation_store, win32_sources, win32_download, win32tools.signer, make_graph
+    )
     app.state.win32_check = win32_check
     app.state.win32_publisher = win32_publisher
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
@@ -1143,6 +1161,7 @@ def create_app(
         app_id: str,
         fetch: Callable[[Job], object],
         before: Callable[[Job], None] | None = None,
+        after: Callable[[Job], None] | None = None,
     ) -> Job:
         job = jobs.create(session.user_id)
         job.set_step("step.download")
@@ -1161,9 +1180,20 @@ def create_app(
                 flow.analyze(job, result, graph, app_id)
             finally:
                 graph.close()
+            if after is not None:
+                after(job)
 
         jobs.run(job, work, final_state="ready", busy_state="running")
         return job
+
+    win32web.register(
+        app,
+        win32,
+        current,
+        apps_role,
+        start_analysis,
+        lambda session, app_id: updatable_app(session, identifier(app_id)),
+    )
 
     @app.post("/api/analyze")
     def analyze_link(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
@@ -1323,6 +1353,12 @@ def create_app(
             graph = make_graph(session)
             try:
                 flow.publish(job, form, plan, graph, saved_by=session.login)
+                try:
+                    win32.remember(job, form, graph, session.login)
+                except Exception:
+                    # Published all the same: the page says the automation was not kept.
+                    log.exception("The automation of a publication could not be kept")
+                    job.result = {**job.result, "automation_id": None, "automation_lost": True}
             finally:
                 graph.close()
 

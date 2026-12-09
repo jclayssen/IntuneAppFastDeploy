@@ -9,6 +9,7 @@ import { showUpdateRule } from "./updaterules.js";
 import { showUpdates } from "./updates.js";
 import { showWindowsBuild } from "./windowsbuild.js";
 import { showWindowsVersions } from "./windowsversions.js";
+import { automationNotice, fieldNames, showAutomated, showNewAutomated, sourceText } from "./win32.js";
 
 const main = document.getElementById("main");
 export let config = {};
@@ -122,7 +123,11 @@ function openRoute() {
       if (first === "versions") return showWindowsVersions();
       return first === "rules" && SAFE_ID.test(second) ? showUpdateRule(second) : showUpdates();
     }
-    if (area === "automations") return first === "alerts" ? showAlerts() : showAutomations();
+    if (area === "automations") {
+      if (first === "alerts") return showAlerts();
+      if (first === "new") return showNewAutomated(SAFE_ID.test(second) ? second : "");
+      return SAFE_ID.test(first) ? showAutomated(first) : showAutomations();
+    }
     return showApps();
   } finally {
     replaceRoute = false;
@@ -1248,9 +1253,14 @@ function showWizard(appId) {
       message.replaceChildren(errorBox(error));
     }
   };
+  const automated = h("div", {});
+  automationNotice(appId, message).then((node) => {
+    if (node) automated.replaceChildren(node);
+  });
   show(
     h("div", { class: "head" }, h("h1", {}, t(appId ? "wizard.update_title" : "wizard.new_title")), button(t("action.cancel"), appId ? () => showApp(appId) : showApps, "ghost")),
     stepper(1),
+    automated,
     h(
       "div",
       { class: "panel" },
@@ -1273,7 +1283,7 @@ function progressPanel(job) {
   );
 }
 
-async function followJob(jobId, appId, step = 1) {
+export async function followJob(jobId, appId, step = 1) {
   const title = h("div", { class: "head" }, h("h1", {}, t("wizard.progress_title")));
   const mine = screenNumber;
   for (;;) {
@@ -1464,6 +1474,8 @@ function showReview(job, appId) {
   const detection = detectionEditor(form.detection, analysis, isUpdate);
   const advanced = advancedEditor(form.advanced, isUpdate);
   const message = h("div", {});
+  const automation = job.result.automation || null;
+  const automate = h("input", { type: "checkbox", checked: true });
   const hasPilot = rollout.pilot.targets.length > 0;
   // The tool switched to this update screen by itself: start on the safe side.
   const bySearch = !appId && !!existing;
@@ -1524,6 +1536,7 @@ function showReview(job, appId) {
   const publish = async (event) => {
     message.replaceChildren();
     const body = { ...extra(), detection: detection.value(), advanced: advanced.value() };
+    if (automation) body.automate = automate.checked;
     for (const [key, control] of Object.entries(controls)) body[key] = control.value;
     if (replace) body.replace = replace.value();
     const badNumber = advanced.invalid();
@@ -1578,6 +1591,25 @@ function showReview(job, appId) {
     form.warnings.length
       ? h("div", { class: "notice" }, t("review.check"), h("ul", {}, form.warnings.map((key) => h("li", {}, t(key)))))
       : null,
+    automation
+      ? h(
+          "div",
+          { class: "panel" },
+          h("h2", {}, t("auto.review_title")),
+          h(
+            "dl",
+            { class: "facts" },
+            h("dt", {}, t("auto.source")), h("dd", { class: "mono" }, sourceText(automation.source)),
+            h("dt", {}, t("auto.version")), h("dd", {}, automation.version || "?"),
+            h("dt", {}, t("auto.pinned_host")), h("dd", { class: "mono" }, automation.host),
+            h("dt", {}, t("auto.pinned_signer")), h("dd", {}, automation.signer || t("auto.unsigned")),
+          ),
+          automation.hash_known ? null : h("p", { class: "notice" }, t("auto.hash_unknown_note")),
+          automation.missing.length ? h("p", { class: "notice" }, t("auto.missing", { fields: fieldNames(automation.missing) })) : null,
+          h("label", { class: "check" }, automate, h("span", {}, t(automation.id ? "auto.keep_following" : "auto.follow"))),
+          h("p", { class: "hint" }, t("auto.follow_hint")),
+        )
+      : null,
     h(
       "div",
       { class: "panel" },
@@ -1625,6 +1657,10 @@ function showDone(job) {
     outcome.cleanup_failed?.length
       ? h("div", { class: "notice error" }, t("done.cleanup_failed", { names: outcome.cleanup_failed.map((item) => `${item.name} ${item.version}`).join(", ") }), " ", reason(outcome.cleanup_failed[0].error), detailOf(outcome.cleanup_failed[0]))
       : null,
+    job.result.automation_id
+      ? h("div", { class: "notice ok" }, t("auto.done_following"), " ", h("a", { href: `#/automations/${encodeURIComponent(job.result.automation_id)}` }, t("auto.open")))
+      : null,
+    job.result.automation_lost ? h("div", { class: "notice error", role: "alert" }, t("auto.done_lost")) : null,
     h("p", { class: "muted" }, t("done.delay")),
     h("div", { class: "row" }, button(t("done.open"), () => showApp(outcome.app_id)), button(t("action.back_to_list"), showApps, "ghost")),
   );
