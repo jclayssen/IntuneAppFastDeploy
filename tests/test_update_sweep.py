@@ -132,32 +132,35 @@ def test_expired_rule_with_app_gone_counts_all_devices(tmp_path):
     assert entry["reason"] == "expired" and entry["pending"] == 2
 
 
-def test_403_stops_check_not_completed(tmp_path):
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_rule_does_not_stop_the_next_one(tmp_path, status):
     setup = Setup(tmp_path)
     first = setup.push()
     second = setup.push("Other.Pkg", start=3)
     setup.finish(first)
     setup.finish(second)
-    setup.intune.refuse_app_delete = True
-    touched: list[str] = []
+    refused, good = (rule["id"] for rule in setup.store.all())
+    if status == 403:
+        setup.intune.refused_apps = {refused}  # the first one met is refused
+    else:
 
-    def make_graph(_session):
-        graph = setup._graph()
-        real = graph.device_statuses
+        def make_graph(_session):
+            graph = setup._graph()
+            real = graph.device_statuses
 
-        def statuses(app_id):
-            touched.append(app_id)
-            return real(app_id)
+            def statuses(app_id):
+                if app_id == refused:
+                    raise GraphError(401, "Unauthorized", "")
+                return real(app_id)
 
-        graph.device_statuses = statuses
-        return graph
+            graph.device_statuses = statuses
+            return graph
 
-    setup.sweeper.make_graph = make_graph
+        setup.sweeper.make_graph = make_graph
     result = setup.sweeper.run(setup.session)
-    assert not result.completed and result.ended == []
-    # Only the first rule was looked at: the check stopped at its 403.
-    assert len(touched) == 1 and touched[0] in (first, second)
-    assert setup.store.get(first) is not None and setup.store.get(second) is not None
+    assert not result.completed  # the day is not done: the refused rule waits
+    assert [entry["id"] for entry in result.ended] == [good]
+    assert setup.store.get(refused) is not None and setup.store.get(good) is None
 
 
 def test_without_device_groups_not_completed(tmp_path):

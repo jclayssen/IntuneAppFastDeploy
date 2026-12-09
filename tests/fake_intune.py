@@ -68,6 +68,9 @@ class FakeIntune:
         self.refuse_effective_permissions = False  # getEffectivePermissions answers 403
         self.refuse_app_create = False  # POST of an application answers 403
         self.refuse_app_delete = False  # DELETE of an application answers 403
+        # Every request about these applications answers 403: a role whose scope covers
+        # the others only.
+        self.refused_apps: set[str] = set()
         self.refuse_app_patch = False  # PATCH of an application answers 403
         self.fail_assign = False  # assign of an application answers 500
         # updateRelationships answers 403 once this many went through (None: never).
@@ -884,6 +887,8 @@ class FakeIntune:
             )
         if app_id not in self.apps:
             return self._app_not_found(f"App with id '{app_id}' not found.")
+        if app_id in self.refused_apps:
+            return self._no_role()
         app = self.apps[app_id]
 
         if rest == "" and method == "GET":

@@ -137,10 +137,11 @@ def rbac_factory(answer=None, status=200, peek_status=200):
     return make_graph, seen
 
 
-def writer(*permissions, login="admin@example.test") -> Session:
-    return Session(
-        "id", "oid", "Admin", login, "", float("inf"), permissions=frozenset(permissions)
-    )
+OID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def writer(*permissions, login="admin@example.test", oid=OID) -> Session:
+    return Session("id", oid, "Admin", login, "", float("inf"), permissions=frozenset(permissions))
 
 
 def refused_code(call) -> str:
@@ -294,7 +295,7 @@ def test_a_write_proof_is_kept_for_its_lifetime_and_for_its_domain_only():
     assert reads() == 1
     intunerole.require_write_role(person, make_graph, "windows_build")
     assert reads() == 2
-    person.data["write_role:apps"]["at"] -= intunerole.ROLE_TTL + 1
+    person.data["write_role:apps"]["at"] -= intunerole.WRITE_TTL + 1
     intunerole.require_write_role(person, make_graph, "apps")
     assert reads() == 3
 
@@ -306,3 +307,45 @@ def test_holds_intune_role_answers_without_raising():
     assert intunerole.holds_intune_role(writer(), make_graph, "apps") is False
     make_graph, _ = rbac_factory()
     assert intunerole.holds_intune_role(writer(), make_graph, "apps") is True
+
+
+def test_a_write_proof_lives_two_minutes_and_a_read_proof_ten():
+    assert intunerole.WRITE_TTL == 120
+    assert intunerole.ROLE_TTL == 600
+
+
+def test_an_object_id_in_the_automation_admins_matches_the_oid_not_the_name():
+    make_graph, _ = rbac_factory(effective([]))
+    listed = [OID.upper()]  # an id matches whatever its case
+    person = writer(login="renamed@example.test")
+    assert intunerole.require_write_role(person, make_graph, "apps", admins=listed) is person
+
+    other = writer(login="renamed@example.test", oid="11111111-2222-3333-4444-555555555555")
+    code = refused_code(
+        lambda: intunerole.require_write_role(other, make_graph, "apps", admins=listed)
+    )
+    assert code == "error.write_role_required"
+
+
+def test_a_name_that_looks_like_nothing_else_still_matches_the_sign_in_name():
+    make_graph, _ = rbac_factory(effective([]))
+    person = writer(login=OID)  # a sign-in name is never taken for an object id
+    code = refused_code(
+        lambda: intunerole.require_write_role(
+            person, make_graph, "apps", admins=["22222222-2222-2222-2222-222222222222"]
+        )
+    )
+    assert code == "error.write_role_required"
+
+
+def test_a_listed_admin_whose_token_reads_the_roles_must_also_hold_the_actions():
+    make_graph, _ = rbac_factory(effective(["Microsoft.Intune_MobileApps_Read"]))
+    code = refused_code(
+        lambda: intunerole.require_write_role(writer(RBAC), make_graph, "apps", admins=[OID])
+    )
+    assert code == "error.write_role_required"
+
+    make_graph, seen = rbac_factory(effective(APPS_WRITE))
+    person = writer(RBAC)
+    assert intunerole.require_write_role(person, make_graph, "apps", admins=[OID]) is person
+    assert any("getEffectivePermissions" in path for path in seen)

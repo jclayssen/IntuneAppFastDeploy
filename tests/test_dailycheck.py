@@ -239,16 +239,35 @@ def test_a_refusal_by_intune_leaves_the_day_s_gate_unspent(tmp_path, status):
     assert probe.runs == 2
 
 
-def test_a_sign_in_without_an_intune_role_starts_no_check(tmp_path):
+def test_the_role_of_a_sign_in_is_proven_in_the_check_s_thread_not_in_the_sign_in(tmp_path):
     store = AutomationStore(tmp_path)
     probe = Probe()
     asked = []
+    started = []
+    probe.start = started.append  # the thread is not run yet
     probe.attach("removal_sweep", store, prove=lambda session: asked.append(session.login) or False)
 
-    assert probe.on_sign_in(make_session()) is False
-    assert probe.runs == 0
+    assert probe.on_sign_in(make_session()) is True
+    assert asked == []  # the sign-in itself never waits for Intune
+    assert probe.running is True
+
+    started[0]()  # the thread runs
+
     assert asked == ["admin@example.com"]
-    assert store.runs(10) == []
+    assert probe.runs == 0 and probe.running is False
+    assert probe.last_done is None
+    assert store.runs(10) == []  # nothing ran: nothing to record
+
+
+def test_a_proof_that_fails_on_an_error_starts_no_check_either(tmp_path):
+    probe = Probe()
+
+    def broken(_session):
+        raise RuntimeError("no network")
+
+    probe.attach("removal_sweep", AutomationStore(tmp_path), prove=broken)
+    probe.on_sign_in(make_session())
+    assert probe.runs == 0 and probe.running is False
 
 
 def test_a_sign_in_with_an_intune_role_starts_the_check(tmp_path):

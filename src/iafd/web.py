@@ -402,7 +402,9 @@ def create_app(
         except AuthError as exc:
             return RedirectResponse(f"/?login_error={exc.code}", status_code=302)
         # The first sign-in of the day starts the automations that are due (removals that
-        # are done, update rules, Windows build); never waited for.
+        # are done, update rules, Windows build, automated and winget applications), each in
+        # a thread of its own that first proves the person's Intune role: nothing here waits
+        # for Intune.
         automations.on_sign_in(session)
         response = RedirectResponse("/", status_code=302)
         response.set_cookie(
@@ -937,7 +939,7 @@ def create_app(
     automationsweb.register(
         app, current, allowed, make_graph, automations, automation_store, scheduler, write_role
     )
-    alertsweb.register(app, current, make_graph, notifier)
+    alertsweb.register(app, current, make_graph, notifier, write_role)
 
     # ------------------------------------------------------------------ removals
 

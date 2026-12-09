@@ -5,6 +5,8 @@ The fake answers ``getEffectivePermissions`` with ``role_actions`` (every action
 proof asks for, unless a test narrows it); ``no_intune_role`` makes every Intune read 403.
 """
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -57,6 +59,7 @@ WRITES = {
         {"mode": "automatic", "lag_days": 7},
     ),
     "rollout": ("PUT", "/api/apps/app-3/rollout", {"name": "Notepad++", "pilot": [], "prod": []}),
+    "notifications": ("PUT", "/api/alerts", {"language": "en"}),
 }
 
 
@@ -106,16 +109,18 @@ def test_an_action_taken_away_by_the_role_counts_over_a_wildcard(client):
     assert send(client, "windows build settings").status_code == 200
 
 
-def test_the_listed_automation_admins_decide_when_set(client):
+def test_the_listed_automation_admins_and_the_roles_both_decide_when_both_are_there(client):
     settings = client.app.state.settings
     intune = client.app.state.intune
-    intune.role_actions = list(READ_ONLY)
 
     settings.automation_admins = ["admin@example.test"]
-    assert send(client, "automation settings").status_code == 200
-    assert not any("getEffectivePermissions" in path for _, path in intune.calls)
+    intune.role_actions = list(READ_ONLY)
+    answer = send(client, "automation settings")
+    assert error_of(answer) == "error.write_role_required"  # listed, but the role reads only
 
     intune.role_actions = ["*"]
+    assert send(client, "automation settings").status_code == 200
+
     settings.automation_admins = ["someone.else@example.test"]
     answer = send(client, "automation switch")
     assert answer.status_code == 403
@@ -179,5 +184,9 @@ def test_a_sign_in_without_an_intune_role_starts_no_automation(client):
     client.app.state.intune.no_intune_role = True
     client.get("/auth/callback", follow_redirects=False)
     automations = client.app.state.automations
+    for _ in range(500):  # each check proves the role in its own thread
+        if not any(kind.check.running for kind in automations.kinds()):
+            break
+        time.sleep(0.01)
     assert not any(kind.check.running for kind in automations.kinds())
     assert automations.store.runs(10) == []

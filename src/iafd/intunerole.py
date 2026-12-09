@@ -19,6 +19,7 @@ read-only role from a role that may publish and assign.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable, Iterable
 
 from fastapi import HTTPException
@@ -30,7 +31,10 @@ from .graph import Graph, GraphError
 
 log = logging.getLogger("iafd.auth")
 
-ROLE_TTL = 600  # seconds a proof is kept in the session
+ROLE_TTL = 600  # seconds a read proof is kept in the session
+# Seconds a write proof is kept: shorter, so that a role taken away stops writes sooner.
+WRITE_TTL = 120
+GUID_LENGTH = 36
 # The read that proves a role, per domain: the smallest one the section's permissions allow.
 PROOFS: dict[str, Callable[[Graph], object]] = {
     "apps": Graph.peek_apps,
@@ -110,6 +114,30 @@ def holds_intune_role(
     return True
 
 
+def is_listed(session: Session, admins: Iterable[str]) -> bool:
+    """Whether ``AUTOMATION_ADMINS`` names this person. An entry that is a GUID is an Entra
+    object id, matched against the ``oid`` of the sign-in (it never changes); any other
+    entry is a sign-in name (it can be renamed), matched without case."""
+    oid = _guid(session.user_id)
+    login = session.login.casefold()
+    for admin in admins:
+        entry = admin.strip()
+        as_id = _guid(entry)
+        if as_id is not None:
+            if oid is not None and as_id == oid:
+                return True
+        elif entry and entry.casefold() == login:
+            return True
+    return False
+
+
+def _guid(value: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value) if len(value) == GUID_LENGTH else None
+    except ValueError:
+        return None
+
+
 def require_write_role(
     session: Session,
     make_graph: Callable[[Session], Graph],
@@ -119,20 +147,20 @@ def require_write_role(
     """The session, once it proved both a read role and the right to write ``domain``.
 
     In order: the read proof (``error.intune_role_required``); then, when ``admins`` (the
-    setting ``AUTOMATION_ADMINS``, lower-cased) is not empty, the person's sign-in name
-    must be in it; otherwise, when the token carries ``DeviceManagementRBAC.Read.All``,
-    Intune's effective permissions must allow every action of ``WRITE_ACTIONS[domain]``
-    (``error.write_role_required`` for both). With neither, ``error.write_role_unproven``.
-    A proof that went through is kept in the session like the read proof.
+    setting ``AUTOMATION_ADMINS``) is not empty, the person must be in it (``is_listed``);
+    then, when the token carries ``DeviceManagementRBAC.Read.All``, Intune's effective
+    permissions must allow every action of ``WRITE_ACTIONS[domain]``, for a listed person
+    too (``error.write_role_required`` for both). With neither the list nor the permission,
+    ``error.write_role_unproven``. A proof that went through is kept ``WRITE_TTL``.
     """
     actions = WRITE_ACTIONS[domain]
     require_intune_role(session, make_graph, domain)
-    listed = [admin for admin in admins if admin]
-    if listed:
-        if session.login.casefold() not in {admin.casefold() for admin in listed}:
-            raise _refused("error.write_role_required")
-        return session
+    listed = [admin for admin in admins if admin.strip()]
+    if listed and not is_listed(session, listed):
+        raise _refused("error.write_role_required")
     if missing_permissions(WRITE_FEATURE, session.permissions):
+        if listed:
+            return session  # the list and the read proof decide
         raise _refused("error.write_role_unproven")
 
     def prove() -> bool:
@@ -149,7 +177,7 @@ def require_write_role(
             raise _refused("error.write_role_required")
         return True
 
-    sessioncache.cached(session, f"write_role:{domain}", False, prove, ROLE_TTL)
+    sessioncache.cached(session, f"write_role:{domain}", False, prove, WRITE_TTL)
     return session
 
 

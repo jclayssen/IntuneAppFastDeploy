@@ -313,3 +313,34 @@ def test_a_refusal_during_a_promotion_leaves_the_record_as_it_was(world):
 
     assert result.completed is False
     assert world.saved() == record
+
+
+def test_one_refused_automation_does_not_stop_the_next(world):
+    """A role whose scope leaves one application out: that one waits, the others run."""
+    other = win32record.new_id("7-Zip")
+    since = win32record.now_iso(NOW - 30 * DAY)
+    world.store.save_win32(
+        other,
+        {
+            **world.record(),
+            "name": "7-Zip",
+            "app_id": "app-1",
+            "lineage": ["app-1"],
+            "known": {"version": "24.08"},
+            "state": {"status": "pilot", "pending": None, "pilot_since": since},
+        },
+        "admin",
+        "now",
+    )
+    # Saved again so that the refused one comes first.
+    world.store.forget(world.id)
+    world.store.save_win32(world.id, world.record(), "admin", "now")
+    assert list(world.store.win32_records()) == [other, world.id]
+    world.intune.refused_apps = {"app-1"}
+    refused_before = world.store.win32_record(other)
+
+    result = world.run()
+
+    assert result.completed is False
+    assert world.store.win32_record(other) == refused_before
+    assert world.saved()["state"]["status"] == "pilot"  # the next one was published

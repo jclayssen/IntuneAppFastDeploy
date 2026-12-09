@@ -93,9 +93,10 @@ class Win32Publisher(DailyCheck):
                 except AuthError as exc:
                     return self.signed_out(exc, ended)
                 except GraphError as exc:
-                    if refused(exc):  # every other automation would be refused the same way
-                        return self.refused_run(exc, session.login, ended)
-                    log.warning("automation %s not run: %s", automation_id, reason(exc))
+                    if refused(exc):  # its scope may leave only this one out: go on
+                        self.refused_item(exc, session.login, automation_id)
+                    else:
+                        log.warning("automation %s not run: %s", automation_id, reason(exc))
                     completed = False
                     continue
                 except Exception as exc:
