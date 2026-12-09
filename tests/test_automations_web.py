@@ -364,3 +364,46 @@ def test_the_state_of_the_identity_is_told_only_after_the_role_is_proven(client)
     answer = client.put("/api/automations/win32_apps", json={"execution": "app"})
     assert answer.status_code == 403
     assert error_of(answer) == "error.intune_role_required"
+
+
+def test_without_a_role_the_page_tells_only_the_state_of_the_identity(app_client):
+    app_client.app.state.intune.no_intune_role = True
+    page = app_client.get("/api/automations").json()
+    assert page["app_only"] == {"state": "ready", "paused": False, "limited": True}
+
+
+def test_with_a_role_the_page_tells_the_registration_and_certificate(app_client):
+    app_only = app_client.get("/api/automations").json()["app_only"]
+    assert app_only["client_id"]
+    assert app_only["not_after"]
+    assert "limited" not in app_only
+
+
+def test_a_pause_during_a_run_of_the_tool_ends_it_unfinished_without_an_alert(app_client):
+    app = app_client.app
+    app.state.scheduler.close()
+    store = app.state.automations.store
+    store.set_execution("winget_apps", "app", "a", "now")
+    store.set_app_only_paused(False, "a", "now")
+    check = app.state.automations.get("winget_apps").check
+    check.start = lambda work: work()
+    check.clock = lambda: time.time() + 2 * 24 * 3600
+    real = check.make_graph
+
+    def paused_after_start(session):
+        store.set_app_only_paused(True, "b", "now")  # pressed once the run has started
+        return real(session)
+
+    check.make_graph = paused_after_start
+    sent = []
+    app.state.notifier.emit = lambda alert: sent.append(alert) or {}
+
+    app.state.automations.daily_pass(time.time())
+
+    run = next(
+        run
+        for run in store.runs()
+        if run["automation"] == "winget_apps" and run["trigger"] == "timer"
+    )
+    assert run["result"] == "incomplete"
+    assert [alert for alert in sent if alert.event == "failed"] == []

@@ -43,7 +43,6 @@ log = logging.getLogger("iafd.alerts")
 
 SMTP_SCOPE = "https://outlook.office365.com/.default"
 TIMEOUT = 20.0  # seconds, for one message on one channel
-MSAL_TIMEOUT = 30
 URL_LIMIT = 2048
 SUBJECT_LIMIT = 200
 TEXT_LIMIT = 2000
@@ -53,10 +52,6 @@ _ADDRESS = re.compile(
     re.ASCII,
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
-_KEY = re.compile(
-    r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----.+?-----END (?:RSA |EC )?PRIVATE KEY-----",
-    re.S,
-)
 
 
 class AlertError(Exception):
@@ -141,6 +136,7 @@ class MailApp(CertificateApp):
                 "token": "error.alert_token",
             },
             environ,
+            label="mail registration",
         )
 
 

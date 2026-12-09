@@ -31,7 +31,7 @@ import math
 from collections.abc import Mapping
 
 from . import envsecrets
-from .auth import Session
+from .auth import AuthError, Session
 from .certapp import CertificateApp
 from .config import Settings
 
@@ -46,11 +46,9 @@ ROLE_LIMIT = 200  # characters of one permission name
 ROLES_LIMIT = 100  # permission names read from one token
 
 
-class AppOnlyError(Exception):
-    def __init__(self, code: str, detail: str = "") -> None:
-        super().__init__(code)
-        self.code = code
-        self.detail = detail
+class AppOnlyError(AuthError):
+    """The tool's identity cannot act (cut, paused, refused): like a session that ended, a
+    run stops there, not finished, and no alert is sent for it."""
 
 
 def _roles(token: str) -> frozenset[str]:
@@ -88,6 +86,7 @@ class AppIdentity:
                 "token": "error.app_only_token",
             },
             environ,
+            label="the tool's own identity",
         )
 
     def missing(self) -> list[str]:

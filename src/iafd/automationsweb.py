@@ -77,6 +77,16 @@ def register(
         with runs_lock:
             last_runs.pop(kind.id, None)
 
+    def app_only_for(session: Session) -> dict:
+        """The identity in full (registration, certificate, who paused it) for a person
+        Intune gives a role; its state only for anyone else."""
+        state = registry.app_only_state()
+        try:
+            require_intune_role(session, make_graph, "apps")
+        except HTTPException:
+            return {"state": state["state"], "paused": state["paused"], "limited": True}
+        return state
+
     def scheduler_state() -> dict:
         return {
             "active": scheduler.active,
@@ -92,7 +102,7 @@ def register(
             "scheduler": scheduler_state(),
             "automations": registry.describe(session.permissions, time.time()),
             "time_zones": sorted(time_zones()),
-            "app_only": registry.app_only_state(),
+            "app_only": app_only_for(session),
         }
 
     @app.get("/api/automations/runs")

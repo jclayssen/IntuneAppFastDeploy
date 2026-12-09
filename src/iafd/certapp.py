@@ -85,8 +85,10 @@ class CertificateApp:
         error: ErrorFactory,
         codes: Mapping[str, str],
         environ: Mapping[str, str] | None = None,
+        label: str = "registration",
     ) -> None:
         self.settings = settings
+        self.label = label  # how the log names it
         self.client_variable = client_variable
         self.file_variable = file_variable
         self.environ = environ
@@ -147,7 +149,8 @@ class CertificateApp:
             return None
         try:
             return self._load().not_after
-        except Exception:  # noqa: BLE001 - the error factory decides the class
+        except Exception as exc:  # noqa: BLE001 - the error factory decides the class
+            log.debug("%s: certificate not read (%s)", self.label, type(exc).__name__)
             return None
 
     def _msal(self, credential: _Credential) -> ConfidentialClientApplication:
@@ -189,8 +192,8 @@ class CertificateApp:
             return str(token)
         result = result if isinstance(result, dict) else {}
         codes = " ".join(str(code) for code in (result.get("error_codes") or [])[:3])
-        detail = _CONTROL.sub(" ", f"{result.get('error', 'no_token')} {codes}").strip()
-        detail = detail[:DETAIL_LIMIT]
+        text = _CONTROL.sub(" ", f"{result.get('error', 'no_token')} {codes}")
+        detail = " ".join(text.split())[:DETAIL_LIMIT]
         # The description of Entra carries trace ids and sometimes more: not logged.
-        log.warning("%s refused by Entra (%s)", self.client_variable, detail)
+        log.warning("%s refused by Entra (%s)", self.label, detail)
         raise self._fail("token", detail)

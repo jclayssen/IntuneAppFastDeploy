@@ -29,7 +29,8 @@ function stateLines(app) {
   } else if (shown === "paused") {
     lines.push(h("p", { class: "hint" }, t("apponly.paused_by", { name: app.by || "—", time: app.at ? when(app.at) : "—" })));
   }
-  if (app.state !== "not_configured") {
+  // Without a role in Intune, the server tells the state only.
+  if (app.state !== "not_configured" && !app.limited) {
     lines.push(h("p", { class: "hint" }, t("apponly.registration", { id: app.client_id || "—" })));
     lines.push(h("p", { class: "hint" }, app.not_after ? t("apponly.certificate_until", { time: when(app.not_after) }) : t("apponly.certificate_unreadable")));
   }
@@ -37,7 +38,7 @@ function stateLines(app) {
 }
 
 function pauseButton(app, message, refresh) {
-  if (app.state === "not_configured") return null;
+  if (app.state === "not_configured" || app.limited) return null;
   const pausing = !app.paused;
   const node = button(t(pausing ? "apponly.pause" : "apponly.resume"), () => {
     const screen = currentScreen();

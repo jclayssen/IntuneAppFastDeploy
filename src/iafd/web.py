@@ -187,7 +187,11 @@ def create_app(
                 return auth.token(session)
             # Checked at each request: the switch of the environment and the pause of the
             # page both stop a run of the tool between two requests.
-            if automation_store.app_only()["paused"]:
+            try:
+                paused = automation_store.app_only()["paused"]
+            except StoreError as exc:
+                raise AppOnlyError("error.app_only_paused", "unreadable") from exc
+            if paused:
                 raise AppOnlyError("error.app_only_paused")
             return app_identity.token()
 
