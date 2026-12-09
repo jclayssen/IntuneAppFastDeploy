@@ -27,6 +27,8 @@ class Analysis:
     installer_type: str | None = None
     installer_label: str | None = None
     msi: dict[str, str] = field(default_factory=dict)
+    # The metadata of the EXE could not be read: the review screen asks for a check.
+    unread: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -74,8 +76,12 @@ def analyze(result: DownloadResult) -> Analysis:
         analysis.product_name = _clip(info.product_name)
         analysis.publisher = _clip(info.publisher)
         analysis.version = _clip(info.version)
-        # A 32-bit setup stub often installs a 64-bit program, so "x86" proves nothing.
-        analysis.architecture = info.architecture if info.architecture != "x86" else "any"
+        # A 32-bit setup stub often installs a 64-bit program, so "x86" proves nothing;
+        # an unread file proves nothing either: x86 and x64, the choice left on the form.
+        analysis.architecture = (
+            info.architecture if info.architecture in ("x64", "arm64") else "any"
+        )
+        analysis.unread = info.unread
         analysis.installer_type = info.installer_type
         kind_info = exe.INSTALLER_TYPES.get(info.installer_type or "")
         if kind_info:

@@ -27,7 +27,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 | Path | Role |
 |---|---|
-| `src/iafd/download.py`, `msi.py`, `exe.py`, `analyze.py` | Fetch an installer, read its metadata without Windows |
+| `src/iafd/download.py`, `msi.py`, `exe.py`, `analyze.py`, `isolated.py` | Fetch an installer (one deadline over the whole exchange), read its metadata without Windows (MSI and EXE parsed in a child process with a time and memory limit) |
 | `src/iafd/intunewin.py` | Build `.intunewin` packages (zip, AES-256-CBC, HMAC) |
 | `src/iafd/appmodel.py` | Pure functions building the Graph payloads for Win32 apps |
 | `src/iafd/graph.py` | Every Microsoft Graph call (beta endpoint) |

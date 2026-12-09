@@ -250,6 +250,7 @@
   "done.unfinished": "“{name}” is in Intune, but this step did not go through: {step}. Open the application to finish it: Apply to Intune assigns the saved groups.",
   "done.delay": "Intune can take a few minutes to show the application as ready.",
   "done.open": "Open the application",
+  "warning.exe_unread": "The details of this EXE (name, publisher, version, architecture) could not be read: fill them in and check the architecture.",
   "warning.install_command_unchanged": "The install command does not mention the setup file name, so it was kept as it is.",
   "warning.detection_needs_review": "The current application is detected by an MSI product code but the new file is not an MSI: fill in the detection rule.",
   "warning.detection_exists_only": "The detection rule only checks that a file or key exists: Intune will not see the difference between the old and the new version.",
