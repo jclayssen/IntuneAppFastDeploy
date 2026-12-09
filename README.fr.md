@@ -1134,7 +1134,7 @@ L'outil permet à la personne connectée de faire exécuter des programmes en SY
 - **`CLIENT_SECRET`** : laissez-le vide.
 - **Les secrets des notifications et le certificat de l'identité propre de l'outil** (mot de passe SMTP, certificat de l'inscription mail, URL Teams Workflows, URL et secret du webhook, `app-only.pem`) : mettez-les dans des fichiers montés comme secrets Docker (`X_FILE`), lisibles seulement par l'utilisateur `user:` du conteneur, plutôt que dans `docker-compose.yml`. Les URL Teams et webhook sont aussi des secrets.
 - **`MAX_DOWNLOAD_MB`** : baissez-le si vos installeurs sont petits (par exemple `2048`).
-- **L'image** : `latest` suit les correctifs de sécurité. Pour une installation qui ne change que quand vous le décidez, épinglez son empreinte (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) et faites-la avancer vous-même.
+- **L'image** : `latest` suit les correctifs de sécurité, chaque fois que le mainteneur a essayé une nouvelle image et l'a promue. Pour une installation qui ne change que quand vous le décidez, épinglez son empreinte (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) et faites-la avancer vous-même.
 
 ### HTTPS et réseau
 
@@ -1191,7 +1191,7 @@ Comment les nouvelles images sont produites, pour la personne qui maintient le d
 
 - Les dépendances sont déclarées en versions minimales dans `pyproject.toml`. Les versions exactes qui ont passé les tests sont notées dans `uv.lock`, un fichier généré que personne n'édite à la main.
 - **[Renovate](https://github.com/apps/renovate)** (un robot gratuit, installé sur le dépôt en un clic) ouvre une demande de fusion quand une dépendance, l'image de base ou une GitHub Action a une nouvelle version (une fois publiée depuis 7 jours, pour qu'une version défectueuse ou retirée ne soit pas proposée), quand une image de base du `Dockerfile` (épinglée par son empreinte) est reconstruite avec des correctifs de sécurité, et une autre chaque semaine pour rafraîchir `uv.lock`. Une dépendance touchée par une faille connue reçoit une demande immédiatement, étiquetée `security`. **Renovate ne fusionne jamais** : quelqu'un relit la demande, constate que les tests sont verts, et la fusionne.
-- Chaque fusion dans `main` publie une nouvelle image. Les images de base sont épinglées par leur empreinte : une image de base reconstruite arrive dans l'image par ces demandes de fusion de Renovate, après les tests. Les mises à jour de sécurité Debian déjà publiées sont aussi appliquées à la construction de l'image (`apt-get upgrade`), car elles sortent avant que l'image de base soit reconstruite avec elles ; l'image est reconstruite de zéro chaque lundi, ce qui prend celles publiées entre-temps.
+- Chaque fusion dans `main` publie une nouvelle image sous l'étiquette `edge`, pas `latest`. Quelqu'un l'essaie (`docker compose -f docker-compose.yml -f docker-compose.edge.yml pull`, puis `up -d` avec les deux mêmes fichiers), puis lance le workflow **Promote image to latest** depuis l'onglet Actions : il pose `latest` sur cette image même, sans la reconstruire. D'ici là, `docker compose pull` continue de donner la dernière image promue. Les images de base sont épinglées par leur empreinte : une image de base reconstruite arrive dans l'image par ces demandes de fusion de Renovate, après les tests. Les mises à jour de sécurité Debian déjà publiées sont aussi appliquées à la construction de l'image (`apt-get upgrade`), car elles sortent avant que l'image de base soit reconstruite avec elles ; l'image est reconstruite de zéro chaque lundi, ce qui prend celles publiées entre-temps.
 - Chaque image publiée porte, dans le registre, sa provenance de construction (le commit, chaque étape, l'empreinte de chaque image de base) et la liste des paquets qu'elle contient (SBOM). Pour les lire : `docker buildx imagetools inspect ghcr.io/jclayssen/intuneappfastdeploy:latest --format '{{ json .Provenance }}'` (ou `.SBOM`). Elles ne sont pas signées.
 - **CodeQL** analyse le code de l'outil lui-même à chaque modification.
 - Le workflow **Security scans** ajoute des analyseurs gratuits, à chaque modification et chaque lundi : zizmor (erreurs dans les fichiers de workflow), Semgrep (motifs de code risqués), gitleaks (un secret enregistré à un moment quelconque de l'historique), OSV-Scanner (une dépendance de `uv.lock` touchée par une faille connue) et Grype (un paquet de l'image touché par une faille connue qu'une version plus récente corrige). Leurs résultats vont dans **Security → Code scanning**, que seuls les mainteneurs voient ; aucun ne bloque une demande de fusion.
@@ -1199,7 +1199,7 @@ Comment les nouvelles images sont produites, pour la personne qui maintient le d
 
 Les demandes de sécurité de Renovate s'appuient sur les **alertes Dependabot** de GitHub, actives sur ce dépôt. Un fork doit les activer dans **Settings → Code security**.
 
-Ce qui demande encore une personne : fusionner les demandes, regarder celle dont les tests échouent, et lancer la commande de mise à jour sur le serveur.
+Ce qui demande encore une personne : fusionner les demandes, regarder celle dont les tests échouent, essayer l'image `edge` et la promouvoir en `latest`, et lancer la commande de mise à jour sur le serveur.
 
 ## Référence des réglages
 

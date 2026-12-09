@@ -77,7 +77,7 @@ The PowerShell tests (`tests/windows/`, Pester) only run on Windows; in CI they 
 
 ## Git and GitHub
 
-- `main` is protected (`.github/rulesets/protect-main.json`, applied by hand to the repository): changes go through a pull request, up to date with `main`, with the `test`, `image`, `windows-scripts` and `https` checks green and no high-severity CodeQL alert. The image is published from `main` only.
+- `main` is protected (`.github/rulesets/protect-main.json`, applied by hand to the repository): changes go through a pull request, up to date with `main`, with the `test`, `image`, `windows-scripts` and `https` checks green and no high-severity CodeQL alert. The image is published from `main` only, as `edge` (`publish.yml`); `latest`, which `docker-compose.yml` installs, moves only when the maintainer starts `promote.yml` by hand after trying `edge` (`docker-compose.edge.yml`).
 - Open pull requests as drafts. Do not merge without the maintainer asking for it.
 - A pull request says what was tested and, separately, what was not verified.
 
