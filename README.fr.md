@@ -911,12 +911,12 @@ Ce qui la garde petite :
 - **Une inscription à elle**, connectée avec un certificat, jamais un secret. L'outil la refuse si son id est celui de la connexion (`CLIENT_ID`) ou de l'[inscription mail](#linscription-mail).
 - **Deux automatisations seulement.** Les vérifications qui terminent les règles de suppression et de mise à jour suppriment des applications et des groupes, et la stratégie de build Windows change la conformité de tous les postes : elles attendent toujours une personne, quoi que dise `config/automations.json`.
 - **Elle ne supprime jamais rien.** Toute requête `DELETE` qu'elle enverrait à Microsoft Graph est refusée avant de quitter le serveur. Les anciennes versions d'une application restent dans Intune jusqu'à ce qu'une personne en publie une : cette publication supprime alors, comme d'habitude, celles que son écran de vérification listait.
-- **Activée automatisation par automatisation**, sur la page Automatisations, dans **Qui l'exécute** : *Un administrateur qui se connecte* (par défaut) ou *Aussi l'outil, sans personne connecté*. Le changement demande un rôle dans Intune, comme les autres interrupteurs, et le journal du serveur garde qui l'a fait.
+- **Activée automatisation par automatisation**, sur la page Automatisations, dans **Qui l'exécute** : *Une personne connectée* (par défaut) ou *Aussi l'outil, seul*. Le changement demande un rôle dans Intune, comme les autres interrupteurs, et le journal du serveur garde qui l'a fait.
 - **Deux façons de l'arrêter.** **Mettre en pause** sur la page (tout administrateur ayant un rôle dans Intune), et `APP_ONLY_DISABLED: "true"` dans `docker-compose.yml`, qui l'emporte sur la page et l'arrête avant même de demander quoi que ce soit à Entra. Lu dans un fichier (`APP_ONLY_DISABLED_FILE`), il prend effet sans redémarrage.
 - **Les contrôles des applications automatisées s'appliquent toujours**, et la première publication d'une application automatisée reste celle d'une personne.
 - **Chaque exécution apparaît** dans l'historique comme *L'outil (…)*, déclenchée par *Heure quotidienne* ; une publication ou une promotion envoie sa [notification](#notifications), et une exécution qui échoue ou à qui il manque une permission en envoie une aussi. Le certificat est annoncé 30 jours avant son expiration, de nouveau 7 jours avant, et une fois expiré.
 
-À l'heure quotidienne, après la lecture des sources, l'outil exécute chaque automatisation qui lui est confiée, sauf si elle est désactivée ou a déjà tourné ce jour-là (à la connexion d'une personne, par exemple). Il ne garde son jeton qu'en mémoire, et regarde l'interrupteur de l'environnement avant chaque requête à Microsoft Graph : le définir arrête une exécution entre deux requêtes.
+À l'heure quotidienne, après la lecture des sources, l'outil exécute chaque automatisation qui lui est confiée, sauf si elle est désactivée ou a déjà tourné ce jour-là (à la connexion d'une personne, par exemple). Il ne garde son jeton qu'en mémoire, et regarde l'interrupteur de l'environnement et la pause de la page avant chaque requête à Microsoft Graph : l'un comme l'autre arrête une exécution entre deux requêtes.
 
 **La configurer** (le propriétaire du tenant) :
 
@@ -933,7 +933,7 @@ Ce qui la garde petite :
    Montez-le comme secret Docker (`secrets:` dans `docker-compose.yml`) et indiquez `APP_ONLY_CERT_FILE: /run/secrets/app-only.pem`.
 3. **Une seule autorisation :** **Autorisations d'API → Ajouter une autorisation → Microsoft Graph → Autorisations d'application → `DeviceManagementApps.ReadWrite.All`**, puis **Accorder un consentement d'administrateur**. Rien d'autre : les deux automatisations n'ont besoin que de celle-là, et l'outil lit les autorisations que porte son jeton, comme pour une personne. Une autorisation manquante apparaît dans l'historique comme *Permissions manquantes*.
 4. **Recommandé :** une stratégie d'accès conditionnel pour les identités de charge de travail qui ne laisse cette inscription se connecter que depuis l'adresse du serveur (il faut la licence Microsoft Entra Workload ID), et un coup d'œil de temps en temps à ses connexions dans Entra (**Journaux de connexion → Connexions de principal de service**).
-5. `docker compose up -d`. La page Automatisations montre l'identité comme *Prête*, avec son inscription et la fin de son certificat. Choisissez ensuite *Aussi l'outil* sur les lignes voulues.
+5. `docker compose up -d`. La page Automatisations montre l'identité comme *Prête*, avec son inscription et la fin de son certificat. Choisissez ensuite *Aussi l'outil, seul* sur les lignes voulues.
 
 ### Notifications
 

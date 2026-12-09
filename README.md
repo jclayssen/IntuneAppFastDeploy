@@ -909,12 +909,12 @@ What keeps it small:
 - **A registration of its own**, signed in with a certificate, never a secret. The tool refuses it if its id is the one of the sign-in (`CLIENT_ID`) or of the [mail registration](#the-mail-registration).
 - **Two automations only.** The checks that end removal and update rules delete applications and groups, and the Windows build policy changes the compliance of every device: they always wait for a person, whatever `config/automations.json` says.
 - **It never deletes anything.** Every `DELETE` it would send to Microsoft Graph is refused before it leaves the server. The older versions of an application stay in Intune until a person publishes one: that publication then deletes, as usual, the ones its review screen listed.
-- **Switched on automation by automation**, on the Automations page, in **Who runs it**: *An administrator who signs in* (the default) or *Also the tool, with no one signed in*. The change needs a role in Intune, like the other switches, and the server log keeps who made it.
+- **Switched on automation by automation**, on the Automations page, in **Who runs it**: *A signed-in person* (the default) or *Also the tool, alone*. The change needs a role in Intune, like the other switches, and the server log keeps who made it.
 - **Two ways to stop it.** **Pause** on the page (any administrator with a role in Intune), and `APP_ONLY_DISABLED: "true"` in `docker-compose.yml`, which wins over the page and stops it before Entra is even asked. Read from a file (`APP_ONLY_DISABLED_FILE`), it takes effect without a restart.
 - **The checks of the automated applications still apply**, and the first publication of an automated application is still a person's.
 - **Each run shows** in the history as *The tool (…)*, with *Daily time* as its trigger; a publication or a promotion sends its [notification](#notifications), and a run that fails or lacks a permission sends one too. The certificate is announced 30 days before it ends, again 7 days before, and once it has ended.
 
-At the daily time, after reading the sources, the tool runs each automation given to it, unless it is off, or already ran that day (with a person's sign-in, for example). It keeps its token in memory only, and looks at the switch in the environment before each request to Microsoft Graph: setting it stops a run between two requests.
+At the daily time, after reading the sources, the tool runs each automation given to it, unless it is off, or already ran that day (with a person's sign-in, for example). It keeps its token in memory only, and looks at the switch in the environment and at the pause of the page before each request to Microsoft Graph: either stops a run between two requests.
 
 **Setting it up** (the tenant owner):
 
@@ -931,7 +931,7 @@ At the daily time, after reading the sources, the tool runs each automation give
    Mount it as a Docker secret (`secrets:` in `docker-compose.yml`) and set `APP_ONLY_CERT_FILE: /run/secrets/app-only.pem`.
 3. **One permission:** **API permissions → Add a permission → Microsoft Graph → Application permissions → `DeviceManagementApps.ReadWrite.All`**, then **Grant admin consent**. Nothing else: both automations need only that one, and the tool reads the permissions its token carries, as it does for a person. A permission missing shows in the history as *Permissions missing*.
 4. **Recommended:** a Conditional Access policy for workload identities that lets this registration sign in only from the address of the server (it needs the Microsoft Entra Workload ID licence), and a look now and then at its sign-ins in Entra (**Sign-in logs → Service principal sign-ins**).
-5. `docker compose up -d`. The Automations page shows the identity as *Ready*, with its registration and the end of its certificate. Then choose *Also the tool* on the rows you want.
+5. `docker compose up -d`. The Automations page shows the identity as *Ready*, with its registration and the end of its certificate. Then choose *Also the tool, alone* on the rows you want.
 
 ### Notifications
 

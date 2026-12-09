@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .actor import Actor
+from .apponly import APP_KINDS
 from .auth import AuthError, Session
 from .automationstore import AutomationStore
 from .config import missing_permissions
@@ -125,6 +126,8 @@ class DailyCheck:
         (recorded: its Application permissions lack the section)."""
         if session.kind != "app":
             raise ValueError("run_app takes a session of the tool's own identity")
+        if self.automation_id not in APP_KINDS:  # the registry checks it too
+            raise ValueError(f"{self.automation_id} never runs as the tool")
         if not self.enabled():
             return "disabled"
         if missing_permissions(self.feature, session.permissions):

@@ -46,7 +46,7 @@ from . import (
 from .accesslog import log_config
 from .alerts import AlertStore, Notifier
 from .appmodel import FormError
-from .apponly import AppIdentity
+from .apponly import AppIdentity, AppOnlyError
 from .auth import COOKIE, FLOW_COOKIE, LOGIN_TTL, Auth, AuthError, Session
 from .automations import Identity, Kind, Registry
 from .automationstore import AutomationStore
@@ -183,8 +183,13 @@ def create_app(
         tool = session.kind == "app"
 
         def token() -> str:
-            # The tool's identity is asked at each request: its switch stops a run at once.
-            return app_identity.token() if tool else auth.token(session)
+            if not tool:
+                return auth.token(session)
+            # Checked at each request: the switch of the environment and the pause of the
+            # page both stop a run of the tool between two requests.
+            if automation_store.app_only()["paused"]:
+                raise AppOnlyError("error.app_only_paused")
+            return app_identity.token()
 
         graph = graph_factory(token) if graph_factory else Graph(token, settings.graph_url)
         if tool:

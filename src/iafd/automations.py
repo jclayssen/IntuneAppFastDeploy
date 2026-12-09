@@ -146,7 +146,13 @@ class Registry:
     def _app_pass(self) -> None:
         """Run, as the tool, each automation switched to it: only the kinds of
         ``APP_KINDS``, only when the identity is set and not cut, only when not paused."""
-        if self.app is None or self.app.state() != "ready" or self._pause()["paused"]:
+        if self.app is None:
+            return
+        try:
+            if self.app.state() != "ready" or self._pause()["paused"]:
+                return
+        except Exception:
+            log.exception("The tool's own identity could not be read; it does not act")
             return
         for kind in self._kinds.values():
             try:

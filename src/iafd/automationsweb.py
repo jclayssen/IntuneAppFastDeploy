@@ -133,12 +133,12 @@ def register(
             raise HTTPException(400, {"code": "error.automation_bad_setting", "detail": ""})
         if kind.id not in APP_KINDS:
             raise HTTPException(400, {"code": "error.app_only_not_allowed", "detail": ""})
+        allowed(session, kind.feature)
+        require_intune_role(session, make_graph, kind.proof)
         if execution == "app":
             state = registry.app_only_state()["state"]
             if state in ("not_configured", "same_registration"):
                 raise HTTPException(409, {"code": f"error.app_only_{state}", "detail": ""})
-        allowed(session, kind.feature)
-        require_intune_role(session, make_graph, kind.proof)
         store.set_execution(kind.id, str(execution), session.login, _now_iso())
         log.warning("Automation %s set to run as %s by %s", kind.id, execution, session.login)
 

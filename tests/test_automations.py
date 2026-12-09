@@ -413,3 +413,29 @@ def test_without_an_identity_the_page_says_not_configured(tmp_path):
     found = Registry(AutomationStore(tmp_path / "config"))
 
     assert found.app_only_state()["state"] == "not_configured"
+
+
+def test_a_check_outside_the_allowed_kinds_refuses_to_run_as_the_tool(tmp_path):
+    import pytest
+
+    probe = Probe()
+    found, _, _ = app_registry(tmp_path, FakeIdentity(), probe=probe, kind_id="removal_sweep")
+    with pytest.raises(ValueError):
+        probe.run_app(FakeIdentity().session("removal_sweep"))
+    assert probe.runs == 0
+
+
+def test_an_identity_that_cannot_be_read_never_stops_the_daily_pass(tmp_path):
+    class Broken(FakeIdentity):
+        def state(self):
+            raise OSError("disk")
+
+    found, store, probe = app_registry(tmp_path, Broken())
+    store.set_execution("win32_apps", "app", "a", "now")
+    ran = []
+    found.timer_work.append(ran.append)
+
+    found.daily_pass(NOW)
+
+    assert ran == [NOW]
+    assert probe.runs == 0

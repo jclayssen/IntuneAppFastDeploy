@@ -344,3 +344,23 @@ def test_a_graph_of_the_tool_refuses_deletes(app_client):
         graph.delete_app("app-1")
     assert raised.value.code == "app_only_no_delete"
     assert isinstance(session, Session)
+
+
+def test_a_pause_stops_a_run_of_the_tool_between_two_requests(app_client):
+    from iafd.apponly import AppOnlyError
+
+    session = app_client.app.state.app_identity.session("win32_apps")
+    graph = app_client.app.state.make_graph(session)
+    graph.request("GET", "/deviceAppManagement/mobileApps")
+    app_client.put("/api/automations/app-only", json={"paused": True})
+
+    with pytest.raises(AppOnlyError) as raised:
+        graph.request("GET", "/deviceAppManagement/mobileApps")
+    assert raised.value.code == "error.app_only_paused"
+
+
+def test_the_state_of_the_identity_is_told_only_after_the_role_is_proven(client):
+    client.app.state.intune.no_intune_role = True
+    answer = client.put("/api/automations/win32_apps", json={"execution": "app"})
+    assert answer.status_code == 403
+    assert error_of(answer) == "error.intune_role_required"
