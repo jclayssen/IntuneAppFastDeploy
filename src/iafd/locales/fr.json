@@ -250,6 +250,7 @@
   "done.unfinished": "« {name} » est dans Intune, mais cette étape n'a pas abouti : {step}. Ouvrez l'application pour la terminer : Appliquer dans Intune affecte les groupes enregistrés.",
   "done.delay": "Intune peut mettre quelques minutes à afficher l'application comme prête.",
   "done.open": "Ouvrir l'application",
+  "warning.exe_unread": "Les informations de cet EXE (nom, éditeur, version, architecture) n'ont pas pu être lues : renseignez-les et vérifiez l'architecture.",
   "warning.install_command_unchanged": "La commande d'installation ne mentionne pas le nom du fichier, elle a donc été conservée telle quelle.",
   "warning.detection_needs_review": "L'application actuelle est détectée par un code produit MSI mais le nouveau fichier n'est pas un MSI : renseignez la règle de détection.",
   "warning.detection_exists_only": "La règle de détection vérifie seulement l'existence d'un fichier ou d'une clé : Intune ne verra pas la différence entre l'ancienne et la nouvelle version.",

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import mmap
 import sys
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -13,6 +15,9 @@ import pefile
 from . import isolated
 
 _MACHINES = {0x014C: "x86", 0x8664: "x64", 0xAA64: "arm64"}
+# Texts from the child's answer: no real product name, publisher or version is longer.
+MAX_TEXT = 256
+log = logging.getLogger("iafd.analysis")
 
 
 @dataclass(frozen=True)
@@ -86,8 +91,14 @@ class ExeInfo:
     product_name: str = ""
     publisher: str = ""
     version: str = ""
-    architecture: str = "x86"
+    architecture: str = "x86"  # "" when the file could not be read: nothing is known
     installer_type: str | None = None
+    # The child could not read the file (time, memory, a crash, an answer out of shape):
+    # the review screen says so instead of passing defaults off as what the file holds.
+    unread: bool = False
+
+
+UNREAD = ExeInfo(architecture="", unread=True)
 
 
 def _clean_version(value: str) -> str:
@@ -115,35 +126,51 @@ def _detect_type(path: Path, pe: pefile.PE) -> str | None:
 def read_exe(path: Path) -> ExeInfo:
     """The metadata of an EXE, read in a child process (see ``PARSE_SECONDS``).
 
-    A file the child cannot read in time, or at all, gives an empty ``ExeInfo``: the
-    analysis goes on without version information, as for a file that is not a PE.
+    A file the child cannot read in time, or at all, gives ``UNREAD``: the analysis goes
+    on without version information, and the review screen asks for a check.
     """
     try:
-        answer = json.loads(isolated.run(_command(path), PARSE_SECONDS))
-    except (isolated.ChildError, ValueError):
-        return ExeInfo()
-    return _from_answer(answer)
+        info = _from_answer(json.loads(isolated.run(_command(path), PARSE_SECONDS)))
+    except isolated.ChildTimeout:
+        log.warning("EXE analysis stopped: the reader ran out of time")
+        return UNREAD
+    except isolated.ChildError as exc:
+        log.warning("EXE analysis failed in the reader: %s", exc)
+        return UNREAD
+    except (ValueError, TypeError):
+        log.warning("EXE analysis failed: the reader's answer is not valid")
+        return UNREAD
+    return info
 
 
 def _command(path: Path) -> list[str]:
     return isolated.command("iafd.exe", path, PARSE_MEMORY_BYTES)
 
 
+def _text(value: str) -> str:
+    """Without control characters (C0, DEL, C1), cut to ``MAX_TEXT``."""
+    return "".join(c for c in value if unicodedata.category(c) != "Cc").strip()[:MAX_TEXT]
+
+
 def _from_answer(answer: object) -> ExeInfo:
-    """The child's answer, checked field by field: nothing else is taken from it."""
+    """The child's answer, checked field by field; ``ValueError`` when it is out of shape."""
     if not isinstance(answer, dict):
-        return ExeInfo()
-    texts = {
-        key: answer.get(key)
-        for key in ("product_name", "publisher", "version", "architecture")
-        if isinstance(answer.get(key), str)
-    }
+        raise ValueError("not an object")
+    texts = {}
+    for key in ("product_name", "publisher", "version"):
+        value = answer.get(key, "")
+        if not isinstance(value, str):
+            raise ValueError(key)
+        texts[key] = _text(value)
+    architecture = answer.get("architecture")
+    if not isinstance(architecture, str) or architecture not in _MACHINES.values():
+        raise ValueError("architecture")
     installer_type = answer.get("installer_type")
-    if texts.get("architecture") not in _MACHINES.values():
-        return ExeInfo()
-    if installer_type is not None and installer_type not in INSTALLER_TYPES:
-        return ExeInfo()
-    return ExeInfo(**texts, installer_type=installer_type)
+    if installer_type is not None and (
+        not isinstance(installer_type, str) or installer_type not in INSTALLER_TYPES
+    ):
+        raise ValueError("installer_type")
+    return ExeInfo(**texts, architecture=architecture, installer_type=installer_type)
 
 
 def _read_here(path: Path) -> ExeInfo:

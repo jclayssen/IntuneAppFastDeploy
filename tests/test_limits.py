@@ -1,7 +1,7 @@
 """Bounds on what an installer, a server, a device or Graph can make the tool spend."""
 
 import contextlib
-import os
+import json
 import socket
 import struct
 import subprocess
@@ -9,12 +9,13 @@ import sys
 import threading
 import time
 
+import httpcore
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from iafd import analyze as analyze_module
-from iafd import download, exe, isolated, msi, protected, scriptoutput
+from iafd import appmodel, download, exe, isolated, msi, protected, scriptoutput
 from iafd.analyze import analyze
 from iafd.download import DownloadError, DownloadResult
 from iafd.graph import Graph, GraphError
@@ -51,14 +52,20 @@ def minimal_ole() -> bytes:
 # ------------------------------------------- MSI: read apart from the server
 
 
-def test_an_msi_is_read_in_a_process_of_its_own(tmp_path):
+def test_an_msi_is_read_in_a_process_of_its_own(tmp_path, caplog):
     """olefile loads the whole directory of a file anyone may have built: a hostile one
-    stops that process, not the server with every session and job in it."""
+    stops that process, not the server with every session and job in it. What the child
+    wrote is logged, never shown: the person gets a fixed message."""
     path = tmp_path / "tables.msi"
     path.write_bytes(minimal_ole())
 
-    with pytest.raises(msi.MsiError, match="missing MSI stream"):
-        msi.read_properties(path)
+    with caplog.at_level("WARNING", logger="iafd.analysis"):
+        with pytest.raises(msi.MsiError) as refused:
+            msi.read_properties(path)
+
+    assert str(refused.value) == "the MSI could not be read"
+    assert "missing MSI stream" in caplog.text
+    assert str(tmp_path) not in caplog.text
 
 
 def test_reading_an_msi_has_a_time_limit(tmp_path, monkeypatch):
@@ -75,20 +82,20 @@ def test_the_child_process_is_given_the_memory_limit(tmp_path, monkeypatch):
     path.write_bytes(minimal_ole())
     started = []
 
-    def run(command, **kwargs):
-        started.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, stdout=b'{"ProductName": "X"}', stderr=b"")
+    def run(command, seconds):
+        started.append((command, seconds))
+        return b'{"ProductName": "X"}'
 
-    monkeypatch.setattr(isolated.subprocess, "run", run)
+    monkeypatch.setattr(isolated, "run", run)
 
     assert msi.read_properties(path) == {"ProductName": "X"}
-    command, kwargs = started[0]
+    command, seconds = started[0]
     assert command[1:4] == ["-I", "-m", "iafd.msi"]
     assert command[-2:] == [str(path), str(msi.PARSE_MEMORY_BYTES)]
-    assert kwargs["timeout"] == msi.PARSE_SECONDS
+    assert seconds == msi.PARSE_SECONDS
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the limit is set on Linux")
 def test_the_memory_limit_stops_an_allocation_past_it():
     """Reading a small MSI fits in what Python holds already: a large allocation shows it."""
     code = "from iafd import isolated; isolated.limit_memory(256 * 1024**2); bytearray(1024**3)"
@@ -166,17 +173,17 @@ def test_an_exe_is_read_in_a_process_of_its_own(tmp_path, monkeypatch):
     answer = b'{"product_name": "Tool", "publisher": "Acme", "version": "1.2", '
     answer += b'"architecture": "x64", "installer_type": "nsis"}'
 
-    def run(command, **kwargs):
-        started.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, stdout=answer, stderr=b"")
+    def run(command, seconds):
+        started.append((command, seconds))
+        return answer
 
-    monkeypatch.setattr(isolated.subprocess, "run", run)
+    monkeypatch.setattr(isolated, "run", run)
 
     assert exe.read_exe(path) == exe.ExeInfo("Tool", "Acme", "1.2", "x64", "nsis")
-    command, kwargs = started[0]
+    command, seconds = started[0]
     assert command[1:4] == ["-I", "-m", "iafd.exe"]
     assert command[-2:] == [str(path), str(exe.PARSE_MEMORY_BYTES)]
-    assert kwargs["timeout"] == exe.PARSE_SECONDS
+    assert seconds == exe.PARSE_SECONDS
 
 
 def test_reading_an_exe_has_a_time_limit(tmp_path, monkeypatch):
@@ -198,31 +205,87 @@ def test_reading_an_exe_has_a_time_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(exe, "PARSE_SECONDS", 2)
 
     started = time.monotonic()
-    assert exe.read_exe(path) == exe.ExeInfo()
+    assert exe.read_exe(path) == exe.UNREAD
     assert time.monotonic() - started < 20
 
 
 @pytest.mark.parametrize(
-    "returncode, stdout",
+    "answer",
     [
-        (4, b""),
-        (0, b"not json"),
-        (0, b"[1, 2]"),
-        (0, b'{"product_name": 5, "architecture": "sparc", "installer_type": "evil"}'),
+        isolated.ChildError("boom"),
+        isolated.ChildTimeout("took too long"),
+        b"not json",
+        b"[1, 2]",
+        b'{"product_name": 5, "architecture": "x64"}',
+        b'{"architecture": "sparc"}',
+        b'{"architecture": "x64", "installer_type": "evil"}',
+        b'{"architecture": "x64", "installer_type": ["nsis"]}',
+        b'{"architecture": "x64", "installer_type": 3}',
     ],
 )
-def test_an_exe_the_child_could_not_read_has_no_version_information(
-    tmp_path, monkeypatch, returncode, stdout
-):
+def test_an_exe_the_child_could_not_read_is_marked_unread(tmp_path, monkeypatch, caplog, answer):
     path = tmp_path / "setup.exe"
     path.write_bytes(b"MZ")
 
-    def run(command, **kwargs):
-        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr=b"boom")
+    def run(command, seconds):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    monkeypatch.setattr(isolated.subprocess, "run", run)
+    monkeypatch.setattr(isolated, "run", run)
 
-    assert exe.read_exe(path) == exe.ExeInfo()
+    with caplog.at_level("WARNING", logger="iafd.analysis"):
+        info = exe.read_exe(path)
+
+    assert info == exe.UNREAD
+    assert info.unread and info.architecture == ""  # never a silent "x86"
+    assert "EXE" in caplog.text and str(tmp_path) not in caplog.text
+
+
+def test_the_texts_of_the_child_answer_are_cut_and_cleaned(tmp_path, monkeypatch):
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ")
+    answer = {
+        "product_name": "Tool\x1b[31m" + "N" * 1000,
+        "publisher": "Ac\x00me\x85",
+        "version": "1.2",
+        "architecture": "x64",
+        "installer_type": None,
+    }
+    monkeypatch.setattr(isolated, "run", lambda command, seconds: json.dumps(answer).encode())
+
+    info = exe.read_exe(path)
+
+    assert info.product_name == ("Tool[31m" + "N" * 1000)[: exe.MAX_TEXT]
+    assert info.publisher == "Acme"
+    assert not info.unread
+
+
+def test_an_unread_exe_is_flagged_on_the_review_screen(tmp_path, monkeypatch):
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ")
+    monkeypatch.setattr(exe, "read_exe", lambda _: exe.UNREAD)
+
+    result = analyze(DownloadResult(path, "setup.exe", 2, "0" * 64, "t"))
+
+    assert result.unread
+    assert result.architecture == "any"  # x86 and x64, the choice left on the form
+    new = appmodel.propose_form(result.to_dict(), None)
+    assert "warning.exe_unread" in new["warnings"]
+    assert new["architecture"] == "any"
+    update = appmodel.propose_form(result.to_dict(), {"displayName": "Tool"})
+    assert "warning.exe_unread" in update["warnings"]
+
+
+def test_a_read_exe_is_not_flagged(tmp_path, monkeypatch):
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ")
+    monkeypatch.setattr(exe, "read_exe", lambda _: exe.ExeInfo("Tool", "Acme", "1", "x64"))
+
+    result = analyze(DownloadResult(path, "setup.exe", 2, "0" * 64, "t"))
+
+    assert not result.unread
+    assert "warning.exe_unread" not in appmodel.propose_form(result.to_dict(), None)["warnings"]
 
 
 def test_the_child_reads_a_file_that_is_not_a_pe(tmp_path):
@@ -231,7 +294,7 @@ def test_the_child_reads_a_file_that_is_not_a_pe(tmp_path):
     assert exe.read_exe(path) == exe.ExeInfo()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the limit is set on Linux")
 def test_the_heap_limit_stops_an_allocation_but_not_a_mapped_file(tmp_path):
     """pefile maps the whole installer, which may be larger than the limit: only what the
     parse allocates counts."""
@@ -254,6 +317,34 @@ def test_the_heap_limit_stops_an_allocation_but_not_a_mapped_file(tmp_path):
     assert b"mapped" in done.stdout
     assert done.returncode != 0
     assert b"MemoryError" in done.stderr
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_child_that_writes_too_much_is_stopped(stream):
+    code = (
+        f"import sys, time; sys.{stream}.write('x' * 10**7); sys.{stream}.flush(); time.sleep(30)"
+    )
+    started = time.monotonic()
+    with pytest.raises(isolated.ChildError) as refused:
+        isolated.run([sys.executable, "-I", "-c", code], 20)
+    assert not isinstance(refused.value, isolated.ChildTimeout)
+    assert len(str(refused.value)) <= 200
+    assert time.monotonic() - started < 15
+
+
+def test_a_child_gets_a_minimal_environment(monkeypatch):
+    monkeypatch.setenv("IAFD_TEST_SECRET", "not for the child")
+    code = "import json, os; print(json.dumps(sorted(os.environ)))"
+
+    names = json.loads(isolated.run([sys.executable, "-I", "-c", code], 30))
+
+    assert "IAFD_TEST_SECRET" not in names
+    assert set(names) <= {"PATH", "SYSTEMROOT", "TEMP", "TMP", "LC_CTYPE"}
+
+
+def test_a_child_that_cannot_start_is_a_child_error(tmp_path):
+    with pytest.raises(isolated.ChildError):
+        isolated.run([str(tmp_path / "missing-program")], 5)
 
 
 def test_a_child_that_runs_too_long_is_stopped():
@@ -387,6 +478,94 @@ def test_the_deadline_covers_the_wait_for_the_headers(tmp_path, monkeypatch):
     assert refused.value.code == "error.download_slow"
     assert elapsed < 5
     assert not list(tmp_path.glob("*"))
+
+
+@contextlib.contextmanager
+def dripping_server(lifetime: float):
+    """A local server that sends its headers, then one byte of the body now and then."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(lifetime)
+    stop = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        with conn:
+            try:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nMZ")
+                end = time.monotonic() + lifetime
+                while not stop.is_set() and time.monotonic() < end:
+                    conn.sendall(b"x")
+                    stop.wait(0.05)
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(5)
+        listener.close()
+
+
+def test_a_body_that_drips_over_the_network_is_stopped_at_the_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(download, "DEADLINE_SECONDS", 0.5)
+
+    with dripping_server(lifetime=15) as port:
+        started = time.monotonic()
+        with pytest.raises(DownloadError) as refused:
+            download.download(
+                f"http://127.0.0.1:{port}/a.exe",
+                tmp_path,
+                10**6,
+                allowed_networks=["127.0.0.1/32"],
+            )
+        elapsed = time.monotonic() - started
+
+    assert refused.value.code == "error.download_slow"
+    assert elapsed < 5
+    assert not list(tmp_path.glob("*"))
+
+
+class RecordingStream(httpcore.NetworkStream):
+    def __init__(self):
+        self.timeouts = []
+
+    def read(self, max_bytes, timeout=None):
+        self.timeouts.append(timeout)
+        return b"x"
+
+    def write(self, buffer, timeout=None):
+        self.timeouts.append(timeout)
+
+    def close(self):
+        pass
+
+
+def test_each_read_and_write_ends_by_the_deadline():
+    inner = RecordingStream()
+    stream = download._DeadlineStream(inner, time.monotonic() + 10)
+
+    stream.read(10, timeout=120)
+    stream.write(b"x", timeout=None)
+
+    assert all(0 < timeout <= 10 for timeout in inner.timeouts)
+
+
+def test_past_the_deadline_nothing_is_read_or_written():
+    inner = RecordingStream()
+    stream = download._DeadlineStream(inner, time.monotonic() - 1)
+
+    with pytest.raises(httpcore.ReadTimeout):
+        stream.read(10, timeout=120)
+    with pytest.raises(httpcore.WriteTimeout):
+        stream.write(b"x", timeout=120)
+    assert inner.timeouts == []
 
 
 def test_the_guarded_transport_takes_the_deadline(monkeypatch):

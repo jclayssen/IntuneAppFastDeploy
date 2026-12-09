@@ -660,6 +660,8 @@ def propose_form(analysis: dict, existing: dict | None) -> dict:
     version = analysis.get("version", "")
     file_name = analysis["file_name"]
     warnings: list[str] = []
+    if analysis.get("unread"):
+        warnings.append("warning.exe_unread")
     if existing is None:
         if analysis["kind"] == "msi":
             detection = {"type": "msi", "product_code": analysis["msi"].get("product_code", "")}

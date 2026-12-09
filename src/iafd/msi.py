@@ -8,6 +8,7 @@ table and the summary information are needed here.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import struct
 import sys
@@ -35,6 +36,9 @@ MAX_SUMMARY_BYTES = 1024**2
 # file stops that process, not the server with every session and job in it.
 PARSE_SECONDS = 120
 PARSE_MEMORY_BYTES = 1024**3
+
+
+log = logging.getLogger("iafd.analysis")
 
 
 class MsiError(Exception):
@@ -125,7 +129,9 @@ def read_properties(path: Path) -> dict[str, str]:
     except isolated.ChildTimeout as exc:
         raise MsiError("reading the MSI took too long") from exc
     except isolated.ChildError as exc:
-        raise MsiError(str(exc) or "the MSI could not be read") from exc
+        # The child's words stay in the log: the person gets a fixed message.
+        log.warning("MSI analysis failed in the reader: %s", exc)
+        raise MsiError("the MSI could not be read") from exc
     try:
         properties = json.loads(stdout)
     except ValueError as exc:
