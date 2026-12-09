@@ -1,13 +1,17 @@
 name: Publish image
 
-# Publishes ghcr.io/<owner>/<repository>:latest
+# Publishes ghcr.io/<owner>/<repository>:edge, the image to try before it is given
+# to everyone:
 #  - after every merge into main (for example a merged Renovate pull request,
 #    among them those that move a base image of the Dockerfile to a new digest:
 #    that is how the base system's security patches reach the image)
 #  - every Monday, rebuilt from scratch on the same pinned base images
 #  - on demand, from the Actions tab
-# Only from main: a run started by hand on another branch is skipped, so `latest`
-# never carries code that has not gone through a pull request.
+# Only from main: a run started by hand on another branch is skipped, so no
+# published image carries code that has not gone through a pull request.
+# `latest`, the tag docker-compose.yml installs, is never moved here: the workflow
+# "Promote image to latest" gives it to an image published here, once a person has
+# tried that image.
 
 on:
   push:
@@ -56,5 +60,5 @@ jobs:
           provenance: mode=max
           sbom: true
           tags: |
-            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:edge
             ${{ env.IMAGE }}:${{ github.sha }}

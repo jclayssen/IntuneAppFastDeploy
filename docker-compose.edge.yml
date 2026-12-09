@@ -1,0 +1,11 @@
+# To try the image built from main before it becomes `latest`:
+# Pour essayer l'image construite depuis main avant qu'elle devienne `latest` :
+#
+#   docker compose -f docker-compose.yml -f docker-compose.edge.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.edge.yml up -d
+#
+# Back to `latest` / Retour à `latest` :   docker compose up -d
+
+services:
+  app:
+    image: ghcr.io/jclayssen/intuneappfastdeploy:edge

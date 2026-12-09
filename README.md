@@ -1132,7 +1132,7 @@ The tool lets whoever signs in run programs as SYSTEM on the devices of your org
 - **`CLIENT_SECRET`**: leave it empty.
 - **Notification secrets and the certificate of the tool's own identity** (SMTP password, certificate of the mail registration, Teams Workflows URL, webhook URL and secret, `app-only.pem`): put them in files mounted as Docker secrets (`X_FILE`), readable by the `user:` of the container only, rather than in `docker-compose.yml`. The Teams and webhook URLs are credentials too.
 - **`MAX_DOWNLOAD_MB`**: lower it if your installers are small (for example `2048`).
-- **The image**: `latest` follows the security fixes. For an installation that only changes when you decide, pin its digest (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) and move it forward yourself.
+- **The image**: `latest` follows the security fixes, each time the maintainer has tried a new image and promoted it. For an installation that only changes when you decide, pin its digest (`ghcr.io/jclayssen/intuneappfastdeploy@sha256:…`) and move it forward yourself.
 
 ### HTTPS and the network
 
@@ -1189,7 +1189,7 @@ How new images are produced, for whoever maintains the repository (or a fork):
 
 - Dependencies are declared as minimum versions in `pyproject.toml`. The exact versions that passed the tests are recorded in `uv.lock`, a generated file nobody edits by hand.
 - **[Renovate](https://github.com/apps/renovate)** (a free bot, installed on the repository in one click) opens a pull request when a dependency, the base image or a GitHub Action has a new version (once it has been out for 7 days, so a broken or withdrawn release is not proposed), when a base image of the `Dockerfile` (pinned to a digest) is rebuilt with security patches, and a weekly one that refreshes `uv.lock`. A dependency with a known security flaw gets a pull request immediately, labelled `security`. **Renovate never merges**: someone reviews the pull request, sees that the tests are green, and merges it.
-- Each merge into `main` publishes a new image. The base images are pinned to a digest, so a rebuilt base image reaches the image through those Renovate pull requests, after the tests. The Debian security updates already published are also applied when the image is built (`apt-get upgrade`), as they come out before the base image is rebuilt with them; the image is rebuilt from scratch every Monday, which picks up the ones published since.
+- Each merge into `main` publishes a new image under the tag `edge`, not `latest`. Someone tries it (`docker compose -f docker-compose.yml -f docker-compose.edge.yml pull`, then `up -d` with the same two files), then starts the **Promote image to latest** workflow from the Actions tab: it puts `latest` on that very image, without rebuilding it. Until then, `docker compose pull` keeps giving the last image that was promoted. The base images are pinned to a digest, so a rebuilt base image reaches the image through those Renovate pull requests, after the tests. The Debian security updates already published are also applied when the image is built (`apt-get upgrade`), as they come out before the base image is rebuilt with them; the image is rebuilt from scratch every Monday, which picks up the ones published since.
 - Each published image carries, in the registry, its build provenance (the commit, each build step, the digest of each base image) and the list of the packages it contains (SBOM). To read them: `docker buildx imagetools inspect ghcr.io/jclayssen/intuneappfastdeploy:latest --format '{{ json .Provenance }}'` (or `.SBOM`). They are not signed.
 - **CodeQL** scans the tool's own code on each change.
 - The **Security scans** workflow adds free scanners, on each change and every Monday: zizmor (mistakes in the workflow files), Semgrep (risky code patterns), gitleaks (a secret committed at any time in the history), OSV-Scanner (a dependency in `uv.lock` with a known flaw) and Grype (a package of the image with a known flaw that a newer version fixes). Their results go to **Security → Code scanning**, which only the maintainers see; none of them blocks a pull request.
@@ -1197,7 +1197,7 @@ How new images are produced, for whoever maintains the repository (or a fork):
 
 Renovate's security pull requests rely on GitHub's **Dependabot alerts**, which are on for this repository. A fork has to turn them on in **Settings → Code security**.
 
-What still needs a person: merging the pull requests, looking at one whose tests fail, and running the update command on the server.
+What still needs a person: merging the pull requests, looking at one whose tests fail, trying the `edge` image and promoting it to `latest`, and running the update command on the server.
 
 ## Settings reference
 
