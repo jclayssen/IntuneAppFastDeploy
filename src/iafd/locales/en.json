@@ -1322,5 +1322,11 @@
   "wapps.moved": "{name} now requires {version}.",
   "wapps.already": "{name} already requires {version}.",
   "wapps.empty": "No winget application yet.",
-  "wapps.open_catalog": "Open the winget catalog"
+  "wapps.open_catalog": "Open the winget catalog",
+  "wapps.badge": "winget",
+  "wapps.auto": "Keep up to date",
+  "wapps.auto_for": "Keep {name} up to date",
+  "wapps.auto_on": "{name} is kept at the latest version again.",
+  "wapps.auto_off": "{name} stays at its version: the daily check leaves it.",
+  "wapps.badge_label": "Available on winget ({id}): open it in the winget catalog"
 }

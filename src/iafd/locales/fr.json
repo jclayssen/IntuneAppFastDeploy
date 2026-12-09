@@ -1322,5 +1322,11 @@
   "wapps.moved": "{name} exige maintenant {version}.",
   "wapps.already": "{name} exige déjà {version}.",
   "wapps.empty": "Aucune application winget pour l'instant.",
-  "wapps.open_catalog": "Ouvrir le catalogue winget"
+  "wapps.open_catalog": "Ouvrir le catalogue winget",
+  "wapps.badge": "winget",
+  "wapps.auto": "Garder à jour",
+  "wapps.auto_for": "Garder {name} à jour",
+  "wapps.auto_on": "{name} est de nouveau gardée à la dernière version.",
+  "wapps.auto_off": "{name} reste à sa version : la vérification quotidienne la laisse.",
+  "wapps.badge_label": "Disponible sur winget ({id}) : l'ouvrir dans le catalogue winget"
 }

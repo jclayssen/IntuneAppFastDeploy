@@ -10,7 +10,7 @@ import { subTabs } from "./windowsbuild.js";
 const head = (current) => h("div", { class: "head" }, h("h1", {}, t("updates.title")), subTabs(current));
 const EMPTY_STAGE = { intent: "required", targets: [] };
 
-export function showWingetCatalog() {
+export function showWingetCatalog(query = "") {
   setRoute("#/updates/catalog");
   drawNav("updates");
   if (!config.automated_apps) return showLocked("automated_apps", "updates", subTabs("catalog"));
@@ -18,7 +18,7 @@ export function showWingetCatalog() {
   const message = h("div", {});
   const picker = wingetPicker((source) => {
     picked = source;
-  });
+  }, query);
   const scope = select([["machine", t("wapps.scope_machine")], ["user", t("wapps.scope_user")]], "machine");
   const pilot = stageEditor(t("rollout.pilot"), t("rollout.pilot_short"), EMPTY_STAGE, { ring: "pilot" });
   const prod = stageEditor(t("rollout.prod"), t("rollout.prod_short"), EMPTY_STAGE, { ring: "prod" });
@@ -84,6 +84,21 @@ export async function showWingetApps(flash = null) {
       });
     }, "small");
     move.disabled = !item.behind;
+    const auto = h("input", { type: "checkbox", checked: item.auto, "aria-label": t("wapps.auto_for", { name: item.name }) });
+    auto.addEventListener("change", () => {
+      const mine = currentScreen();
+      auto.disabled = true;
+      // This application alone: what others changed meanwhile stays.
+      api("PUT", "/api/winget/excluded", { package_id: item.package_id, excluded: !auto.checked })
+        .then(() => {
+          if (mine === currentScreen()) showWingetApps(t(auto.checked ? "wapps.auto_on" : "wapps.auto_off", { name: item.name }));
+        })
+        .catch((error) => {
+          auto.checked = !auto.checked;
+          auto.disabled = false;
+          live.replaceChildren(errorBox(error));
+        });
+    });
     return h(
       "tr",
       {},
@@ -91,7 +106,7 @@ export async function showWingetApps(flash = null) {
       h("td", {}, t(item.scope === "user" ? "wapps.scope_user" : "wapps.scope_machine"), item.locale ? [" · ", item.locale] : null),
       h("td", {}, item.target || t("wapps.any_version")),
       h("td", {}, item.latest || "—", item.behind ? [" ", h("span", { class: "badge pilot" }, t("wapps.newer"))] : null),
-      h("td", {}, move),
+      h("td", {}, h("label", { class: "check" }, auto, h("span", {}, t("wapps.auto"))), move),
     );
   });
   body.replaceChildren(

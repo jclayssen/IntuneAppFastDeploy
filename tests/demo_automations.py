@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from iafd.download import DownloadResult
 from iafd.signature import Signer
 from iafd.sources import Release
+from iafd.sources.wingetindex import software_key
 
 CONTENT = b"MZ" + b"\x00" * 4096
 SHA = hashlib.sha256(CONTENT).hexdigest()
@@ -45,6 +46,15 @@ class DemoIndex:
             for pid, name, version, _ in PACKAGES
             if words and all(word in f"{pid} {name}".casefold() for word in words)
         ][:25]
+
+    def by_names(self, names: list[str]) -> dict[str, dict]:
+        keys = {software_key(name): (pid, name, version) for pid, name, version, _ in PACKAGES}
+        found = {}
+        for name in names:
+            match = keys.get(software_key(name))
+            if match:
+                found[name] = {"id": match[0], "name": match[1], "moniker": "", "version": match[2]}
+        return found
 
     def lookup(self, package_id: str) -> dict | None:
         found = BY_ID.get(str(package_id).casefold())

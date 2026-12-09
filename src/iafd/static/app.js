@@ -1765,7 +1765,20 @@ function showInventory(tab = "software", query = "") {
           h(
             "tr",
             {},
-            namedCell(item.name, item.publisher, () => showSoftware(item, search.value)),
+            h(
+              "td",
+              {},
+              h("span", { class: "named" }, tile(item.name, item.publisher), button(item.name, () => showSoftware(item, search.value), "linkish")),
+              // Matched by name only: Intune does not say how software was installed.
+              item.winget
+                ? (() => {
+                    const badge = button(t("wapps.badge"), () => showWingetCatalog(item.winget.id), "badge-button");
+                    badge.setAttribute("aria-label", t("wapps.badge_label", { id: item.winget.id }));
+                    badge.title = t("wapps.badge_label", { id: item.winget.id });
+                    return badge;
+                  })()
+                : null,
+            ),
             h("td", {}, item.publisher || "—"),
             h("td", {}, item.versions.length === 1 ? item.versions[0].version || "—" : t("inventory.several", { count: item.versions.length })),
             h("td", {}, String(item.installs)),

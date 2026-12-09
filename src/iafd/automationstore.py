@@ -24,7 +24,7 @@ import threading
 import zoneinfo
 from pathlib import Path
 
-from . import win32record
+from . import win32record, winget
 from .sources import SourceError, clean_languages
 from .store import StoreError, _back_up, _load_json, _read_json, _write_json
 
@@ -32,7 +32,13 @@ log = logging.getLogger("iafd.automations")
 
 RUNS_LIMIT = 200
 # languages: the installer languages automated applications prefer, best first.
-DEFAULT_SETTINGS = {"daily_at": "06:40", "tz": "Europe/Paris", "languages": []}
+# winget_excluded: the winget applications the daily check leaves at their version.
+DEFAULT_SETTINGS = {
+    "daily_at": "06:40",
+    "tz": "Europe/Paris",
+    "languages": [],
+    "winget_excluded": [],
+}
 BAD_SETTING = "error.automation_bad_setting"
 _TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
@@ -64,7 +70,27 @@ def _clean_languages(value: object) -> list[str]:
         raise StoreError(BAD_SETTING) from exc
 
 
-_CLEANERS = {"daily_at": _clean_time, "tz": _clean_tz, "languages": _clean_languages}
+def _clean_ids(value: object) -> list[str]:
+    """winget Ids, each once, at most 200 (the winget applications not kept up to date)."""
+    if not isinstance(value, list) or len(value) > 200:
+        raise StoreError(BAD_SETTING)
+    found: list[str] = []
+    for item in value:
+        try:
+            package = winget.package_id(item)
+        except ValueError as exc:
+            raise StoreError(BAD_SETTING) from exc
+        if package.casefold() not in (known.casefold() for known in found):
+            found.append(package)
+    return found
+
+
+_CLEANERS = {
+    "daily_at": _clean_time,
+    "tz": _clean_tz,
+    "languages": _clean_languages,
+    "winget_excluded": _clean_ids,
+}
 
 
 def _stored_settings(stored: object) -> tuple[dict, bool]:
@@ -124,6 +150,24 @@ class AutomationStore:
             data["settings_by"] = {"by": str(by)[:TEXT_LIMIT], "at": str(at)[:40]}
             self._write(data)
             return dict(data["settings"])
+
+    def set_winget_excluded(self, package_id: str, excluded: bool, by: str, at: str) -> list[str]:
+        """Leave one winget application out of the daily update, or put it back; the
+        others as they are now (two people changing two applications lose nothing)."""
+        try:
+            package = winget.package_id(package_id)
+        except ValueError as exc:
+            raise StoreError(BAD_SETTING) from exc
+        with self._lock:
+            data = self._read()
+            current = data["settings"].get("winget_excluded", [])
+            kept = [item for item in current if item.casefold() != package.casefold()]
+            if excluded:
+                kept.append(package)
+            data["settings"] = {**data["settings"], "winget_excluded": _clean_ids(kept)}
+            data["settings_by"] = {"by": str(by)[:TEXT_LIMIT], "at": str(at)[:40]}
+            self._write(data)
+            return list(data["settings"]["winget_excluded"])
 
     # ------------------------------------------------------------------ automations
 
