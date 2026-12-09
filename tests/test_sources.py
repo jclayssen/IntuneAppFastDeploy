@@ -129,6 +129,18 @@ def test_the_real_transport_is_the_download_guard(monkeypatch):
     assert seen == [("10.0.0.0/8",)]
 
 
+def test_a_head_request_past_its_deadline_is_too_slow(monkeypatch):
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    clock = iter(range(0, 10**9, 1000))
+    monkeypatch.setattr("iafd.sources.fetch.time.monotonic", lambda: next(clock))
+
+    with pytest.raises(SourceError) as refused:
+        Fetcher(transport=httpx.MockTransport(handler)).head("https://a.example/")
+    assert refused.value.code == "error.download_slow"
+
+
 # --------------------------------------------------------------------------- winget index
 
 

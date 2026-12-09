@@ -115,9 +115,14 @@ class Fetcher:
     def head(self, url: str) -> httpx.Headers:
         """The headers of ``url`` (any public host, over https)."""
         check_url(url)
+        stop = time.monotonic() + DEADLINE
         try:
-            with self._client(None, None, time.monotonic() + DEADLINE) as client:
+            with self._client(None, None, stop) as client:
                 response = client.head(url)
+        except httpx.TimeoutException as exc:
+            if time.monotonic() > stop:
+                raise SourceError("error.download_slow") from exc
+            raise SourceError("error.source_failed", type(exc).__name__) from exc
         except httpx.HTTPError as exc:
             raise SourceError("error.source_failed", type(exc).__name__) from exc
         if response.status_code >= 400:
