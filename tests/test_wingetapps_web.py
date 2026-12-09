@@ -115,3 +115,19 @@ def test_bad_groups_are_refused_before_anything_starts(client):
     }
     answer = client.post("/api/winget/apps", json=bad)
     assert answer.status_code == 400
+
+
+def test_an_excluded_package_is_left_at_its_version(client):
+    app_id = deployed(client)["result"]["outcome"]["app_id"]
+    saved = client.put("/api/automations/settings", json={"winget_excluded": ["git.git"]})
+    assert saved.status_code == 200, saved.text
+    client.index.version = "2.49.0"
+    assert client.post("/api/automations/winget_apps/run").status_code == 202
+    check = client.app.state.automations.get("winget_apps").check
+    for _ in range(200):
+        if not check.running:
+            break
+        time.sleep(0.02)
+    assert client.app.state.intune.apps[app_id]["displayVersion"] == "2.47.1"
+    bad = client.put("/api/automations/settings", json={"winget_excluded": ["../x"]})
+    assert bad.status_code == 400

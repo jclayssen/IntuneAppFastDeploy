@@ -19,6 +19,7 @@ from iafd.sources import (
     github,
     language_rank,
     packaged_type,
+    wingetindex,
     wingetmanifest,
 )
 from iafd.sources.fetch import Fetcher
@@ -901,3 +902,31 @@ def test_the_installer_language_set_at_the_root_is_inherited():
     assert [item["InstallerLocale"] for item in found] == ["en-US", "fr-FR", "de-DE"]
     # winget's own rule: an installer without a language takes the manifest's.
     assert wingetmanifest.pick(found, languages=("de-DE",))["InstallerUrl"].endswith("all.exe")
+
+
+# --------------------------------------------------------------------- software of the inventory
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("7-Zip 24.09 (x64)", "7zip"),
+        ("Notepad++ (64-bit x64)", "notepad"),
+        ("Mozilla Firefox (x64 fr)", "mozillafirefox"),
+        ("VLC media player", "vlcmediaplayer"),
+        ("Git version 2.47.1", "gitversion"),
+    ],
+)
+def test_a_software_name_is_compared_without_version_and_architecture(name, key):
+    assert wingetindex.software_key(name) == key
+
+
+def test_software_of_the_inventory_is_matched_to_the_catalog_by_name(index):
+    found = index.by_names(
+        ["7-Zip 24.09 (x64)", "Notepad++ (64-bit x64)", "Some tool", "VLC media player"]
+    )
+    assert found["7-Zip 24.09 (x64)"]["id"] == "7zip.7zip"
+    assert found["Notepad++ (64-bit x64)"]["id"] == "Notepad++.Notepad++"
+    assert found["VLC media player"]["id"] == "VideoLAN.VLC"
+    assert "Some tool" not in found
+    assert index.by_names([]) == {}

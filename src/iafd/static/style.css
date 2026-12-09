@@ -1030,3 +1030,5 @@ button.switch[aria-checked="true"] .switch-track::after { background: var(--pane
 /* Automated applications */
 .auto-note { margin-top: 16px; }
 .auto-list { margin: 8px 0 16px; }
+
+.badge-button { margin-left: 8px; padding: 2px 8px; font-size: 0.8rem; border-radius: 999px; }

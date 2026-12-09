@@ -129,10 +129,16 @@ class WingetAppsCheck(DailyCheck):
 
     subject = "winget application"
 
-    def __init__(self, make_graph: Callable[[Session], Graph], latest: Callable[[str], str]):
+    def __init__(
+        self,
+        make_graph: Callable[[Session], Graph],
+        latest: Callable[[str], str],
+        excluded: Callable[[], list[str]] = list,
+    ):
         super().__init__(FEATURE, "iafd-winget-apps", log)
         self.make_graph = make_graph
         self.latest = latest
+        self.excluded = excluded
 
     def run(self, session: Session) -> SweepResult:
         ended: list[dict] = []
@@ -144,7 +150,10 @@ class WingetAppsCheck(DailyCheck):
             except GraphError as exc:
                 log.warning("winget applications not read (%s)", reason(exc))
                 return SweepResult(False, [])
+            left = {item.casefold() for item in self.excluded()}
             for app, config in apps:
+                if config["package_id"].casefold() in left:
+                    continue
                 try:
                     version = self.latest(config["package_id"])
                     if newer(version, config):

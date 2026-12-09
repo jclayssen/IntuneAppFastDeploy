@@ -14,7 +14,12 @@ def store(tmp_path):
 
 
 def test_a_missing_file_reads_as_the_defaults(store):
-    assert store.settings() == {"daily_at": "06:40", "tz": "Europe/Paris", "languages": []}
+    assert store.settings() == {
+        "daily_at": "06:40",
+        "tz": "Europe/Paris",
+        "languages": [],
+        "winget_excluded": [],
+    }
     assert store.is_enabled("removal_sweep")
     assert store.last_done("removal_sweep") is None
     assert store.runs() == []
@@ -24,7 +29,7 @@ def test_a_missing_file_reads_as_the_defaults(store):
 
 def test_settings_are_validated_and_kept(store):
     saved = store.update_settings({"daily_at": "07:05", "tz": "UTC"}, "admin@x", "2026-12-03")
-    assert saved == {"daily_at": "07:05", "tz": "UTC", "languages": []}
+    assert saved == {"daily_at": "07:05", "tz": "UTC", "languages": [], "winget_excluded": []}
     assert AutomationStore(store.path.parent).settings() == saved
 
 
@@ -96,7 +101,12 @@ def test_entries_edited_by_hand_into_the_wrong_shape_are_ignored_and_backed_up(s
         "scheduler": [],
     }
     store.path.write_text(json.dumps(content), encoding="utf-8")
-    assert store.settings() == {"daily_at": "06:40", "tz": "Europe/Paris", "languages": []}
+    assert store.settings() == {
+        "daily_at": "06:40",
+        "tz": "Europe/Paris",
+        "languages": [],
+        "winget_excluded": [],
+    }
     assert store.is_enabled("removal_sweep")
     assert not store.is_enabled("update_sweep")
     assert store.runs() == [{"automation": "update_sweep"}]

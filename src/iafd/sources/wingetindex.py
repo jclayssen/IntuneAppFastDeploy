@@ -289,6 +289,38 @@ class WingetIndex:
             db.close()
         return [_row(row) for row in rows][:RESULTS]
 
+    def by_names(self, names: list[str]) -> dict[str, dict]:
+        """The package whose normalised name is that of each software name, when there is
+        one (the shortest id first): ``{name: package}``. A name is compared without its
+        version and its architecture (``7-Zip 24.09 (x64)`` is ``7zip``), the way winget
+        stores names, so the match is approximate."""
+        wanted: dict[str, list[str]] = {}
+        for name in names[:MAX_NAMES]:
+            key = software_key(name)
+            if len(key) >= 2:
+                wanted.setdefault(key, []).append(name)
+        if not wanted:
+            return {}
+        keys = list(wanted)
+        db = self._open()
+        try:
+            rows = db.execute(
+                "SELECT lower(n.norm_name), p.id, p.name, p.moniker, p.latest_version"  # noqa: S608
+                " FROM norm_names2 n JOIN packages p ON p.rowid = n.package"
+                " WHERE lower(n.norm_name) IN (" + ",".join("?" * len(keys)) + ")"
+                " ORDER BY length(p.id), p.id",
+                keys,
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise SourceError(_UNREADABLE) from exc
+        finally:
+            db.close()
+        found: dict[str, dict] = {}
+        for key, *package in rows:
+            for name in wanted.get(key, []):
+                found.setdefault(name, _row(tuple(package)))
+        return found
+
     def lookup(self, package_id: str) -> dict | None:
         """The package of that id (any case), or None."""
         db = self._open()
@@ -419,6 +451,19 @@ def _edition(row: tuple) -> dict:
         "name": winget.clean_text(str(row[1]), 200),
         "version": winget.clean_text(str(row[2]), 64),
     }
+
+
+# A version (24.09, 8.7.0.1) or an architecture in brackets: left out of a software name.
+_VERSION_WORD = re.compile(
+    r"\bv?\d+(?:\.\d+)+\b|\((?:[^)]*(?:x64|x86|64-bit|32-bit|arm64)[^)]*)\)", re.I
+)
+MAX_NAMES = 200
+
+
+def software_key(name: str) -> str:
+    """A software name as winget normalises names: without version and architecture,
+    letters and digits only, folded."""
+    return _normalized(_VERSION_WORD.sub(" ", str(name or "")))
 
 
 def _row(row: tuple) -> dict:

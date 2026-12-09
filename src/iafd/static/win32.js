@@ -103,8 +103,8 @@ export function automatedPanel(page, settings) {
 
 // ---------------------------------------------------------------- new automated application
 
-export function wingetPicker(onPick) {
-  const query = input("", { type: "search", placeholder: t("auto.search_placeholder"), "aria-label": t("auto.search"), autocomplete: "off", "data-autofocus": "" });
+export function wingetPicker(onPick, initial = "") {
+  const query = input(initial, { type: "search", placeholder: t("auto.search_placeholder"), "aria-label": t("auto.search"), autocomplete: "off", "data-autofocus": "" });
   const results = h("div", { class: "auto-results", "aria-live": "polite" });
   const editions = h("div", {});
   let timer = null;
@@ -170,6 +170,8 @@ export function wingetPicker(onPick) {
     clearTimeout(timer);
     timer = setTimeout(search, SEARCH_PAUSE);
   });
+  // Opened from the inventory with a name: its search runs at once.
+  if (initial) setTimeout(search, 0);
   return h("div", {}, field(t("auto.search"), query, t("auto.search_hint")), results, editions);
 }
 

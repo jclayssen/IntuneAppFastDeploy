@@ -777,7 +777,9 @@ def create_app(
         found = winget_lookup(package_id)
         return str(found["version"]) if found else ""
 
-    winget_check = wingetapps.WingetAppsCheck(make_graph, winget_latest)
+    winget_check = wingetapps.WingetAppsCheck(
+        make_graph, winget_latest, lambda: automation_store.settings()["winget_excluded"]
+    )
     automations.register(
         Kind(
             "winget_apps",
@@ -788,11 +790,33 @@ def create_app(
             "#/updates/apps",
         )
     )
-    wingetappsweb.register(app, current, apps_role, make_graph, jobs, store, winget_lookup)
+    wingetappsweb.register(
+        app,
+        current,
+        apps_role,
+        make_graph,
+        jobs,
+        store,
+        winget_lookup,
+        lambda: automation_store.settings()["winget_excluded"],
+    )
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations
     app.state.notifier = notifier
     app.state.scheduler = scheduler
+
+    def with_winget(items: list[dict]) -> list[dict]:
+        """Each software of the page with the winget package of the same name, when the
+        catalog has one (approximate: Intune does not say how software was installed)."""
+        try:
+            found = win32.sources.index.by_names([item["name"] for item in items])
+        except Exception as exc:  # noqa: BLE001 - the inventory shows without the badge
+            log.warning("winget catalog not read for the inventory: %s", type(exc).__name__)
+            return items
+        return [
+            {**item, "winget": found[item["name"]]} if item["name"] in found else item
+            for item in items
+        ]
 
     @app.get("/api/inventory/apps")
     def inventory_apps(request: Request, q: str = "", page: int = 1, refresh: bool = False) -> dict:
@@ -805,6 +829,7 @@ def create_app(
             {**item, "protected": protected.is_protected(item["name"], extra)}
             for item in result["items"]
         ]
+        result["items"] = with_winget(result["items"])
         source = "devices" if entry["owners"] else "intune"
         return {**result, "fetched_at": entry["at"], "source": source}
 

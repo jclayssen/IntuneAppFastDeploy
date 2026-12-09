@@ -24,6 +24,7 @@ def register(
     jobs: JobManager,
     rollout: RolloutStore,
     lookup: Callable[[str], dict | None],
+    excluded: Callable[[], list[str]] = list,
 ) -> None:
     def latest(package_id: str) -> str:
         found = lookup(package_id)
@@ -34,9 +35,14 @@ def register(
         session = current(request)
         graph = make_graph(session)
         try:
-            return {"items": wingetapps.describe(graph, latest)}
+            items = wingetapps.describe(graph, latest)
         finally:
             graph.close()
+        left = excluded()
+        folded = {item.casefold() for item in left}
+        for item in items:
+            item["auto"] = item["package_id"].casefold() not in folded
+        return {"items": items, "excluded": left}
 
     @app.post("/api/winget/apps")
     def winget_deploy(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
