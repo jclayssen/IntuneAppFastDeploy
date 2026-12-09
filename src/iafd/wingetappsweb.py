@@ -4,6 +4,7 @@ Intune role first (``intunerole``), like the other publications."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -15,6 +16,8 @@ from .jobs import Job, JobManager
 from .store import RolloutStore
 from .wingetapp import WingetAppError
 
+log = logging.getLogger("iafd.winget")
+
 
 def register(
     app: FastAPI,
@@ -25,6 +28,7 @@ def register(
     rollout: RolloutStore,
     lookup: Callable[[str], dict | None],
     excluded: Callable[[], list[str]] = list,
+    exclude: Callable[[str, bool, str], list[str]] | None = None,
 ) -> None:
     def latest(package_id: str) -> str:
         found = lookup(package_id)
@@ -91,6 +95,21 @@ def register(
 
         jobs.run(job, work, final_state="done", busy_state="publishing")
         return job.public()
+
+    @app.put("/api/winget/excluded")
+    def winget_excluded(request: Request, body: dict = Body(...)) -> dict:  # noqa: B008
+        """Leave one winget application at its version, or keep it up to date again."""
+        session = apps_role(current(request))
+        if not isinstance(body, dict) or not isinstance(body.get("excluded"), bool):
+            raise HTTPException(400, {"code": "error.bad_form", "detail": ""})
+        left = exclude(str(body.get("package_id") or ""), body["excluded"], session.login)
+        log.warning(
+            "winget application %s %s the daily update by %s",
+            str(body.get("package_id"))[:128],
+            "left out of" if body["excluded"] else "put back in",
+            session.login,
+        )
+        return {"excluded": left}
 
     @app.post("/api/winget/apps/{app_id}/latest")
     def winget_latest(request: Request, app_id: str) -> dict:

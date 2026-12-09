@@ -131,3 +131,21 @@ def test_an_excluded_package_is_left_at_its_version(client):
     assert client.app.state.intune.apps[app_id]["displayVersion"] == "2.47.1"
     bad = client.put("/api/automations/settings", json={"winget_excluded": ["../x"]})
     assert bad.status_code == 400
+
+
+def test_two_people_leave_out_two_applications_and_both_stay_out(client):
+    first = client.put("/api/winget/excluded", json={"package_id": "Git.Git", "excluded": True})
+    assert first.json() == {"excluded": ["Git.Git"]}
+    second = client.put(
+        "/api/winget/excluded", json={"package_id": "VideoLAN.VLC", "excluded": True}
+    )
+    assert second.json() == {"excluded": ["Git.Git", "VideoLAN.VLC"]}
+    back = client.put("/api/winget/excluded", json={"package_id": "git.git", "excluded": False})
+    assert back.json() == {"excluded": ["VideoLAN.VLC"]}
+    assert (
+        client.put(
+            "/api/winget/excluded", json={"package_id": "../x", "excluded": True}
+        ).status_code
+        == 400
+    )
+    assert client.put("/api/winget/excluded", json={"package_id": "Git.Git"}).status_code == 400

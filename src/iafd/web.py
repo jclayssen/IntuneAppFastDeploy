@@ -10,6 +10,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -799,6 +800,9 @@ def create_app(
         store,
         winget_lookup,
         lambda: automation_store.settings()["winget_excluded"],
+        lambda package_id, excluded, by: automation_store.set_winget_excluded(
+            package_id, excluded, by, datetime.now(UTC).isoformat(timespec="seconds")
+        ),
     )
     scheduler = Scheduler(automation_store, automations, settings.config_dir / ".scheduler.lock")
     app.state.automations = automations

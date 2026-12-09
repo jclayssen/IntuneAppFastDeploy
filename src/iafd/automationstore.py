@@ -151,6 +151,24 @@ class AutomationStore:
             self._write(data)
             return dict(data["settings"])
 
+    def set_winget_excluded(self, package_id: str, excluded: bool, by: str, at: str) -> list[str]:
+        """Leave one winget application out of the daily update, or put it back; the
+        others as they are now (two people changing two applications lose nothing)."""
+        try:
+            package = winget.package_id(package_id)
+        except ValueError as exc:
+            raise StoreError(BAD_SETTING) from exc
+        with self._lock:
+            data = self._read()
+            current = data["settings"].get("winget_excluded", [])
+            kept = [item for item in current if item.casefold() != package.casefold()]
+            if excluded:
+                kept.append(package)
+            data["settings"] = {**data["settings"], "winget_excluded": _clean_ids(kept)}
+            data["settings_by"] = {"by": str(by)[:TEXT_LIMIT], "at": str(at)[:40]}
+            self._write(data)
+            return list(data["settings"]["winget_excluded"])
+
     # ------------------------------------------------------------------ automations
 
     def record(self, automation_id: str) -> dict:

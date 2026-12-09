@@ -83,14 +83,13 @@ export async function showWingetApps(flash = null) {
         }
       });
     }, "small");
-    move.disabled = !item.behind || !item.auto;
+    move.disabled = !item.behind;
     const auto = h("input", { type: "checkbox", checked: item.auto, "aria-label": t("wapps.auto_for", { name: item.name }) });
     auto.addEventListener("change", () => {
       const mine = currentScreen();
       auto.disabled = true;
-      const others = page.excluded.filter((id) => id.toLowerCase() !== item.package_id.toLowerCase());
-      const excluded = auto.checked ? others : [...others, item.package_id];
-      api("PUT", "/api/automations/settings", { winget_excluded: excluded })
+      // This application alone: what others changed meanwhile stays.
+      api("PUT", "/api/winget/excluded", { package_id: item.package_id, excluded: !auto.checked })
         .then(() => {
           if (mine === currentScreen()) showWingetApps(t(auto.checked ? "wapps.auto_on" : "wapps.auto_off", { name: item.name }));
         })

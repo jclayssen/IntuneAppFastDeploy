@@ -302,13 +302,20 @@ class WingetIndex:
         if not wanted:
             return {}
         keys = list(wanted)
-        db = self._open()
+        # The copy there is (even an old one): a page of the inventory never waits for a
+        # download of the catalog.
+        if not self.database.exists():
+            return {}
+        db = self._connect(self.database)
         try:
+            if "norm_names2" not in self._tables(db):
+                return {}
+            # Stored names are folded already: compared as they are, through the table's key.
             rows = db.execute(
-                "SELECT lower(n.norm_name), p.id, p.name, p.moniker, p.latest_version"  # noqa: S608
+                "SELECT n.norm_name, p.id, p.name, p.moniker, p.latest_version"  # noqa: S608
                 " FROM norm_names2 n JOIN packages p ON p.rowid = n.package"
-                " WHERE lower(n.norm_name) IN (" + ",".join("?" * len(keys)) + ")"
-                " ORDER BY length(p.id), p.id",
+                " WHERE n.norm_name IN (" + ",".join("?" * len(keys)) + ")"
+                " ORDER BY length(p.id), p.id LIMIT 2000",
                 keys,
             ).fetchall()
         except sqlite3.Error as exc:
@@ -453,17 +460,23 @@ def _edition(row: tuple) -> dict:
     }
 
 
-# A version (24.09, 8.7.0.1) or an architecture in brackets: left out of a software name.
-_VERSION_WORD = re.compile(
-    r"\bv?\d+(?:\.\d+)+\b|\((?:[^)]*(?:x64|x86|64-bit|32-bit|arm64)[^)]*)\)", re.I
-)
+# A version (24.09, 8.7.0.1), and a short text in brackets (an architecture is left out):
+# both linear, on a name cut to NAME_LIMIT characters (names come from the devices).
+_VERSION_WORD = re.compile(r"\bv?\d+(?:\.\d+)+\b")
+_BRACKETS = re.compile(r"\(([^()]{0,40})\)")
+_ARCHITECTURE = re.compile(r"x64|x86|64-bit|32-bit|arm64", re.I)
+NAME_LIMIT = 200
 MAX_NAMES = 200
 
 
 def software_key(name: str) -> str:
     """A software name as winget normalises names: without version and architecture,
     letters and digits only, folded."""
-    return _normalized(_VERSION_WORD.sub(" ", str(name or "")))
+    text = str(name or "")[:NAME_LIMIT]
+    text = _BRACKETS.sub(
+        lambda found: " " if _ARCHITECTURE.search(found.group(1)) else found.group(0), text
+    )
+    return _normalized(_VERSION_WORD.sub(" ", text))
 
 
 def _row(row: tuple) -> dict:

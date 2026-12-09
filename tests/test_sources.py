@@ -922,6 +922,7 @@ def test_a_software_name_is_compared_without_version_and_architecture(name, key)
 
 
 def test_software_of_the_inventory_is_matched_to_the_catalog_by_name(index):
+    index.search("git")  # the catalog is there once something read it
     found = index.by_names(
         ["7-Zip 24.09 (x64)", "Notepad++ (64-bit x64)", "Some tool", "VLC media player"]
     )
@@ -930,3 +931,17 @@ def test_software_of_the_inventory_is_matched_to_the_catalog_by_name(index):
     assert found["VLC media player"]["id"] == "VideoLAN.VLC"
     assert "Some tool" not in found
     assert index.by_names([]) == {}
+
+
+def test_a_hostile_software_name_is_read_in_linear_time():
+    started = time.perf_counter()
+    wingetindex.software_key("(x64" * 5000)
+    wingetindex.software_key("1." * 50000)
+    assert time.perf_counter() - started < 1
+
+
+def test_the_inventory_never_waits_for_a_download_of_the_catalog(tmp_path):
+    web = Web({INDEX_URL: (200, index_bytes(), {})})
+    fresh = WingetIndex(tmp_path, Fetcher(transport=web.transport()))
+    assert fresh.by_names(["7-Zip"]) == {}
+    assert web.requests == []
