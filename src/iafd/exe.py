@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import mmap
-from dataclasses import dataclass
+import sys
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pefile
+
+from . import isolated
 
 _MACHINES = {0x014C: "x86", 0x8664: "x64", 0xAA64: "arm64"}
 
@@ -68,6 +72,13 @@ _SIGNATURES: list[tuple[str, tuple[bytes, ...]]] = [
 # parts the type is left unknown, which only means no silent switch is proposed.
 HEAD_BYTES = 64 * 1024**2
 TAIL_BYTES = 16 * 1024**2
+# pefile parses the resources of a file anyone may have built, and some version resources
+# take it time and memory that grow faster than the file. It runs in a process of its
+# own, stopped past these limits (the memory one on Linux, where the tool runs, and only
+# for what it allocates: the installer itself is mapped read only, whatever its size).
+# Past them the EXE is analysed as one without version information.
+PARSE_SECONDS = 60
+PARSE_MEMORY_BYTES = 1024**3
 
 
 @dataclass
@@ -102,36 +113,97 @@ def _detect_type(path: Path, pe: pefile.PE) -> str | None:
 
 
 def read_exe(path: Path) -> ExeInfo:
+    """The metadata of an EXE, read in a child process (see ``PARSE_SECONDS``).
+
+    A file the child cannot read in time, or at all, gives an empty ``ExeInfo``: the
+    analysis goes on without version information, as for a file that is not a PE.
+    """
+    try:
+        answer = json.loads(isolated.run(_command(path), PARSE_SECONDS))
+    except (isolated.ChildError, ValueError):
+        return ExeInfo()
+    return _from_answer(answer)
+
+
+def _command(path: Path) -> list[str]:
+    return isolated.command("iafd.exe", path, PARSE_MEMORY_BYTES)
+
+
+def _from_answer(answer: object) -> ExeInfo:
+    """The child's answer, checked field by field: nothing else is taken from it."""
+    if not isinstance(answer, dict):
+        return ExeInfo()
+    texts = {
+        key: answer.get(key)
+        for key in ("product_name", "publisher", "version", "architecture")
+        if isinstance(answer.get(key), str)
+    }
+    installer_type = answer.get("installer_type")
+    if texts.get("architecture") not in _MACHINES.values():
+        return ExeInfo()
+    if installer_type is not None and installer_type not in INSTALLER_TYPES:
+        return ExeInfo()
+    return ExeInfo(**texts, installer_type=installer_type)
+
+
+def _read_here(path: Path) -> ExeInfo:
+    """The reading itself, in the child process (see ``read_exe``)."""
     info = ExeInfo()
-    try:
-        pe = pefile.PE(str(path), fast_load=True)
-    except pefile.PEFormatError:
+    if path.stat().st_size == 0:
         return info
-    try:
-        info.architecture = _MACHINES.get(pe.FILE_HEADER.Machine, "x86")
-        pe.parse_data_directories(
-            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]]
-        )
-        strings: dict[str, str] = {}
-        for file_info in getattr(pe, "FileInfo", []) or []:
-            for entry in file_info:
-                for table in getattr(entry, "StringTable", []) or []:
-                    for key, value in table.entries.items():
-                        strings[key.decode("utf-8", "replace")] = value.decode(
-                            "utf-8", "replace"
-                        ).strip()
-        info.product_name = strings.get("ProductName") or strings.get("FileDescription", "")
-        info.publisher = strings.get("CompanyName", "")
-        info.version = _clean_version(
-            strings.get("ProductVersion") or strings.get("FileVersion", "")
-        )
-        if not info.version and hasattr(pe, "VS_FIXEDFILEINFO"):
-            fixed = pe.VS_FIXEDFILEINFO[0]
-            info.version = (
-                f"{fixed.FileVersionMS >> 16}.{fixed.FileVersionMS & 0xFFFF}"
-                f".{fixed.FileVersionLS >> 16}.{fixed.FileVersionLS & 0xFFFF}"
-            )
-        info.installer_type = _detect_type(path, pe)
-    finally:
-        pe.close()
+    with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        # Mapped read only: pefile maps a file it opens itself as private and writable,
+        # which the memory limit would count whole.
+        try:
+            pe = pefile.PE(data=data, fast_load=True)
+        except pefile.PEFormatError:
+            return info
+        try:
+            _read_pe(path, pe, info)
+        finally:
+            pe.close()
     return info
+
+
+def _read_pe(path: Path, pe: pefile.PE, info: ExeInfo) -> None:
+    info.architecture = _MACHINES.get(pe.FILE_HEADER.Machine, "x86")
+    pe.parse_data_directories(
+        directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]]
+    )
+    strings: dict[str, str] = {}
+    for file_info in getattr(pe, "FileInfo", []) or []:
+        for entry in file_info:
+            for table in getattr(entry, "StringTable", []) or []:
+                for key, value in table.entries.items():
+                    strings[key.decode("utf-8", "replace")] = value.decode(
+                        "utf-8", "replace"
+                    ).strip()
+    info.product_name = strings.get("ProductName") or strings.get("FileDescription", "")
+    info.publisher = strings.get("CompanyName", "")
+    info.version = _clean_version(strings.get("ProductVersion") or strings.get("FileVersion", ""))
+    if not info.version and hasattr(pe, "VS_FIXEDFILEINFO"):
+        fixed = pe.VS_FIXEDFILEINFO[0]
+        info.version = (
+            f"{fixed.FileVersionMS >> 16}.{fixed.FileVersionMS & 0xFFFF}"
+            f".{fixed.FileVersionLS >> 16}.{fixed.FileVersionLS & 0xFFFF}"
+        )
+    info.installer_type = _detect_type(path, pe)
+
+
+def _child(arguments: list[str]) -> int:
+    """``python -m iafd.exe <path> <memory bytes>``: print the metadata as JSON."""
+    isolated.limit_memory(int(arguments[1]), heap_only=True)
+    try:
+        info = _read_here(Path(arguments[0]))
+    except MemoryError:
+        print("the EXE needs too much memory to be read", file=sys.stderr)
+        return 3
+    except Exception:  # noqa: BLE001 - the message may name the path: a plain one instead
+        print("the EXE could not be read", file=sys.stderr)
+        return 4
+    print(json.dumps(asdict(info)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_child(sys.argv[1:]))

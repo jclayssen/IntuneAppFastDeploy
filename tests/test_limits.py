@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from iafd import analyze as analyze_module
-from iafd import download, exe, msi, protected, scriptoutput
+from iafd import download, exe, isolated, msi, protected, scriptoutput
 from iafd.analyze import analyze
 from iafd.download import DownloadError, DownloadResult
 from iafd.graph import Graph, GraphError
@@ -79,7 +79,7 @@ def test_the_child_process_is_given_the_memory_limit(tmp_path, monkeypatch):
         started.append((command, kwargs))
         return subprocess.CompletedProcess(command, 0, stdout=b'{"ProductName": "X"}', stderr=b"")
 
-    monkeypatch.setattr(msi.subprocess, "run", run)
+    monkeypatch.setattr(isolated.subprocess, "run", run)
 
     assert msi.read_properties(path) == {"ProductName": "X"}
     command, kwargs = started[0]
@@ -91,7 +91,7 @@ def test_the_child_process_is_given_the_memory_limit(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
 def test_the_memory_limit_stops_an_allocation_past_it():
     """Reading a small MSI fits in what Python holds already: a large allocation shows it."""
-    code = "from iafd import msi; msi._limit_memory(256 * 1024**2); bytearray(1024**3)"
+    code = "from iafd import isolated; isolated.limit_memory(256 * 1024**2); bytearray(1024**3)"
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, check=False)
 
     assert done.returncode != 0
@@ -154,6 +154,113 @@ def test_a_guid_upgrade_code_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(msi, "read_properties", lambda _: {"UpgradeCode": code})
 
     assert analyze(DownloadResult(path, "ok.msi", 3, "0" * 64, "t")).msi["upgrade_code"] == code
+
+
+# ------------------------------------------- EXE: read apart from the server
+
+
+def test_an_exe_is_read_in_a_process_of_its_own(tmp_path, monkeypatch):
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ" + b"\x00" * 64)
+    started = []
+    answer = b'{"product_name": "Tool", "publisher": "Acme", "version": "1.2", '
+    answer += b'"architecture": "x64", "installer_type": "nsis"}'
+
+    def run(command, **kwargs):
+        started.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout=answer, stderr=b"")
+
+    monkeypatch.setattr(isolated.subprocess, "run", run)
+
+    assert exe.read_exe(path) == exe.ExeInfo("Tool", "Acme", "1.2", "x64", "nsis")
+    command, kwargs = started[0]
+    assert command[1:4] == ["-I", "-m", "iafd.exe"]
+    assert command[-2:] == [str(path), str(exe.PARSE_MEMORY_BYTES)]
+    assert kwargs["timeout"] == exe.PARSE_SECONDS
+
+
+def test_reading_an_exe_has_a_time_limit(tmp_path, monkeypatch):
+    """The version resource is parsed in the child: a parse that never ends is stopped
+    there, and the analysis goes on without version information."""
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ" + b"\x00" * 64)
+    slow = (
+        "import sys, time\n"
+        "from iafd import exe\n"
+        "exe._read_here = lambda path: time.sleep(60)\n"
+        "sys.exit(exe._child(sys.argv[1:]))\n"
+    )
+
+    def command(target):
+        return [sys.executable, "-I", "-c", slow, str(target), str(exe.PARSE_MEMORY_BYTES)]
+
+    monkeypatch.setattr(exe, "_command", command)
+    monkeypatch.setattr(exe, "PARSE_SECONDS", 2)
+
+    started = time.monotonic()
+    assert exe.read_exe(path) == exe.ExeInfo()
+    assert time.monotonic() - started < 20
+
+
+@pytest.mark.parametrize(
+    "returncode, stdout",
+    [
+        (4, b""),
+        (0, b"not json"),
+        (0, b"[1, 2]"),
+        (0, b'{"product_name": 5, "architecture": "sparc", "installer_type": "evil"}'),
+    ],
+)
+def test_an_exe_the_child_could_not_read_has_no_version_information(
+    tmp_path, monkeypatch, returncode, stdout
+):
+    path = tmp_path / "setup.exe"
+    path.write_bytes(b"MZ")
+
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr=b"boom")
+
+    monkeypatch.setattr(isolated.subprocess, "run", run)
+
+    assert exe.read_exe(path) == exe.ExeInfo()
+
+
+def test_the_child_reads_a_file_that_is_not_a_pe(tmp_path):
+    path = tmp_path / "empty.exe"
+    path.write_bytes(b"")
+    assert exe.read_exe(path) == exe.ExeInfo()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the memory limit is set on Linux only")
+def test_the_heap_limit_stops_an_allocation_but_not_a_mapped_file(tmp_path):
+    """pefile maps the whole installer, which may be larger than the limit: only what the
+    parse allocates counts."""
+    big = tmp_path / "big.bin"
+    with big.open("wb") as handle:
+        handle.truncate(512 * 1024**2)
+    code = (
+        "import mmap, sys\n"
+        "from iafd import isolated\n"
+        "isolated.limit_memory(256 * 1024**2, heap_only=True)\n"
+        "with open(sys.argv[1], 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ):\n"
+        "    pass\n"
+        "print('mapped', flush=True)\n"
+        "bytearray(1024**3)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(big)], capture_output=True, check=False
+    )
+
+    assert b"mapped" in done.stdout
+    assert done.returncode != 0
+    assert b"MemoryError" in done.stderr
+
+
+def test_a_child_that_runs_too_long_is_stopped():
+    started = time.monotonic()
+    with pytest.raises(isolated.ChildTimeout):
+        isolated.run([sys.executable, "-I", "-c", "import time; time.sleep(60)"], 1)
+    assert time.monotonic() - started < 20
 
 
 # ------------------------------------------- EXE

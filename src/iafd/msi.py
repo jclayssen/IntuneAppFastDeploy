@@ -8,14 +8,14 @@ table and the summary information are needed here.
 from __future__ import annotations
 
 import json
-import os
 import re
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
 import olefile
+
+from . import isolated
 
 _B64 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
 _CODEPAGES = {0: "cp1252", 65001: "utf-8", 932: "cp932", 936: "gbk", 949: "cp949", 950: "big5"}
@@ -119,18 +119,15 @@ def read_properties(path: Path) -> dict[str, str]:
     """Return the ``Property`` table of an MSI as a dictionary, read in a child process."""
     if not olefile.isOleFile(str(path)):
         raise MsiError("not an MSI file")
-    command = [sys.executable, "-I", "-m", "iafd.msi", str(path), str(PARSE_MEMORY_BYTES)]
+    command = isolated.command("iafd.msi", path, PARSE_MEMORY_BYTES)
     try:
-        done = subprocess.run(  # noqa: S603 - our own module, the path as one argument
-            command, capture_output=True, timeout=PARSE_SECONDS, check=False
-        )
-    except subprocess.TimeoutExpired as exc:
+        stdout = isolated.run(command, PARSE_SECONDS)
+    except isolated.ChildTimeout as exc:
         raise MsiError("reading the MSI took too long") from exc
-    if done.returncode != 0:
-        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise MsiError(lines[-1][:200] if lines else "the MSI could not be read")
+    except isolated.ChildError as exc:
+        raise MsiError(str(exc) or "the MSI could not be read") from exc
     try:
-        properties = json.loads(done.stdout)
+        properties = json.loads(stdout)
     except ValueError as exc:
         raise MsiError("the MSI could not be read") from exc
     if not isinstance(properties, dict):
@@ -186,17 +183,9 @@ def package_type(all_users: str | None) -> str:
     return "perUser"
 
 
-def _limit_memory(limit: int) -> None:
-    """Cap the address space of this process (Linux, where the tool runs)."""
-    if os.name == "posix":
-        import resource
-
-        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-
-
 def _child(arguments: list[str]) -> int:
     """``python -m iafd.msi <path> <memory bytes>``: print the properties as JSON."""
-    _limit_memory(int(arguments[1]))
+    isolated.limit_memory(int(arguments[1]))
     try:
         properties = _read_properties_here(Path(arguments[0]))
     except MsiError as exc:
